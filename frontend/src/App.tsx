@@ -1,0 +1,75 @@
+import { Navigate, Route, Routes } from 'react-router-dom'
+import { useSession } from './lib/session'
+import { Layout } from './components/Layout'
+import { RepoLayout } from './components/RepoLayout'
+import { Loading } from './components/ui'
+
+import { LoginPage } from './pages/Login'
+import { DashboardPage } from './pages/Dashboard'
+import { NewRepoPage } from './pages/NewRepo'
+import { AgentsPage } from './pages/Agents'
+import { AgentDetailPage } from './pages/AgentDetail'
+import { RunsPage } from './pages/Runs'
+import { RunDetailPage } from './pages/RunDetail'
+import { CodePage } from './pages/repo/Code'
+import { BlobPage } from './pages/repo/Blob'
+import { CommitsPage } from './pages/repo/Commits'
+import { CommitPage } from './pages/repo/Commit'
+import { BranchesPage } from './pages/repo/Branches'
+import { IssuesPage } from './pages/repo/Issues'
+import { IssueDetailPage } from './pages/repo/IssueDetail'
+import { NewIssuePage } from './pages/repo/NewIssue'
+import { PullsPage } from './pages/repo/Pulls'
+import { PullDetailPage } from './pages/repo/PullDetail'
+import { NewPullPage } from './pages/repo/NewPull'
+import { RepoAgentsPage } from './pages/repo/RepoAgents'
+import { RepoSettingsPage } from './pages/repo/Settings'
+
+export function App() {
+  const { user, loading } = useSession()
+
+  if (loading) return <Loading label="Starting gitit" />
+  if (!user) {
+    return (
+      <Routes>
+        <Route path="/login" element={<LoginPage />} />
+        <Route path="*" element={<Navigate to="/login" replace />} />
+      </Routes>
+    )
+  }
+
+  return (
+    <Routes>
+      <Route path="/login" element={<Navigate to="/" replace />} />
+
+      <Route element={<Layout />}>
+        <Route index element={<DashboardPage />} />
+        <Route path="new" element={<NewRepoPage />} />
+        <Route path="agents" element={<AgentsPage />} />
+        <Route path="agents/:agentId" element={<AgentDetailPage />} />
+        <Route path="runs" element={<RunsPage />} />
+        <Route path="runs/:runId" element={<RunDetailPage />} />
+      </Route>
+
+      <Route path="/:owner/:repo" element={<RepoLayout />}>
+        <Route index element={<CodePage />} />
+        <Route path="tree/*" element={<CodePage />} />
+        <Route path="blob/*" element={<BlobPage />} />
+        <Route path="commits" element={<CommitsPage />} />
+        <Route path="commits/*" element={<CommitsPage />} />
+        <Route path="commit/:sha" element={<CommitPage />} />
+        <Route path="branches" element={<BranchesPage />} />
+        <Route path="issues" element={<IssuesPage />} />
+        <Route path="issues/new" element={<NewIssuePage />} />
+        <Route path="issues/:number" element={<IssueDetailPage />} />
+        <Route path="pulls" element={<PullsPage />} />
+        <Route path="pulls/new" element={<NewPullPage />} />
+        <Route path="pulls/:number" element={<PullDetailPage />} />
+        <Route path="agents" element={<RepoAgentsPage />} />
+        <Route path="settings" element={<RepoSettingsPage />} />
+      </Route>
+
+      <Route path="*" element={<Navigate to="/" replace />} />
+    </Routes>
+  )
+}

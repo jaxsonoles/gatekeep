@@ -1,0 +1,150 @@
+/** Tiny fetch wrapper. Cookies carry the session, so every call is credentialed. */
+
+export class ApiError extends Error {
+  status: number
+  constructor(status: number, message: string) {
+    super(message)
+    this.status = status
+  }
+}
+
+async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const res = await fetch(path, {
+    credentials: 'include',
+    headers: init.body ? { 'content-type': 'application/json' } : undefined,
+    ...init,
+  })
+  if (!res.ok) {
+    let detail = res.statusText
+    try {
+      const data = await res.json()
+      if (typeof data.detail === 'string') detail = data.detail
+      else if (Array.isArray(data.detail)) detail = data.detail.map((d: any) => d.msg).join(', ')
+    } catch { /* non-JSON error body */ }
+    throw new ApiError(res.status, detail)
+  }
+  if (res.status === 204) return undefined as T
+  return res.json() as Promise<T>
+}
+
+export const api = {
+  get: <T>(p: string) => request<T>(p),
+  post: <T>(p: string, body?: unknown) =>
+    request<T>(p, { method: 'POST', body: body === undefined ? undefined : JSON.stringify(body) }),
+  patch: <T>(p: string, body: unknown) =>
+    request<T>(p, { method: 'PATCH', body: JSON.stringify(body) }),
+  put: <T>(p: string, body?: unknown) =>
+    request<T>(p, { method: 'PUT', body: body === undefined ? undefined : JSON.stringify(body) }),
+  del: <T>(p: string) => request<T>(p, { method: 'DELETE' }),
+}
+
+export const qs = (params: Record<string, string | number | undefined>) => {
+  const s = new URLSearchParams()
+  for (const [k, v] of Object.entries(params)) {
+    if (v !== undefined && v !== '') s.set(k, String(v))
+  }
+  const out = s.toString()
+  return out ? `?${out}` : ''
+}
+
+/* ---------- shared types ---------- */
+
+export interface User {
+  id: number; username: string; email: string
+  display_name: string; accent: string; is_admin: boolean
+}
+
+export interface Commit {
+  sha: string; short_sha: string
+  author: { name: string; email: string }
+  authored_at: string
+  committer: { name: string }
+  committed_at: string
+  subject: string; body: string
+  parents?: string[]
+  files?: DiffFile[]
+  stats?: DiffStats
+}
+
+export interface DiffStats { files: number; additions: number; deletions: number }
+
+export interface DiffLine { type: 'add' | 'del' | 'ctx'; old: number | null; new: number | null; text: string }
+export interface DiffHunk { header: string; context: string; lines: DiffLine[] }
+export interface DiffFile {
+  path: string; old_path: string | null; new_path: string | null
+  status: string; binary: boolean; hunks: DiffHunk[]
+  additions: number; deletions: number
+}
+
+export interface Repo {
+  id: number; name: string; owner: string; full_name: string
+  description: string; default_branch: string
+  is_private: boolean; agent_write: boolean; agent_approval: boolean
+  created_at: string; updated_at: string
+  stars: number; open_issues: number; open_pulls: number
+  empty: boolean; last_commit: Commit | null
+  starred?: boolean
+  branches?: Branch[]; tags?: Tag[]
+  commit_count?: number; size_bytes?: number
+}
+
+export interface Branch { name: string; sha: string; date: string; subject: string; is_default: boolean }
+export interface Tag { name: string; sha: string; date: string }
+
+export interface TreeEntry {
+  name: string; path: string
+  type: 'dir' | 'file' | 'submodule'
+  mode: string; sha: string; size: number | null
+}
+
+export interface EntryMeta {
+  sha: string; short_sha: string; subject: string
+  committed_at: string; author: string
+}
+
+export interface Blob {
+  path: string; name: string; size: number
+  binary: boolean; truncated: boolean
+  content: string | null; mime: string; ref: string
+  last_commit: Commit | null
+}
+
+export interface Author { kind: string; name: string; id: number | null }
+
+export interface Issue {
+  id: number; repo_id: number; number: number
+  title: string; body: string; state: string
+  author: Author; created_at: string; updated_at: string; closed_at: string | null
+}
+
+export interface Pull extends Issue {
+  head_branch: string; base_branch: string; merged_at: string | null
+}
+
+export interface Agent {
+  id: number; owner_id: number; name: string; description: string
+  provider: string; model: string; status: string; created_at: string
+  runs?: number; pending?: number; tokens?: number
+}
+
+export interface AgentToken {
+  id: number; name: string; prefix: string; scopes: string
+  repo_id: number | null; repo_name: string | null
+  created_at: string; last_used_at: string | null; revoked: number
+}
+
+export interface Run {
+  id: number; agent_id: number; repo_id: number | null
+  task: string; status: string; branch: string
+  created_at: string; started_at: string | null; finished_at: string | null
+  summary: string; approved_by: number | null; approved_at: string | null
+  agent_name?: string; repo_name?: string | null; repo_owner?: string | null
+}
+
+export interface RunEvent { id: number; run_id: number; ts: string; kind: string; message: string }
+
+export interface AuditEvent {
+  id: number; ts: string; actor_kind: string; actor_id: number | null
+  actor_name: string; repo_id: number | null; repo_name: string | null
+  action: string; detail: string
+}
