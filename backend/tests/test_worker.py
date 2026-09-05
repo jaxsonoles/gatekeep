@@ -390,6 +390,37 @@ class TestVerifyGate:
         assert detail["verify_status"] != "failed", \
             "a broken worker must not accuse the repository's test suite"
 
+    def test_the_run_log_never_echoes_the_verify_command(
+            self, user, repo, agent, stub_cli):
+        """run_events is readable through GET /api/runs/{id} by any token the
+        owner minted, so echoing the command there would undo the owner-only
+        gating on repo_json. This has to run a real gate to mean anything."""
+        secret = "/home/someone/private/run-the-checks.sh"
+        _set_verify(user, repo, f"true # {secret}")
+        run, _ = self._queued_run(user, repo, agent)
+        worker.execute(worker.claim_next())
+
+        detail = user.get(f"/api/runs/{run['id']}").json()
+        assert detail["run"]["verify_status"] == "passed", "the gate must have run"
+        assert any(e["kind"] == "verify" for e in detail["events"]), \
+            "there must be verify events for this assertion to be about anything"
+        assert secret not in json.dumps(detail["events"])
+
+    def test_a_check_that_cannot_start_is_an_error_not_a_verdict(
+            self, user, repo, agent, stub_cli, monkeypatch):
+        _set_verify(user, repo, "true")
+        run, _ = self._queued_run(user, repo, agent)
+
+        # Patched only now: subprocess.run() resolves Popen through this same
+        # module attribute, so patching it earlier would break git in dispatch.
+        def no_fork(*a, **kw):
+            raise OSError("cannot allocate memory")
+        monkeypatch.setattr(worker.subprocess, "Popen", no_fork)
+
+        status, code = worker.run_verify(run["id"], config.WORK_DIR, "true")
+        assert status == "error", "a check that never started has judged nothing"
+        assert code is None
+
     def test_a_crash_in_the_error_handler_still_closes_the_run(
             self, user, repo, agent, stub_cli, monkeypatch):
         """The handler opens its own DB connections, so it can fail too. A run
@@ -420,6 +451,37 @@ class TestVerifyGate:
         assert detail["status"] == "failed"
         assert "disk fell over" in detail["summary"]
         assert self._role_of(user, repo, card) == "doing"
+
+
+class TestOrphanReconciliation:
+    """A run left 'running' by a dead process is invisible forever: claim_next
+    only takes 'queued'. deploy/gitit.service restarts on failure, so this is a
+    thing that happens, not a thing that might."""
+
+    def test_a_run_orphaned_by_a_restart_is_closed(self, user, repo, agent):
+        base = f"/api/repos/{repo['full_name']}/board"
+        card = user.post(f"{base}/cards", json={"title": "orphan"}).json()
+        out = user.post(f"{base}/cards/{card['number']}/dispatch",
+                        json={"agent_id": agent["id"]}).json()
+        run_id = out["run"]["id"]
+        claimed = worker.claim_next()          # marks it 'running'
+        assert claimed["id"] == run_id
+        # ...and now the process "dies" without execute() ever returning.
+
+        assert worker.reconcile_orphans() >= 1
+
+        detail = user.get(f"/api/runs/{run_id}").json()["run"]
+        assert detail["status"] == "failed"
+        assert detail["verify_status"] == "error"
+        assert "stopped before this run finished" in detail["summary"]
+
+    def test_reconciliation_leaves_queued_runs_alone(self, user, repo, agent):
+        base = f"/api/repos/{repo['full_name']}/board"
+        card = user.post(f"{base}/cards", json={"title": "still waiting"}).json()
+        out = user.post(f"{base}/cards/{card['number']}/dispatch",
+                        json={"agent_id": agent["id"]}).json()
+        worker.reconcile_orphans()
+        assert user.get(f"/api/runs/{out['run']['id']}").json()["run"]["status"] == "queued"
 
 
 class TestClaiming:

@@ -186,15 +186,9 @@ class TestVerifyCommandIsOwnerOnlyOnTheWayOut:
             "the write must still be audited"
         assert self.SECRET not in json.dumps(events)
 
-    def test_the_run_log_does_not_echo_the_command(
-            self, user, repo, agent, agent_token, as_agent):
-        """run_events is readable through GET /api/runs/{id} by any token the
-        owner minted, so echoing '$ <cmd>' would leak it there instead."""
-        self._set(user, repo)
-        run = user.post("/api/runs", json={
-            "agent_id": agent["id"], "repo_id": repo["id"], "task": "x"}).json()
-        events = user.get(f"/api/runs/{run['id']}").json()["events"]
-        assert self.SECRET not in json.dumps(events)
+    # The run-log half of this lives in test_worker.py, because asserting the
+    # command is absent from run_events is meaningless unless a run actually
+    # executed: a queued run has no verify events to leak in the first place.
 
     def test_human_approval_releases_the_run(
             self, user, repo, agent, agent_token, as_agent):

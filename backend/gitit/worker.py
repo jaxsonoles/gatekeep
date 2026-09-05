@@ -184,7 +184,8 @@ def run_cli(run_id: int, worktree: Path, task: str, model: str) -> tuple[int, st
                                 + (f" --model {model}" if model else ""))
     proc = subprocess.Popen(
         cmd, cwd=str(worktree), env=agent_env(),
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1)
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        errors="replace", bufsize=1)
 
     summary = ""
     deadline = time.time() + config.RUN_TIMEOUT_SECONDS
@@ -262,8 +263,11 @@ def run_verify(run_id: int, worktree: Path, command: str) -> tuple[str, int | No
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
             errors="replace", start_new_session=True)
     except OSError as exc:
+        # 'error', not 'failed': a check that could not start has not judged the
+        # code. Reporting it as the repository's verdict is the same confusion
+        # the 'error' status exists to prevent.
         log_event(run_id, "error", f"could not start the verify command: {exc}")
-        return "failed", None
+        return "error", None
 
     try:
         # communicate(), not wait(): with a pipe attached, wait() deadlocks the
@@ -365,9 +369,13 @@ def _force_fail(run_id: int, summary: str) -> None:
         _finish(run_id, "failed", summary, None, "error")
     except Exception:                     # noqa: BLE001 - the database itself is unhappy
         try:
+            # Same summary and finished_at as the normal path, so a run closed
+            # this way is not a mystery row with blank fields in the UI.
             with cursor() as conn:
-                conn.execute("UPDATE agent_runs SET status='failed' WHERE id=?",
-                             (run_id,))
+                conn.execute(
+                    """UPDATE agent_runs SET status='failed', summary=?,
+                              finished_at=?, verify_status='error'
+                       WHERE id=?""", (summary[:4000], now(), run_id))
         except Exception:                 # noqa: BLE001 - nothing left to try
             print(f"[gitit] could not close run {run_id}: {summary}")
 
@@ -458,6 +466,7 @@ def _execute(run: sqlite3.Row) -> None:
             land_card(run_id, run["card_id"], branch, "review")
         else:
             note = ("verify timed out" if vstatus == "timeout"
+                    else "the verify command could not run" if vstatus == "error"
                     else f"verify failed (exit {vcode})")
             _finish(run_id, "failed", f"{note} — {branch} is still there to look at.",
                     code, vstatus, vcode)
@@ -482,6 +491,31 @@ def _execute(run: sqlite3.Row) -> None:
 # loop
 # --------------------------------------------------------------------------- #
 
+def reconcile_orphans() -> int:
+    """Close runs left 'running' by a worker process that died.
+
+    Nothing else ever will: `claim_next` only takes 'queued', so an orphan is
+    invisible forever and its card sits in Doing with no explanation. This is
+    not hypothetical — `deploy/gitit.service` carries `Restart=on-failure`, so a
+    crash-restart cycle strands whatever was in flight.
+
+    Only safe at startup, and only because gitit runs one worker: if this
+    process is just starting, nothing can be holding a 'running' run.
+    """
+    with cursor() as conn:
+        rows = conn.execute(
+            "SELECT id, card_id, branch FROM agent_runs WHERE status='running'"
+        ).fetchall()
+    note = "the worker stopped before this run finished"
+    for row in rows:
+        log_event(row["id"], "error", note)
+        _finish(row["id"], "failed", note, None, "error")
+        land_card(row["id"], row["card_id"], row["branch"] or "", "hold")
+    if rows:
+        print(f"[gitit] reconciled {len(rows)} run(s) orphaned by a restart")
+    return len(rows)
+
+
 class Worker:
     """A daemon thread polling for queued runs. One run at a time, on purpose."""
 
@@ -492,6 +526,7 @@ class Worker:
     def start(self) -> None:
         if self._thread is not None:
             return
+        reconcile_orphans()
         self._thread = threading.Thread(target=self._loop, name="gitit-worker",
                                         daemon=True)
         self._thread.start()
