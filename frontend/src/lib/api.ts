@@ -80,6 +80,8 @@ export interface Repo {
   id: number; name: string; owner: string; full_name: string
   description: string; default_branch: string
   is_private: boolean; agent_write: boolean; agent_approval: boolean
+  /** Owner-only: absent for anyone else, since it can name local paths. */
+  verify_cmd?: string
   created_at: string; updated_at: string
   stars: number; open_issues: number; open_pulls: number
   empty: boolean; last_commit: Commit | null
@@ -139,7 +141,13 @@ export interface Run {
   created_at: string; started_at: string | null; finished_at: string | null
   summary: string; approved_by: number | null; approved_at: string | null
   agent_name?: string; repo_name?: string | null; repo_owner?: string | null
+  verify_status: VerifyStatus
+  verify_exit_code: number | null
 }
+
+/** '' means verify was never reached: an old run, one still going, or a CLI
+ *  that failed before there was anything to check. */
+export type VerifyStatus = '' | 'skipped' | 'passed' | 'failed' | 'timeout'
 
 export interface RunEvent { id: number; run_id: number; ts: string; kind: string; message: string }
 
@@ -168,6 +176,7 @@ export interface Card {
   author: Author; created_at: string; updated_at: string
   agent_name: string | null
   run_status: string | null
+  verify_status: VerifyStatus | null
   issue_number: number | null
   issue_state: string | null
 }

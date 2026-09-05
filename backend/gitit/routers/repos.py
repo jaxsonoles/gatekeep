@@ -38,6 +38,11 @@ class UpdateRepoBody(BaseModel):
     default_branch: str | None = None
     agent_write: bool | None = None
     agent_approval: bool | None = None
+    # verify_cmd is deliberately absent — see set_verify_cmd().
+
+
+class VerifyCmdBody(BaseModel):
+    verify_cmd: str = Field(default="", max_length=500)
 
 
 def _visible(conn: sqlite3.Connection, actor: Actor | None) -> list[sqlite3.Row]:
@@ -53,7 +58,8 @@ def _visible(conn: sqlite3.Connection, actor: Actor | None) -> list[sqlite3.Row]
     return conn.execute(sql, (actor.user_id,)).fetchall()
 
 
-def _summary(conn: sqlite3.Connection, repo: sqlite3.Row) -> dict[str, Any]:
+def _summary(conn: sqlite3.Connection, repo: sqlite3.Row,
+             actor: Actor | None = None) -> dict[str, Any]:
     gd = git_dir(repo)
     stars = conn.execute("SELECT COUNT(*) FROM stars WHERE repo_id=?",
                          (repo["id"],)).fetchone()[0]
@@ -71,7 +77,7 @@ def _summary(conn: sqlite3.Connection, repo: sqlite3.Row) -> dict[str, Any]:
     return repo_json(repo, {
         "stars": stars, "open_issues": issues, "open_pulls": pulls,
         "empty": empty, "last_commit": last,
-    })
+    }, actor)
 
 
 # --------------------------------------------------------------------------- #
@@ -87,7 +93,7 @@ def list_repos(actor: Actor | None = Depends(optional_actor),
         needle = q.lower()
         rows = [r for r in rows
                 if needle in r["name"].lower() or needle in r["description"].lower()]
-    return {"repos": [_summary(conn, r) for r in rows]}
+    return {"repos": [_summary(conn, r, actor) for r in rows]}
 
 
 @router.post("", status_code=201)
@@ -123,7 +129,7 @@ def create_repo(body: CreateRepoBody, actor: Actor = Depends(require_human),
     )
     audit(conn, actor, "repo.create", cur.lastrowid, body.name)
     repo = load_repo(conn, owner["username"], body.name)
-    return _summary(conn, repo)
+    return _summary(conn, repo, actor)
 
 
 # --------------------------------------------------------------------------- #
@@ -136,7 +142,7 @@ def get_repo(owner: str, name: str, actor: Actor | None = Depends(optional_actor
     repo = load_repo(conn, owner, name)
     check_read(repo, actor)
     gd = git_dir(repo)
-    data = _summary(conn, repo)
+    data = _summary(conn, repo, actor)
     starred = False
     if actor:
         starred = conn.execute("SELECT 1 FROM stars WHERE user_id=? AND repo_id=?",
@@ -178,7 +184,29 @@ def update_repo(owner: str, name: str, body: UpdateRepoBody,
         conn.execute(f"UPDATE repos SET {', '.join(fields)}, updated_at=? WHERE id=?",
                      values)
         audit(conn, actor, "repo.update", repo["id"], ", ".join(fields))
-    return _summary(conn, load_repo(conn, owner, name))
+    return _summary(conn, load_repo(conn, owner, name), actor)
+
+
+@router.put("/{owner}/{name}/verify-cmd")
+def set_verify_cmd(owner: str, name: str, body: VerifyCmdBody,
+                   actor: Actor = Depends(require_human),
+                   conn: sqlite3.Connection = Depends(get_db)):
+    """Set the command that gates this repo's agent runs.
+
+    Human-only, and deliberately not part of `UpdateRepoBody`. This is arbitrary
+    shell execution on the host, outside the permission mode that bounds the
+    agent — so it is authority, and rule 1 says authority needs a human. Reaching
+    it through the general PATCH would hand it to any token with 'repo:write'.
+    """
+    repo = load_repo(conn, owner, name)
+    if actor.user_id != repo["owner_id"]:
+        raise HTTPException(status_code=403, detail="not your repository")
+    command = body.verify_cmd.strip()
+    conn.execute("UPDATE repos SET verify_cmd=?, updated_at=? WHERE id=?",
+                 (command, now(), repo["id"]))
+    audit(conn, actor, "repo.verify_cmd", repo["id"],
+          f"set to {command!r}" if command else "cleared")
+    return _summary(conn, load_repo(conn, owner, name), actor)
 
 
 @router.delete("/{owner}/{name}")

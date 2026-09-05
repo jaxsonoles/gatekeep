@@ -48,6 +48,10 @@ WORK_DIR = Path(os.environ.get("GITIT_WORK_DIR", DATA_DIR / "work")).resolve()
 AGENT_CLI = os.environ.get("GITIT_AGENT_CLI", "claude")
 RUN_TIMEOUT_SECONDS = int(os.environ.get("GITIT_RUN_TIMEOUT", "1800"))
 
+# How long a repo's own verify command gets before it is killed. Shorter than the
+# run timeout: a check that has not answered in ten minutes is not going to.
+VERIFY_TIMEOUT_SECONDS = int(os.environ.get("GITIT_VERIFY_TIMEOUT", "600"))
+
 # acceptEdits lets the agent write files without a prompt but still refuses the
 # genuinely dangerous tools. The worktree is disposable, so this is the floor,
 # not a reason to reach for bypassPermissions.

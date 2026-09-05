@@ -216,6 +216,166 @@ class TestExecute:
         assert "without changing any files" in detail["run"]["summary"]
 
 
+def _set_verify(user, repo, command: str) -> None:
+    res = user.put(f"/api/repos/{repo['full_name']}/verify-cmd",
+                   json={"verify_cmd": command})
+    assert res.status_code == 200, res.text
+
+
+class TestVerifyGate:
+    """A run is not done because the agent stopped. It is done because the
+    repo's own check passed against what the agent committed."""
+
+    def _queued_run(self, user, repo, agent, title="Write a stub file"):
+        base = f"/api/repos/{repo['full_name']}/board"
+        card = user.post(f"{base}/cards", json={"title": title}).json()
+        out = user.post(f"{base}/cards/{card['number']}/dispatch",
+                        json={"agent_id": agent["id"]}).json()
+        return out["run"], card
+
+    def _role_of(self, user, repo, card) -> str:
+        board = user.get(f"/api/repos/{repo['full_name']}/board").json()
+        found = next(c for c in board["cards"] if c["number"] == card["number"])
+        roles = {c["id"]: c["role"] for c in board["columns"]}
+        return roles[found["column_id"]]
+
+    def test_a_passing_check_sends_the_card_to_review(
+            self, user, repo, agent, stub_cli):
+        _set_verify(user, repo, "true")
+        run, card = self._queued_run(user, repo, agent)
+        worker.execute(worker.claim_next())
+
+        detail = user.get(f"/api/runs/{run['id']}").json()["run"]
+        assert detail["status"] == "succeeded"
+        assert detail["verify_status"] == "passed"
+        assert detail["verify_exit_code"] == 0
+        assert self._role_of(user, repo, card) == "review"
+
+    def test_a_failing_check_keeps_the_card_out_of_review(
+            self, user, repo, agent, stub_cli):
+        _set_verify(user, repo, "exit 7")
+        run, card = self._queued_run(user, repo, agent)
+        worker.execute(worker.claim_next())
+
+        detail = user.get(f"/api/runs/{run['id']}").json()["run"]
+        assert detail["status"] == "failed"
+        assert detail["verify_status"] == "failed"
+        assert detail["verify_exit_code"] == 7
+        # The CLI itself succeeded: exit_code stays the agent's, never verify's.
+        assert detail["exit_code"] == 0
+        assert self._role_of(user, repo, card) == "doing", \
+            "a rejected card must not go back to the agent pickup queue"
+
+    def test_a_rejected_branch_is_still_there_to_look_at(
+            self, user, repo, agent, stub_cli):
+        _set_verify(user, repo, "exit 1")
+        run, _ = self._queued_run(user, repo, agent)
+        worker.execute(worker.claim_next())
+        git_dir = (config.REPOS_DIR / repo["owner"] / f"{repo['name']}.git")
+        listed = subprocess.run(
+            ["git", "--git-dir", str(git_dir), "ls-tree", "--name-only",
+             run["branch"]], capture_output=True, text=True, check=True).stdout
+        assert "STUB.md" in listed, "failing the check must never discard the work"
+
+    def test_no_verify_command_records_skipped_and_still_reviews(
+            self, user, repo, agent, stub_cli):
+        run, card = self._queued_run(user, repo, agent)
+        worker.execute(worker.claim_next())
+        detail = user.get(f"/api/runs/{run['id']}").json()["run"]
+        assert detail["status"] == "succeeded"
+        assert detail["verify_status"] == "skipped"
+        assert detail["verify_exit_code"] is None
+        assert self._role_of(user, repo, card) == "review"
+
+    def test_a_run_that_changes_nothing_skips_the_check(
+            self, user, repo, agent, tmp_path, monkeypatch):
+        _set_verify(user, repo, "exit 9")          # would fail if it ever ran
+        script = tmp_path / "noop-agent"
+        script.write_text("#!/usr/bin/env bash\n"
+                          "echo '{\"type\":\"result\",\"num_turns\":1}'\n")
+        script.chmod(script.stat().st_mode | stat.S_IEXEC)
+        monkeypatch.setattr(config, "AGENT_CLI", str(script))
+
+        run, card = self._queued_run(user, repo, agent)
+        worker.execute(worker.claim_next())
+        detail = user.get(f"/api/runs/{run['id']}").json()["run"]
+        assert detail["status"] == "succeeded"
+        assert detail["verify_status"] == "skipped"
+        assert self._role_of(user, repo, card) == "review"
+
+    def test_a_failing_cli_never_reaches_the_check(
+            self, user, repo, agent, tmp_path, monkeypatch):
+        _set_verify(user, repo, "exit 9")
+        script = tmp_path / "broken-agent"
+        script.write_text("#!/usr/bin/env bash\nexit 3\n")
+        script.chmod(script.stat().st_mode | stat.S_IEXEC)
+        monkeypatch.setattr(config, "AGENT_CLI", str(script))
+
+        run, card = self._queued_run(user, repo, agent)
+        worker.execute(worker.claim_next())
+        detail = user.get(f"/api/runs/{run['id']}").json()["run"]
+        assert detail["status"] == "failed"
+        assert detail["exit_code"] == 3
+        assert detail["verify_status"] == "", "verify was never reached"
+        assert self._role_of(user, repo, card) == "ready", \
+            "the work never happened, so the card is genuinely free again"
+
+    def test_the_check_runs_inside_the_worktree(self, user, repo, agent, stub_cli):
+        """STUB.md exists only in the run's worktree, nowhere else."""
+        _set_verify(user, repo, "test -f STUB.md")
+        run, _ = self._queued_run(user, repo, agent)
+        worker.execute(worker.claim_next())
+        detail = user.get(f"/api/runs/{run['id']}").json()["run"]
+        assert detail["verify_status"] == "passed"
+
+    def test_api_keys_are_stripped_from_the_check_too(
+            self, user, repo, agent, stub_cli, monkeypatch):
+        """Rule 5 covers every process the worker starts, not just the CLI."""
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "leaked")
+        _set_verify(user, repo, 'test -z "$ANTHROPIC_API_KEY"')
+        run, _ = self._queued_run(user, repo, agent)
+        worker.execute(worker.claim_next())
+        detail = user.get(f"/api/runs/{run['id']}").json()["run"]
+        assert detail["verify_status"] == "passed", \
+            "the API key reached the verify command"
+
+    def test_a_hanging_check_is_killed(self, user, repo, agent, stub_cli, monkeypatch):
+        monkeypatch.setattr(config, "VERIFY_TIMEOUT_SECONDS", 1)
+        _set_verify(user, repo, "sleep 30")
+        run, card = self._queued_run(user, repo, agent)
+        worker.execute(worker.claim_next())
+        detail = user.get(f"/api/runs/{run['id']}").json()["run"]
+        assert detail["status"] == "failed"
+        assert detail["verify_status"] == "timeout"
+        assert detail["verify_exit_code"] == 124
+        assert self._role_of(user, repo, card) == "doing"
+
+    def test_a_noisy_check_does_not_flood_the_run_log(
+            self, user, repo, agent, stub_cli):
+        _set_verify(user, repo, "seq 1 5000")
+        run, _ = self._queued_run(user, repo, agent)
+        worker.execute(worker.claim_next())
+        events = user.get(f"/api/runs/{run['id']}").json()["events"]
+        verify = [e for e in events if e["kind"] == "verify"]
+        assert len(verify) <= 4, "output is summarised, not streamed line by line"
+        assert "lines omitted" in "\n".join(e["message"] for e in verify)
+
+    def test_a_worker_error_never_strands_the_run(
+            self, user, repo, agent, stub_cli, monkeypatch):
+        """Without the except in execute(), this run sits at 'running' forever:
+        _loop swallows the exception and claim_next only ever takes 'queued'."""
+        def boom(*a, **kw):
+            raise RuntimeError("disk fell over")
+        monkeypatch.setattr(worker, "commit_worktree", boom)
+
+        run, card = self._queued_run(user, repo, agent)
+        worker.execute(worker.claim_next())
+        detail = user.get(f"/api/runs/{run['id']}").json()["run"]
+        assert detail["status"] == "failed"
+        assert "disk fell over" in detail["summary"]
+        assert self._role_of(user, repo, card) == "doing"
+
+
 class TestClaiming:
     def test_claim_takes_one_run_and_marks_it_running(self, user, repo, agent):
         base = f"/api/repos/{repo['full_name']}/board"

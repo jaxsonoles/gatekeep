@@ -37,6 +37,9 @@ CREATE TABLE IF NOT EXISTS repos (
     -- Agent policy lives on the repo: agents may act, but only within these rails.
     agent_write    INTEGER NOT NULL DEFAULT 1,
     agent_approval INTEGER NOT NULL DEFAULT 1,
+    -- How this repo checks itself. Empty means no gate: a run lands in review on
+    -- the agent's word alone. Human-only to set — it is arbitrary host execution.
+    verify_cmd     TEXT NOT NULL DEFAULT '',
     created_at     TEXT NOT NULL,
     updated_at     TEXT NOT NULL,
     UNIQUE (owner_id, name)
@@ -132,7 +135,10 @@ CREATE TABLE IF NOT EXISTS agent_runs (
     finished_at TEXT,
     summary     TEXT NOT NULL DEFAULT '',
     approved_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
-    approved_at TEXT
+    approved_at TEXT,
+    -- '' not reached | skipped | passed | failed | timeout
+    verify_status TEXT NOT NULL DEFAULT '',
+    verify_exit_code INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS run_events (
@@ -260,6 +266,9 @@ MIGRATIONS: tuple[tuple[str, str, str], ...] = (
     ("agent_runs", "worktree", "TEXT NOT NULL DEFAULT ''"),
     ("agent_runs", "exit_code", "INTEGER"),
     ("audit_log", "owner_id", "INTEGER"),
+    ("repos", "verify_cmd", "TEXT NOT NULL DEFAULT ''"),
+    ("agent_runs", "verify_status", "TEXT NOT NULL DEFAULT ''"),
+    ("agent_runs", "verify_exit_code", "INTEGER"),
 )
 
 

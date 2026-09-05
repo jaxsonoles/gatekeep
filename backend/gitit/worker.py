@@ -5,9 +5,10 @@ The loop is deliberately small and boring:
     queued run -> claim it -> build a worktree off the bare repo
                -> drive the coding-agent CLI inside that worktree
                -> commit whatever it changed onto the run's branch
-               -> move the card to review, tear the worktree down
+               -> run the repo's own check against it
+               -> move the card to review if it passed, tear the worktree down
 
-Two rules shape everything here:
+Three rules shape everything here:
 
 * **The worktree is the blast radius.** The agent's cwd is a throwaway checkout
   under ``data/work/``. It never sees the bare repo, the database, or any other
@@ -16,12 +17,17 @@ Two rules shape everything here:
 * **Subscription auth only, never an API key.** The CLI is invoked with
   ``ANTHROPIC_API_KEY`` and friends stripped from the environment, so it uses
   the logged-in subscription and a stray exported key cannot start billing.
+  The verify command gets the same stripped environment.
+* **Finishing the agent is not finishing the run.** A card only reaches review
+  if the repo's own ``verify_cmd`` passed against the commit. Exit code zero
+  from the CLI means the agent stopped, not that the code works.
 """
 from __future__ import annotations
 
 import json
 import os
 import shutil
+import signal
 import sqlite3
 import subprocess
 import threading
@@ -46,12 +52,16 @@ def log_event(run_id: int, kind: str, message: str) -> None:
             (run_id, now(), kind, message[:8000]))
 
 
-def _finish(run_id: int, status: str, summary: str, exit_code: int | None) -> None:
+def _finish(run_id: int, status: str, summary: str, exit_code: int | None,
+            verify_status: str = "", verify_exit_code: int | None = None) -> None:
+    """Close a run. `exit_code` stays the CLI's; verify reports separately."""
     with cursor() as conn:
         conn.execute(
-            """UPDATE agent_runs SET status=?, summary=?, exit_code=?, finished_at=?
+            """UPDATE agent_runs SET status=?, summary=?, exit_code=?, finished_at=?,
+                      verify_status=?, verify_exit_code=?
                WHERE id=?""",
-            (status, summary[:4000], exit_code, now(), run_id))
+            (status, summary[:4000], exit_code, now(),
+             verify_status, verify_exit_code, run_id))
         conn.execute(
             "INSERT INTO run_events (run_id, ts, kind, message) VALUES (?,?,?,?)",
             (run_id, now(), "status", f"run {status}"))
@@ -207,6 +217,76 @@ def run_cli(run_id: int, worktree: Path, task: str, model: str) -> tuple[int, st
     return code, summary
 
 
+# A verbose suite is thousands of lines and the run log renders whole in the UI.
+# The interesting parts of a failure are the start and the end.
+VERIFY_HEAD_LINES = 40
+VERIFY_TAIL_LINES = 60
+
+
+def _kill_group(proc: subprocess.Popen) -> None:
+    """Kill the whole process group. proc.kill() would only reach the shell."""
+    try:
+        os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+    except OSError:
+        proc.kill()
+
+
+def _log_output(run_id: int, out: str) -> None:
+    """Log captured output as at most two events, head and tail."""
+    lines = (out or "").strip().splitlines()
+    if not lines:
+        return
+    if len(lines) <= VERIFY_HEAD_LINES + VERIFY_TAIL_LINES:
+        log_event(run_id, "verify", "\n".join(lines))
+        return
+    omitted = len(lines) - VERIFY_HEAD_LINES - VERIFY_TAIL_LINES
+    log_event(run_id, "verify", "\n".join(lines[:VERIFY_HEAD_LINES]))
+    log_event(run_id, "verify",
+              f"… {omitted} lines omitted …\n"
+              + "\n".join(lines[-VERIFY_TAIL_LINES:]))
+
+
+def run_verify(run_id: int, worktree: Path, command: str) -> tuple[str, int | None]:
+    """Run the repo's own check inside the worktree. Returns (status, exit_code).
+
+    ``shell=True`` so a repo declares what someone would actually type, and
+    ``start_new_session`` so a timeout can kill the whole group — killing the
+    shell alone would orphan the test run still holding the worktree.
+    """
+    log_event(run_id, "verify", f"$ {command}")
+    try:
+        proc = subprocess.Popen(
+            command, cwd=str(worktree), env=agent_env(), shell=True,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+            start_new_session=True)
+    except OSError as exc:
+        log_event(run_id, "error", f"could not start the verify command: {exc}")
+        return "failed", None
+
+    try:
+        # communicate(), not wait(): with a pipe attached, wait() deadlocks the
+        # moment the buffer fills, which any real suite does within seconds.
+        out, _ = proc.communicate(timeout=config.VERIFY_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired:
+        _kill_group(proc)
+        try:
+            out, _ = proc.communicate(timeout=30)
+        except Exception:              # noqa: BLE001 - output is a nicety, the kill is not
+            out = ""
+        _log_output(run_id, out)
+        log_event(run_id, "error",
+                  f"verify timed out after {config.VERIFY_TIMEOUT_SECONDS}s")
+        return "timeout", 124
+
+    code = proc.returncode
+    _log_output(run_id, out)
+    if code == 0:
+        log_event(run_id, "verify", "verify passed")
+        return "passed", 0
+    log_event(run_id, "error", f"verify failed (exit {code})")
+    return "failed", code
+
+
 def commit_worktree(run_id: int, worktree: Path, branch: str, task: str) -> str | None:
     """Commit whatever the agent changed. Returns the sha, or None if it was a no-op."""
     dirty = subprocess.run(["git", "status", "--porcelain"], cwd=str(worktree),
@@ -233,18 +313,28 @@ def commit_worktree(run_id: int, worktree: Path, branch: str, task: str) -> str 
     return sha
 
 
-def land_card(run_id: int, card_id: int | None, branch: str, ok: bool) -> None:
-    """Move the run's card to review (or back to ready if the run failed)."""
+def land_card(run_id: int, card_id: int | None, branch: str, outcome: str) -> None:
+    """Place the run's card according to how the run actually ended.
+
+    ``review`` — done and checked, it wants your eyes.
+    ``ready``  — the work never happened, so the card is available again.
+    ``hold``   — work happened and was rejected. Leave it where it is: putting a
+                 rejected card back in ready would just hand it to an agent to
+                 redo, silently, with the same result.
+    """
     if not card_id:
         return
     with cursor() as conn:
         card = conn.execute("SELECT * FROM cards WHERE id=?", (card_id,)).fetchone()
         if card is None:
             return
-        role = "review" if ok else "ready"
+        if outcome == "hold":
+            conn.execute("UPDATE cards SET branch=?, updated_at=? WHERE id=?",
+                         (branch, now(), card_id))
+            return
         col = conn.execute(
             "SELECT * FROM board_columns WHERE board_id=? AND role=? ORDER BY position",
-            (card["board_id"], role)).fetchone()
+            (card["board_id"], outcome)).fetchone()
         if col is None:
             return
         tail = conn.execute("SELECT MAX(position) FROM cards WHERE column_id=?",
@@ -291,14 +381,47 @@ def execute(run: sqlite3.Row) -> None:
     try:
         code, summary = run_cli(run_id, worktree, run["task"], run["agent_model"] or "")
         sha = commit_worktree(run_id, worktree, branch, run["task"])
-        ok = code == 0
-        if ok and not sha:
-            summary = summary or "Agent finished without changing any files."
-        elif ok:
-            summary = summary or f"Pushed {branch}."
-        _finish(run_id, "succeeded" if ok else "failed",
-                summary or f"agent exited with code {code}", code)
-        land_card(run_id, run["card_id"], branch, ok)
+
+        if code != 0:
+            # The work never happened, so there is nothing to verify and the card
+            # is genuinely available again.
+            _finish(run_id, "failed", summary or f"agent exited with code {code}",
+                    code)
+            land_card(run_id, run["card_id"], branch, "ready")
+            return
+
+        verify_cmd = (repo["verify_cmd"] or "").strip()
+        if not sha:
+            _finish(run_id, "succeeded",
+                    summary or "Agent finished without changing any files.",
+                    code, "skipped")
+            land_card(run_id, run["card_id"], branch, "review")
+            return
+        if not verify_cmd:
+            # No gate on this repo. Review still means "the agent stopped here",
+            # and verify_status records that honestly rather than implying a pass.
+            _finish(run_id, "succeeded", summary or f"Pushed {branch}.",
+                    code, "skipped")
+            land_card(run_id, run["card_id"], branch, "review")
+            return
+
+        vstatus, vcode = run_verify(run_id, worktree, verify_cmd)
+        if vstatus == "passed":
+            _finish(run_id, "succeeded", summary or f"Pushed {branch}.",
+                    code, vstatus, vcode)
+            land_card(run_id, run["card_id"], branch, "review")
+        else:
+            note = ("verify timed out" if vstatus == "timeout"
+                    else f"verify failed (exit {vcode})")
+            _finish(run_id, "failed", f"{note} — {branch} is still there to look at.",
+                    code, vstatus, vcode)
+            land_card(run_id, run["card_id"], branch, "hold")
+    except Exception as exc:              # noqa: BLE001 - a raise here would strand the run
+        # Without this the run sits at status='running' forever: _loop swallows
+        # the exception with a print, and claim_next() only ever takes 'queued'.
+        log_event(run_id, "error", f"worker error: {exc}")
+        _finish(run_id, "failed", f"worker error: {exc}", None, "failed")
+        land_card(run_id, run["card_id"], branch, "hold")
     finally:
         subprocess.run(["git", "--git-dir", str(git_dir), "worktree", "remove",
                         "--force", str(worktree)],

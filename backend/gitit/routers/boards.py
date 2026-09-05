@@ -134,6 +134,7 @@ def card_json(r: sqlite3.Row) -> dict[str, Any]:
 def _load_card(conn: sqlite3.Connection, board_id: int, number: int) -> sqlite3.Row:
     row = conn.execute(
         """SELECT c.*, a.name AS agent_name, r.status AS run_status,
+                  r.verify_status AS verify_status,
                   i.number AS issue_number, i.state AS issue_state
            FROM cards c
            LEFT JOIN agents a     ON a.id = c.agent_id
@@ -168,6 +169,7 @@ def get_board(owner: str, name: str, actor: Actor | None = Depends(optional_acto
         (board["id"],)).fetchall()
     cards = conn.execute(
         """SELECT c.*, a.name AS agent_name, r.status AS run_status,
+                  r.verify_status AS verify_status,
                   i.number AS issue_number, i.state AS issue_state
            FROM cards c
            LEFT JOIN agents a     ON a.id = c.agent_id
@@ -222,6 +224,7 @@ def create_card(owner: str, name: str, body: CardBody,
     audit(conn, actor, "card.create", repo["id"], f"#{number} {body.title[:120]}")
     return card_json(conn.execute(
         """SELECT c.*, a.name AS agent_name, NULL AS run_status,
+                  NULL AS verify_status,
                   NULL AS issue_number, NULL AS issue_state
            FROM cards c LEFT JOIN agents a ON a.id = c.agent_id
            WHERE c.id=?""", (cur.lastrowid,)).fetchone())

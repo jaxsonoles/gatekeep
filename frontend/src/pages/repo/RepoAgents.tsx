@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api, Agent, AuditEvent, Run } from '../../lib/api'
 import { useAsync } from '../../lib/useAsync'
@@ -13,9 +14,30 @@ export function RepoAgentsPage() {
     () => api.get<{ events: AuditEvent[] }>(`/api/repos/${repo.owner}/${repo.name}/activity?limit=40`),
     [repo.id])
 
+  const [verifyCmd, setVerifyCmd] = useState(repo.verify_cmd ?? '')
+  const [savingVerify, setSavingVerify] = useState(false)
+  const [verifyError, setVerifyError] = useState('')
+  const verifyDirty = verifyCmd !== (repo.verify_cmd ?? '')
+
   async function toggle(field: 'agent_write' | 'agent_approval', value: boolean) {
     await api.patch(`/api/repos/${repo.owner}/${repo.name}`, { [field]: value })
     reload()
+  }
+
+  // Its own endpoint, not the repo PATCH above: this is arbitrary host
+  // execution, so it is human-only and no agent token can reach it.
+  async function saveVerifyCmd() {
+    setSavingVerify(true)
+    setVerifyError('')
+    try {
+      await api.put(`/api/repos/${repo.owner}/${repo.name}/verify-cmd`,
+        { verify_cmd: verifyCmd })
+      reload()
+    } catch (e) {
+      setVerifyError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setSavingVerify(false)
+    }
   }
 
   return (
@@ -43,6 +65,31 @@ export function RepoAgentsPage() {
                 A run an agent opens against this repository starts in{' '}
                 <span className="mono">awaiting_approval</span> and cannot advance
                 until you approve it from the Runs page.
+              </span>
+            </label>
+          </div>
+          <div className="checkline" style={{ marginBottom: 0, alignItems: 'flex-start' }}>
+            <Icon name="check" size={13} />
+            <label className="body" style={{ width: '100%' }}>
+              <b>Verify command</b>
+              <span>
+                Run inside the run's worktree after the agent commits. A card only
+                reaches Review if this exits zero — leave it empty and Review means
+                nothing more than "the agent stopped here".
+              </span>
+              <div className="row" style={{ gap: 8, marginTop: 8 }}>
+                <input className="input mono grow" value={verifyCmd} spellCheck={false}
+                  placeholder="cd backend &amp;&amp; .venv/bin/python -m pytest"
+                  onChange={(e) => setVerifyCmd(e.target.value)} />
+                <button className="btn" disabled={!verifyDirty || savingVerify}
+                  onClick={saveVerifyCmd}>
+                  {savingVerify ? 'Saving…' : 'Save'}
+                </button>
+              </div>
+              {verifyError && <Alert>{verifyError}</Alert>}
+              <span className="tiny faint" style={{ marginTop: 6 }}>
+                Runs as you, on this machine, outside the agent's permission mode.
+                Only you can set it — no agent token can, whatever its scopes.
               </span>
             </label>
           </div>

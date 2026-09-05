@@ -415,6 +415,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .timeline .ev .msg { color: var(--text-dim); white-space: pre-wrap; word-break: break-word; }
 .timeline .ev.status .msg { color: var(--cyan); }
 .timeline .ev.approval .msg { color: var(--amber); }
+.timeline .ev.verify .msg { color: var(--green); }
 
 .grid-2 { display: grid; grid-template-columns: minmax(0,1fr) 300px; gap: 24px; align-items: start; }
 @media (max-width: 900px) {

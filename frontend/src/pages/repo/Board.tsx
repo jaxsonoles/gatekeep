@@ -4,7 +4,7 @@ import { api, Agent, BoardColumn, BoardData, Card } from '../../lib/api'
 import { useAsync } from '../../lib/useAsync'
 import { timeAgo } from '../../lib/format'
 import { useRepo } from '../../components/RepoLayout'
-import { Alert, Avatar, Icon, Loading, RunBadge, Spinner } from '../../components/ui'
+import { Alert, Avatar, Icon, Loading, RunBadge, Spinner, VerifyBadge } from '../../components/ui'
 
 const LIVE = ['queued', 'running', 'awaiting_approval']
 
@@ -145,10 +145,13 @@ function CardTile({ card, repo, agents, base, onDragStart, onChange }: {
             </span>
           )}
           {card.run_status && <RunBadge status={card.run_status} />}
+          <VerifyBadge status={card.verify_status} />
         </div>
       )}
 
-      {card.branch && card.run_status === 'succeeded' && (
+      {/* Any terminal run, not just a successful one: a branch that failed its
+          check is exactly the one you want to open. */}
+      {card.branch && !!card.run_status && !inFlight && (
         <Link className="card-branch mono tiny"
           to={`/${repo}/commits?ref=${encodeURIComponent(card.branch)}`}>
           <Icon name="branch" size={11} /> {card.branch}

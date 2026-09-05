@@ -3,7 +3,7 @@ import { Link, useParams } from 'react-router-dom'
 import { api, Run, RunEvent } from '../lib/api'
 import { useAsync } from '../lib/useAsync'
 import { fullDate, timeAgo } from '../lib/format'
-import { Alert, Avatar, Empty, Icon, Loading, RunBadge } from '../components/ui'
+import { Alert, Avatar, Empty, Icon, Loading, RunBadge, VerifyBadge } from '../components/ui'
 
 export function RunDetailPage() {
   const { runId } = useParams()
@@ -91,6 +91,22 @@ export function RunDetailPage() {
                 : run.status === 'awaiting_approval'
                   ? <span style={{ color: 'var(--amber)' }}>pending your decision</span>
                   : <span className="faint">not required</span>}
+            </dd>
+            <dt>Verify</dt>
+            <dd>
+              {run.verify_status
+                ? (
+                  <span className="row" style={{ gap: 8 }}>
+                    <VerifyBadge status={run.verify_status} />
+                    {run.verify_status === 'skipped' && (
+                      <span className="faint tiny">no verify command on this repository</span>
+                    )}
+                    {run.verify_exit_code !== null && run.verify_status !== 'passed' && (
+                      <span className="faint tiny mono">exit {run.verify_exit_code}</span>
+                    )}
+                  </span>
+                )
+                : <span className="faint">not reached</span>}
             </dd>
           </dl>
           {run.summary && (
