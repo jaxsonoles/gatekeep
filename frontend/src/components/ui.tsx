@@ -55,7 +55,9 @@ const VERIFY_TONE: Record<string, string> = {
 }
 const VERIFY_LABEL: Record<string, string> = {
   passed: 'verified', failed: 'check failed', timeout: 'check timed out',
-  skipped: 'unchecked', error: 'worker error',
+  // 'error' covers both a broken worker and a check that could not start, so
+  // the label says what is known — that no verdict was reached, not whose fault.
+  skipped: 'unchecked', error: 'check could not run',
 }
 
 export function VerifyBadge({ status }: { status: string | null | undefined }) {
