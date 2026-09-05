@@ -70,7 +70,10 @@ def repo_json(repo: sqlite3.Row, extra: dict[str, Any] | None = None,
         "created_at": repo["created_at"],
         "updated_at": repo["updated_at"],
     }
-    if actor is not None and actor.user_id == repo["owner_id"]:
+    # kind == 'user' matters: an agent Actor carries its *owner's* user_id, so
+    # comparing ids alone would hand the command to every token the owner minted.
+    if (actor is not None and actor.kind == "user"
+            and actor.user_id == repo["owner_id"]):
         data["verify_cmd"] = repo["verify_cmd"]
     if extra:
         data.update(extra)

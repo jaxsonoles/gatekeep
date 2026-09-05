@@ -253,12 +253,14 @@ def run_verify(run_id: int, worktree: Path, command: str) -> tuple[str, int | No
     ``start_new_session`` so a timeout can kill the whole group — killing the
     shell alone would orphan the test run still holding the worktree.
     """
-    log_event(run_id, "verify", f"$ {command}")
+    # The command itself is not echoed: run_events is readable by any token the
+    # owner minted, and access.repo_json deliberately keeps it owner-only.
+    log_event(run_id, "verify", "running the repository's verify command")
     try:
         proc = subprocess.Popen(
             command, cwd=str(worktree), env=agent_env(), shell=True,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-            start_new_session=True)
+            errors="replace", start_new_session=True)
     except OSError as exc:
         log_event(run_id, "error", f"could not start the verify command: {exc}")
         return "failed", None
@@ -272,7 +274,15 @@ def run_verify(run_id: int, worktree: Path, command: str) -> tuple[str, int | No
         try:
             out, _ = proc.communicate(timeout=30)
         except Exception:              # noqa: BLE001 - output is a nicety, the kill is not
+            # Something outside the group is still holding the pipe. Let go of it
+            # ourselves rather than block, and reap what we can.
             out = ""
+            _kill_group(proc)
+            if proc.stdout is not None:
+                proc.stdout.close()
+            proc.poll()
+            log_event(run_id, "error",
+                      "the verify command left a process behind after the kill")
         _log_output(run_id, out)
         log_event(run_id, "error",
                   f"verify timed out after {config.VERIFY_TIMEOUT_SECONDS}s")
@@ -344,7 +354,38 @@ def land_card(run_id: int, card_id: int | None, branch: str, outcome: str) -> No
             (col["id"], tail + 1024.0, branch, now(), card_id))
 
 
+def _force_fail(run_id: int, summary: str) -> None:
+    """Last resort for closing a run when the normal path could not.
+
+    A run left at 'running' is invisible forever: claim_next only ever takes
+    'queued', so nothing in the system will look at it again and its card sits
+    in Doing with no explanation. Closing it badly beats not closing it.
+    """
+    try:
+        _finish(run_id, "failed", summary, None, "error")
+    except Exception:                     # noqa: BLE001 - the database itself is unhappy
+        try:
+            with cursor() as conn:
+                conn.execute("UPDATE agent_runs SET status='failed' WHERE id=?",
+                             (run_id,))
+        except Exception:                 # noqa: BLE001 - nothing left to try
+            print(f"[gitit] could not close run {run_id}: {summary}")
+
+
 def execute(run: sqlite3.Row) -> None:
+    """Run one claimed run to a terminal state, whatever happens.
+
+    Everything real is in _execute; this exists so that no exception — including
+    one raised by _execute's own error handling — can return with the run still
+    marked 'running'.
+    """
+    try:
+        _execute(run)
+    except Exception as exc:              # noqa: BLE001 - reported onto the run
+        _force_fail(run["id"], f"worker error: {exc}")
+
+
+def _execute(run: sqlite3.Row) -> None:
     run_id = run["id"]
     branch = run["branch"] or f"agent/run-{run_id}"
     worktree = config.WORK_DIR / f"run-{run_id}"
@@ -373,11 +414,16 @@ def execute(run: sqlite3.Row) -> None:
         _finish(run_id, "failed",
                 f"could not create a worktree: {exc.stderr.strip()[:400]}", None)
         return
+    except OSError as exc:
+        # A missing git binary raises FileNotFoundError, not CalledProcessError.
+        _finish(run_id, "failed", f"could not create a worktree: {exc}", None)
+        return
 
     with cursor() as conn:
         conn.execute("UPDATE agent_runs SET worktree=? WHERE id=?",
                      (str(worktree), run_id))
 
+    code: int | None = None      # the CLI's, so the handler can report it if known
     try:
         code, summary = run_cli(run_id, worktree, run["task"], run["agent_model"] or "")
         sha = commit_worktree(run_id, worktree, branch, run["task"])
@@ -417,10 +463,11 @@ def execute(run: sqlite3.Row) -> None:
                     code, vstatus, vcode)
             land_card(run_id, run["card_id"], branch, "hold")
     except Exception as exc:              # noqa: BLE001 - a raise here would strand the run
-        # Without this the run sits at status='running' forever: _loop swallows
-        # the exception with a print, and claim_next() only ever takes 'queued'.
+        # 'error', not 'failed': the worker broke, which is not the repo's check
+        # returning a verdict. Conflating them would put a red "check failed"
+        # badge on a card whose tests were never run.
         log_event(run_id, "error", f"worker error: {exc}")
-        _finish(run_id, "failed", f"worker error: {exc}", None, "failed")
+        _finish(run_id, "failed", f"worker error: {exc}", code, "error")
         land_card(run_id, run["card_id"], branch, "hold")
     finally:
         subprocess.run(["git", "--git-dir", str(git_dir), "worktree", "remove",

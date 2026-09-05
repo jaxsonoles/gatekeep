@@ -50,11 +50,12 @@ export function RunBadge({ status }: { status: string }) {
 // 'skipped' says the repo has no check, which is worth seeing: it is the
 // difference between "this passed" and "nobody looked".
 const VERIFY_TONE: Record<string, string> = {
-  passed: 'green', failed: 'red', timeout: 'red', skipped: 'plain',
+  passed: 'green', failed: 'red', timeout: 'red',
+  skipped: 'plain', error: 'amber',
 }
 const VERIFY_LABEL: Record<string, string> = {
   passed: 'verified', failed: 'check failed', timeout: 'check timed out',
-  skipped: 'unchecked',
+  skipped: 'unchecked', error: 'worker error',
 }
 
 export function VerifyBadge({ status }: { status: string | null | undefined }) {

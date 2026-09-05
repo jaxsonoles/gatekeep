@@ -146,8 +146,10 @@ export interface Run {
 }
 
 /** '' means verify was never reached: an old run, one still going, or a CLI
- *  that failed before there was anything to check. */
-export type VerifyStatus = '' | 'skipped' | 'passed' | 'failed' | 'timeout'
+ *  that failed before there was anything to check. 'error' means the worker
+ *  itself broke — distinct from 'failed', which is the repo's own verdict. */
+export type VerifyStatus =
+  '' | 'skipped' | 'passed' | 'failed' | 'timeout' | 'error'
 
 export interface RunEvent { id: number; run_id: number; ts: string; kind: string; message: string }
 

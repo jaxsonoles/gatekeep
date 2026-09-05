@@ -101,7 +101,7 @@ export function RunDetailPage() {
                     {run.verify_status === 'skipped' && (
                       <span className="faint tiny">no verify command on this repository</span>
                     )}
-                    {run.verify_exit_code !== null && run.verify_status !== 'passed' && (
+                    {run.verify_exit_code != null && run.verify_status !== 'passed' && (
                       <span className="faint tiny mono">exit {run.verify_exit_code}</span>
                     )}
                   </span>

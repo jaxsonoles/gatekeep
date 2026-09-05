@@ -3,6 +3,8 @@
 This is the file to keep green. Everything else in gitit is a convenience; this
 is the part that decides whether an agent token can do something it shouldn't.
 """
+import json
+
 from gitit.auth import ALL_SCOPES, hash_password, mint_token, verify_password
 
 
@@ -145,9 +147,54 @@ class TestHumanOnlyControls:
         """The repo PATCH only needs 'repo:write'. If verify_cmd were in its
         allowlist, any agent with that scope could grant itself host execution."""
         token = agent_token(["repo:write"])
-        user.patch(f"/api/repos/{repo['full_name']}",
-                   json={"verify_cmd": "exit 1"}, headers=as_agent(token))
+        res = user.patch(f"/api/repos/{repo['full_name']}",
+                         json={"verify_cmd": "exit 1"}, headers=as_agent(token))
+        assert res.status_code == 200, "the PATCH itself is fine, it just ignores the field"
         assert user.get(f"/api/repos/{repo['full_name']}").json()["verify_cmd"] == ""
+
+
+class TestVerifyCommandIsOwnerOnlyOnTheWayOut:
+    """It is a local shell command: it can name paths, and knowing how a repo
+    checks itself tells an agent exactly what it has to satisfy."""
+
+    SECRET = "/home/someone/private/run-the-checks.sh"
+
+    def _set(self, user, repo):
+        res = user.put(f"/api/repos/{repo['full_name']}/verify-cmd",
+                       json={"verify_cmd": self.SECRET})
+        assert res.status_code == 200, res.text
+
+    def test_the_owner_can_read_it_back(self, user, repo):
+        self._set(user, repo)
+        assert user.get(f"/api/repos/{repo['full_name']}").json()["verify_cmd"] == self.SECRET
+
+    def test_an_agent_token_never_receives_it(self, user, repo, agent_token, as_agent):
+        """An agent Actor carries its owner's user_id, so an id comparison alone
+        would hand the command to every token the owner ever minted."""
+        self._set(user, repo)
+        token = agent_token(list(ALL_SCOPES))
+        got = user.get(f"/api/repos/{repo['full_name']}", headers=as_agent(token)).json()
+        assert "verify_cmd" not in got, f"leaked to an agent token: {got.get('verify_cmd')}"
+
+    def test_the_audit_feed_does_not_carry_the_command(self, user, repo):
+        """The activity feed is gated by check_read, so on a public repo it is
+        world-readable — putting the command in a detail string would undo the
+        gating completely."""
+        self._set(user, repo)
+        events = user.get(f"/api/repos/{repo['full_name']}/activity").json()["events"]
+        assert any(e["action"] == "repo.verify_cmd" for e in events), \
+            "the write must still be audited"
+        assert self.SECRET not in json.dumps(events)
+
+    def test_the_run_log_does_not_echo_the_command(
+            self, user, repo, agent, agent_token, as_agent):
+        """run_events is readable through GET /api/runs/{id} by any token the
+        owner minted, so echoing '$ <cmd>' would leak it there instead."""
+        self._set(user, repo)
+        run = user.post("/api/runs", json={
+            "agent_id": agent["id"], "repo_id": repo["id"], "task": "x"}).json()
+        events = user.get(f"/api/runs/{run['id']}").json()["events"]
+        assert self.SECRET not in json.dumps(events)
 
     def test_human_approval_releases_the_run(
             self, user, repo, agent, agent_token, as_agent):

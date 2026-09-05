@@ -9,6 +9,7 @@ import json
 import os
 import stat
 import subprocess
+import time
 
 import pytest
 
@@ -340,15 +341,25 @@ class TestVerifyGate:
             "the API key reached the verify command"
 
     def test_a_hanging_check_is_killed(self, user, repo, agent, stub_cli, monkeypatch):
+        """The wall-clock assertion is the point. `sh -c "sleep 30"` is two
+        processes, so plain proc.kill() would leave the sleep holding the pipe:
+        every status assertion below would still pass, thirty seconds later."""
         monkeypatch.setattr(config, "VERIFY_TIMEOUT_SECONDS", 1)
         _set_verify(user, repo, "sleep 30")
         run, card = self._queued_run(user, repo, agent)
+
+        started = time.monotonic()
         worker.execute(worker.claim_next())
+        elapsed = time.monotonic() - started
+
         detail = user.get(f"/api/runs/{run['id']}").json()["run"]
         assert detail["status"] == "failed"
         assert detail["verify_status"] == "timeout"
         assert detail["verify_exit_code"] == 124
         assert self._role_of(user, repo, card) == "doing"
+        assert elapsed < 15, (
+            f"took {elapsed:.1f}s — the process group was not killed, "
+            "only the shell was")
 
     def test_a_noisy_check_does_not_flood_the_run_log(
             self, user, repo, agent, stub_cli):
@@ -358,7 +369,42 @@ class TestVerifyGate:
         events = user.get(f"/api/runs/{run['id']}").json()["events"]
         verify = [e for e in events if e["kind"] == "verify"]
         assert len(verify) <= 4, "output is summarised, not streamed line by line"
-        assert "lines omitted" in "\n".join(e["message"] for e in verify)
+        joined = "\n".join(e["message"] for e in verify)
+        assert "lines omitted" in joined
+        # A bound on content, not just on event count: raising HEAD/TAIL to 400
+        # and 600 would keep the count at 4 and still flood the page.
+        budget = worker.VERIFY_HEAD_LINES + worker.VERIFY_TAIL_LINES + 10
+        assert len(joined.splitlines()) <= budget
+
+    def test_a_worker_crash_is_not_reported_as_a_failed_check(
+            self, user, repo, agent, stub_cli, monkeypatch):
+        """'the worker broke' and 'your tests failed' are different claims, and
+        this feature exists to draw exactly that distinction."""
+        _set_verify(user, repo, "true")
+        monkeypatch.setattr(worker, "commit_worktree",
+                            lambda *a, **k: (_ for _ in ()).throw(OSError("disk full")))
+        run, _ = self._queued_run(user, repo, agent)
+        worker.execute(worker.claim_next())
+        detail = user.get(f"/api/runs/{run['id']}").json()["run"]
+        assert detail["verify_status"] == "error"
+        assert detail["verify_status"] != "failed", \
+            "a broken worker must not accuse the repository's test suite"
+
+    def test_a_crash_in_the_error_handler_still_closes_the_run(
+            self, user, repo, agent, stub_cli, monkeypatch):
+        """The handler opens its own DB connections, so it can fail too. A run
+        left at 'running' is never retried and never seen again."""
+        _set_verify(user, repo, "true")
+        monkeypatch.setattr(worker, "commit_worktree",
+                            lambda *a, **k: (_ for _ in ()).throw(OSError("disk full")))
+        monkeypatch.setattr(worker, "land_card",
+                            lambda *a, **k: (_ for _ in ()).throw(RuntimeError("db gone")))
+        run, _ = self._queued_run(user, repo, agent)
+        worker.execute(worker.claim_next())
+        with cursor() as conn:
+            row = conn.execute("SELECT status FROM agent_runs WHERE id=?",
+                               (run["id"],)).fetchone()
+        assert row["status"] == "failed", "the run was stranded at 'running'"
 
     def test_a_worker_error_never_strands_the_run(
             self, user, repo, agent, stub_cli, monkeypatch):

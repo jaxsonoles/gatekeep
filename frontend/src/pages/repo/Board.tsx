@@ -7,6 +7,8 @@ import { useRepo } from '../../components/RepoLayout'
 import { Alert, Avatar, Icon, Loading, RunBadge, Spinner, VerifyBadge } from '../../components/ui'
 
 const LIVE = ['queued', 'running', 'awaiting_approval']
+// Statuses that mean the worker actually got as far as creating the branch.
+const LANDED = ['succeeded', 'failed']
 
 /** Columns whose role says something about automation get a hint in the header. */
 const ROLE_HINT: Partial<Record<string, string>> = {
@@ -149,9 +151,11 @@ function CardTile({ card, repo, agents, base, onDragStart, onChange }: {
         </div>
       )}
 
-      {/* Any terminal run, not just a successful one: a branch that failed its
-          check is exactly the one you want to open. */}
-      {card.branch && !!card.run_status && !inFlight && (
+      {/* Failed as well as succeeded: a branch that failed its check is exactly
+          the one you want to open. Not denied or cancelled though — card.branch
+          is stamped at dispatch, before the branch exists, so those would link
+          to a ref that was never created. */}
+      {card.branch && LANDED.includes(card.run_status ?? '') && (
         <Link className="card-branch mono tiny"
           to={`/${repo}/commits?ref=${encodeURIComponent(card.branch)}`}>
           <Icon name="branch" size={11} /> {card.branch}

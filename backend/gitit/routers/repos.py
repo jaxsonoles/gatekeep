@@ -199,13 +199,16 @@ def set_verify_cmd(owner: str, name: str, body: VerifyCmdBody,
     it through the general PATCH would hand it to any token with 'repo:write'.
     """
     repo = load_repo(conn, owner, name)
+    check_read(repo, actor)          # a private repo 404s before it 403s (rule 4)
     if actor.user_id != repo["owner_id"]:
         raise HTTPException(status_code=403, detail="not your repository")
     command = body.verify_cmd.strip()
     conn.execute("UPDATE repos SET verify_cmd=?, updated_at=? WHERE id=?",
                  (command, now(), repo["id"]))
+    # The command itself never goes in the detail: the activity feed is readable
+    # by anyone who can read the repo, which would undo the owner-only gating.
     audit(conn, actor, "repo.verify_cmd", repo["id"],
-          f"set to {command!r}" if command else "cleared")
+          "set" if command else "cleared")
     return _summary(conn, load_repo(conn, owner, name), actor)
 
 

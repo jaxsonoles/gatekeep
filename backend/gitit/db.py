@@ -136,7 +136,8 @@ CREATE TABLE IF NOT EXISTS agent_runs (
     summary     TEXT NOT NULL DEFAULT '',
     approved_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
     approved_at TEXT,
-    -- '' not reached | skipped | passed | failed | timeout
+    -- '' not reached | skipped | passed | failed | timeout | error (the worker
+    -- broke, which is not the same as the repo's check returning a verdict)
     verify_status TEXT NOT NULL DEFAULT '',
     verify_exit_code INTEGER
 );
