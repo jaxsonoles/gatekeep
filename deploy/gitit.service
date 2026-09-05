@@ -1,0 +1,41 @@
+# gitit — local agent-native git forge.
+#
+#   cp deploy/gitit.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now gitit
+#   loginctl enable-linger "$USER"     # survive logout and reboot
+#
+# Edit ExecStart's WorkingDirectory if the checkout lives elsewhere.
+
+[Unit]
+Description=gitit — local git forge for developing with coding agents
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/gitit/backend
+ExecStart=%h/gitit/backend/.venv/bin/python -m gitit
+Restart=on-failure
+RestartSec=5
+
+# Bind address. 127.0.0.1 keeps it local; put it behind `tailscale serve` or an
+# SSH tunnel rather than binding 0.0.0.0.
+Environment=GITIT_HOST=127.0.0.1
+Environment=GITIT_PORT=8811
+
+# The worker executes agent runs by driving a coding-agent CLI. It is OFF here
+# on purpose — flip it to 1 once you have read the safety notes in the README.
+Environment=GITIT_WORKER=0
+
+# The CLI authenticates with your subscription. It needs HOME to find that
+# login, which %h provides. Do not add ANTHROPIC_API_KEY here; the worker
+# strips it anyway.
+Environment=HOME=%h
+
+# Only takes effect on a database with no user yet — see "Accounts" in the
+# README for changing it later.
+# Environment=GITIT_PASSWORD=change-me
+
+[Install]
+WantedBy=default.target

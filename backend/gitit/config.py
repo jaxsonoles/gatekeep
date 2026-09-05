@@ -33,6 +33,32 @@ CORS_ORIGINS = [
 ]
 
 
+# --------------------------------------------------------------------------- #
+# worker — executes approved agent runs with a local coding-agent CLI
+# --------------------------------------------------------------------------- #
+
+# Off by default. A fresh checkout should never start driving an AI agent over
+# your repos because you ran `./dev.sh serve`; you turn this on deliberately.
+WORKER_ENABLED = os.environ.get("GITIT_WORKER", "") not in ("", "0", "false", "no")
+WORKER_POLL_SECONDS = float(os.environ.get("GITIT_WORKER_POLL", "3"))
+
+# Where run worktrees are built. Disposable — removed after every run.
+WORK_DIR = Path(os.environ.get("GITIT_WORK_DIR", DATA_DIR / "work")).resolve()
+
+AGENT_CLI = os.environ.get("GITIT_AGENT_CLI", "claude")
+RUN_TIMEOUT_SECONDS = int(os.environ.get("GITIT_RUN_TIMEOUT", "1800"))
+
+# acceptEdits lets the agent write files without a prompt but still refuses the
+# genuinely dangerous tools. The worktree is disposable, so this is the floor,
+# not a reason to reach for bypassPermissions.
+PERMISSION_MODE = os.environ.get("GITIT_PERMISSION_MODE", "acceptEdits")
+
+# Identity stamped on commits the worker makes on an agent's behalf.
+AGENT_GIT_NAME = os.environ.get("GITIT_AGENT_GIT_NAME", "gitit agent")
+AGENT_GIT_EMAIL = os.environ.get("GITIT_AGENT_GIT_EMAIL", "agent@gitit.local")
+
+
 def ensure_dirs() -> None:
     REPOS_DIR.mkdir(parents=True, exist_ok=True)
+    WORK_DIR.mkdir(parents=True, exist_ok=True)
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)

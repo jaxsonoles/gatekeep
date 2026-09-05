@@ -22,7 +22,8 @@ from .db import get_db, now
 SESSION_COOKIE = "gitit_session"
 TOKEN_PREFIX = "gitit"
 
-ALL_SCOPES = ("repo:read", "repo:write", "issues:write", "runs:write")
+ALL_SCOPES = ("repo:read", "repo:write", "issues:write", "runs:write",
+              "board:write")
 
 
 # --------------------------------------------------------------------------- #
@@ -185,9 +186,10 @@ def require_scope(scope: str):
 def audit(conn: sqlite3.Connection, actor: Actor | None, action: str,
           repo_id: int | None = None, detail: str = "") -> None:
     conn.execute(
-        """INSERT INTO audit_log (ts, actor_kind, actor_id, actor_name, repo_id,
-                                  action, detail)
-           VALUES (?,?,?,?,?,?,?)""",
+        """INSERT INTO audit_log (ts, actor_kind, actor_id, actor_name, owner_id,
+                                  repo_id, action, detail)
+           VALUES (?,?,?,?,?,?,?,?)""",
         (now(), actor.kind if actor else "anonymous", actor.id if actor else None,
-         actor.name if actor else "", repo_id, action, detail),
+         actor.name if actor else "", actor.user_id if actor else None,
+         repo_id, action, detail),
     )

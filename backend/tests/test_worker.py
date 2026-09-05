@@ -1,0 +1,249 @@
+"""The run executor.
+
+The expensive part of a run is the coding-agent CLI, so these tests swap it for
+a stub that speaks the same stream-json protocol. That keeps the whole pipeline
+under test — worktree, streaming, commit, card movement, cleanup — without
+spending a single token.
+"""
+import json
+import os
+import stat
+import subprocess
+
+import pytest
+
+from gitit import config, worker
+from gitit.db import cursor
+
+
+@pytest.fixture(autouse=True)
+def quiet_queue():
+    """Start every worker test from an empty queue.
+
+    Other suites dispatch cards and leave the resulting runs queued, and
+    `claim_next` deliberately takes the oldest run in the database — so without
+    this the worker tests would pick up someone else's work.
+    """
+    with cursor() as conn:
+        conn.execute(
+            "UPDATE agent_runs SET status='cancelled' "
+            "WHERE status IN ('queued','running')")
+    yield
+
+
+class TestStreamParsing:
+    def test_init_event_reports_tool_count(self):
+        line = json.dumps({"type": "system", "subtype": "init",
+                           "tools": ["Read", "Write", "Bash"]})
+        assert worker.summarize_line(line) == ("system", "session started — 3 tools available")
+
+    def test_assistant_text_becomes_a_message(self):
+        line = json.dumps({"type": "assistant", "message": {
+            "content": [{"type": "text", "text": "  Looking at the repo.  "}]}})
+        assert worker.summarize_line(line) == ("message", "Looking at the repo.")
+
+    def test_tool_use_records_name_and_target(self):
+        line = json.dumps({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "name": "Write",
+             "input": {"file_path": "/tmp/x/CONTRIBUTING.md"}}]}})
+        kind, msg = worker.summarize_line(line)
+        assert kind == "tool"
+        assert msg == "Write(/tmp/x/CONTRIBUTING.md)"
+
+    def test_tool_use_without_a_recognised_target_still_reports(self):
+        line = json.dumps({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "name": "Mystery", "input": {"whatever": 1}}]}})
+        assert worker.summarize_line(line) == ("tool", "Mystery()")
+
+    def test_result_event_carries_turns_and_cost(self):
+        line = json.dumps({"type": "result", "num_turns": 7,
+                           "total_cost_usd": 0.3554})
+        kind, msg = worker.summarize_line(line)
+        assert kind == "result"
+        assert "7 turns" in msg and "$0.3554" in msg
+
+    @pytest.mark.parametrize("junk", ["", "not json", "[]", "null", '{"type":"other"}'])
+    def test_unparseable_lines_are_dropped(self, junk):
+        assert worker.summarize_line(junk) is None
+
+    def test_final_text_is_taken_from_the_result_event(self):
+        line = json.dumps({"type": "result", "result": "Added CONTRIBUTING.md"})
+        assert worker.final_text(line) == "Added CONTRIBUTING.md"
+
+    def test_final_text_ignores_other_events(self):
+        assert worker.final_text(json.dumps({"type": "assistant"})) is None
+
+
+class TestEnvironment:
+    def test_api_keys_are_stripped(self, monkeypatch):
+        """Subscription auth only — a stray key must not reach the CLI."""
+        for name in worker.BANNED_ENV:
+            monkeypatch.setenv(name, "leaked")
+        env = worker.agent_env()
+        for name in worker.BANNED_ENV:
+            assert name not in env
+
+    def test_git_identity_is_set(self):
+        env = worker.agent_env()
+        assert env["GIT_AUTHOR_NAME"] == config.AGENT_GIT_NAME
+        assert env["GIT_COMMITTER_EMAIL"] == config.AGENT_GIT_EMAIL
+
+    def test_the_rest_of_the_environment_survives(self, monkeypatch):
+        monkeypatch.setenv("PATH_MARKER", "kept")
+        assert worker.agent_env()["PATH_MARKER"] == "kept"
+
+
+class TestCommandBuilding:
+    def test_defaults(self):
+        cmd = worker.build_command("do a thing", "")
+        assert cmd[:4] == [config.AGENT_CLI, "-p", "do a thing", "--output-format"]
+        assert "--permission-mode" in cmd
+        assert "--model" not in cmd
+
+    def test_model_is_passed_through_when_the_agent_has_one(self):
+        cmd = worker.build_command("t", "claude-opus-5")
+        assert cmd[cmd.index("--model") + 1] == "claude-opus-5"
+
+
+@pytest.fixture()
+def stub_cli(tmp_path, monkeypatch):
+    """A fake coding-agent CLI that writes a file and speaks stream-json."""
+    script = tmp_path / "fake-agent"
+    script.write_text(
+        "#!/usr/bin/env bash\n"
+        "echo '{\"type\":\"system\",\"subtype\":\"init\",\"tools\":[\"Write\"]}'\n"
+        "echo '{\"type\":\"assistant\",\"message\":{\"content\":"
+        "[{\"type\":\"text\",\"text\":\"writing\"}]}}'\n"
+        "printf 'made by the stub\\n' > STUB.md\n"
+        "echo '{\"type\":\"result\",\"num_turns\":2,\"result\":\"Wrote STUB.md\"}'\n"
+    )
+    script.chmod(script.stat().st_mode | stat.S_IEXEC)
+    monkeypatch.setattr(config, "AGENT_CLI", str(script))
+    return script
+
+
+class TestExecute:
+    """The whole pipeline, with the LLM replaced by the stub."""
+
+    def _queued_run(self, user, repo, agent, title="Write a stub file"):
+        base = f"/api/repos/{repo['full_name']}/board"
+        card = user.post(f"{base}/cards", json={"title": title}).json()
+        out = user.post(f"{base}/cards/{card['number']}/dispatch",
+                        json={"agent_id": agent["id"]}).json()
+        return out["run"], card
+
+    def test_run_commits_the_agents_work_onto_its_branch(
+            self, user, repo, agent, stub_cli):
+        run, card = self._queued_run(user, repo, agent)
+        claimed = worker.claim_next()
+        assert claimed is not None and claimed["id"] == run["id"]
+        worker.execute(claimed)
+
+        detail = user.get(f"/api/runs/{run['id']}").json()
+        assert detail["run"]["status"] == "succeeded"
+        assert detail["run"]["exit_code"] == 0
+        assert detail["run"]["summary"] == "Wrote STUB.md"
+
+        git_dir = (config.REPOS_DIR / repo["owner"] / f"{repo['name']}.git")
+        listed = subprocess.run(
+            ["git", "--git-dir", str(git_dir), "ls-tree", "--name-only",
+             run["branch"]], capture_output=True, text=True, check=True).stdout
+        assert "STUB.md" in listed
+
+    def test_the_default_branch_is_left_alone(self, user, repo, agent, stub_cli):
+        git_dir = (config.REPOS_DIR / repo["owner"] / f"{repo['name']}.git")
+        before = subprocess.run(
+            ["git", "--git-dir", str(git_dir), "rev-parse", repo["default_branch"]],
+            capture_output=True, text=True, check=True).stdout.strip()
+        run, _ = self._queued_run(user, repo, agent)
+        worker.execute(worker.claim_next())
+        after = subprocess.run(
+            ["git", "--git-dir", str(git_dir), "rev-parse", repo["default_branch"]],
+            capture_output=True, text=True, check=True).stdout.strip()
+        assert before == after
+
+    def test_the_card_moves_to_review(self, user, repo, agent, stub_cli):
+        run, card = self._queued_run(user, repo, agent)
+        worker.execute(worker.claim_next())
+        board = user.get(f"/api/repos/{repo['full_name']}/board").json()
+        review = next(c for c in board["columns"] if c["role"] == "review")
+        moved = next(c for c in board["cards"] if c["number"] == card["number"])
+        assert moved["column_id"] == review["id"]
+        assert moved["branch"] == run["branch"]
+
+    def test_events_are_streamed_into_the_run_log(self, user, repo, agent, stub_cli):
+        run, _ = self._queued_run(user, repo, agent)
+        worker.execute(worker.claim_next())
+        kinds = [e["kind"] for e in user.get(f"/api/runs/{run['id']}").json()["events"]]
+        assert "tool" in kinds or "message" in kinds
+        assert "commit" in kinds
+
+    def test_worktree_is_torn_down(self, user, repo, agent, stub_cli):
+        run, _ = self._queued_run(user, repo, agent)
+        worker.execute(worker.claim_next())
+        assert not (config.WORK_DIR / f"run-{run['id']}").exists()
+
+    def test_a_failing_cli_fails_the_run_and_returns_the_card(
+            self, user, repo, agent, tmp_path, monkeypatch):
+        script = tmp_path / "broken-agent"
+        script.write_text("#!/usr/bin/env bash\necho 'boom' >&2\nexit 3\n")
+        script.chmod(script.stat().st_mode | stat.S_IEXEC)
+        monkeypatch.setattr(config, "AGENT_CLI", str(script))
+
+        run, card = self._queued_run(user, repo, agent)
+        worker.execute(worker.claim_next())
+
+        detail = user.get(f"/api/runs/{run['id']}").json()
+        assert detail["run"]["status"] == "failed"
+        assert detail["run"]["exit_code"] == 3
+
+        board = user.get(f"/api/repos/{repo['full_name']}/board").json()
+        ready = next(c for c in board["columns"] if c["role"] == "ready")
+        moved = next(c for c in board["cards"] if c["number"] == card["number"])
+        assert moved["column_id"] == ready["id"], "a failed run hands the card back"
+
+    def test_a_run_that_changes_nothing_still_succeeds(
+            self, user, repo, agent, tmp_path, monkeypatch):
+        script = tmp_path / "noop-agent"
+        script.write_text("#!/usr/bin/env bash\n"
+                          "echo '{\"type\":\"result\",\"num_turns\":1}'\n")
+        script.chmod(script.stat().st_mode | stat.S_IEXEC)
+        monkeypatch.setattr(config, "AGENT_CLI", str(script))
+        run, _ = self._queued_run(user, repo, agent)
+        worker.execute(worker.claim_next())
+        detail = user.get(f"/api/runs/{run['id']}").json()
+        assert detail["run"]["status"] == "succeeded"
+        assert "without changing any files" in detail["run"]["summary"]
+
+
+class TestClaiming:
+    def test_claim_takes_one_run_and_marks_it_running(self, user, repo, agent):
+        base = f"/api/repos/{repo['full_name']}/board"
+        card = user.post(f"{base}/cards", json={"title": "claimable"}).json()
+        user.post(f"{base}/cards/{card['number']}/dispatch",
+                  json={"agent_id": agent["id"]})
+        claimed = worker.claim_next()
+        assert claimed is not None
+        with cursor() as conn:
+            row = conn.execute("SELECT status FROM agent_runs WHERE id=?",
+                               (claimed["id"],)).fetchone()
+        assert row["status"] == "running"
+
+    def test_a_run_is_never_claimed_twice(self, user, repo, agent):
+        base = f"/api/repos/{repo['full_name']}/board"
+        card = user.post(f"{base}/cards", json={"title": "once"}).json()
+        user.post(f"{base}/cards/{card['number']}/dispatch",
+                  json={"agent_id": agent["id"]})
+        first, second = worker.claim_next(), worker.claim_next()
+        assert first is not None and second is None
+
+    def test_runs_awaiting_approval_are_not_claimed(
+            self, user, repo, agent, agent_token, as_agent):
+        base = f"/api/repos/{repo['full_name']}/board"
+        token = agent_token(["board:write", "runs:write"])
+        card = user.post(f"{base}/cards", json={"title": "gated"}).json()
+        out = user.post(f"{base}/cards/{card['number']}/dispatch",
+                        json={"agent_id": agent["id"]},
+                        headers=as_agent(token)).json()
+        assert out["run"]["status"] == "awaiting_approval"
+        assert worker.claim_next() is None

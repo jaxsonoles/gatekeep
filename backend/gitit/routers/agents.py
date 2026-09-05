@@ -375,5 +375,6 @@ def audit_feed(actor: Actor = Depends(current_actor),
     rows = conn.execute(
         """SELECT l.*, r.name AS repo_name FROM audit_log l
            LEFT JOIN repos r ON r.id = l.repo_id
-           ORDER BY l.id DESC LIMIT ?""", (limit,)).fetchall()
+           WHERE l.owner_id = ?
+           ORDER BY l.id DESC LIMIT ?""", (actor.user_id, limit)).fetchall()
     return {"events": [dict(r) for r in rows]}

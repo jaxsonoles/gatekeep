@@ -11,6 +11,7 @@ import { AgentsPage } from './pages/Agents'
 import { AgentDetailPage } from './pages/AgentDetail'
 import { RunsPage } from './pages/Runs'
 import { RunDetailPage } from './pages/RunDetail'
+import { BoardPage } from './pages/repo/Board'
 import { CodePage } from './pages/repo/Code'
 import { BlobPage } from './pages/repo/Blob'
 import { CommitsPage } from './pages/repo/Commits'
@@ -59,6 +60,7 @@ export function App() {
         <Route path="commits/*" element={<CommitsPage />} />
         <Route path="commit/:sha" element={<CommitPage />} />
         <Route path="branches" element={<BranchesPage />} />
+        <Route path="board" element={<BoardPage />} />
         <Route path="issues" element={<IssuesPage />} />
         <Route path="issues/new" element={<NewIssuePage />} />
         <Route path="issues/:number" element={<IssueDetailPage />} />

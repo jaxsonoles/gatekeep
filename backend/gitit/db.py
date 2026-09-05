@@ -155,11 +155,59 @@ CREATE TABLE IF NOT EXISTS audit_log (
     detail     TEXT NOT NULL DEFAULT ''
 );
 
+-- ---- kanban ---------------------------------------------------------------
+-- The board is where local work with a coding agent actually gets planned.
+-- A card is the unit of work; moving one into a column with role='ready' is
+-- what hands it to an agent.
+
+CREATE TABLE IF NOT EXISTS boards (
+    id         INTEGER PRIMARY KEY,
+    repo_id    INTEGER NOT NULL REFERENCES repos(id) ON DELETE CASCADE,
+    name       TEXT NOT NULL DEFAULT 'Development',
+    created_at TEXT NOT NULL,
+    UNIQUE (repo_id, name)
+);
+
+CREATE TABLE IF NOT EXISTS board_columns (
+    id         INTEGER PRIMARY KEY,
+    board_id   INTEGER NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+    name       TEXT NOT NULL,
+    position   INTEGER NOT NULL DEFAULT 0,
+    -- role drives automation, name is just a label:
+    --   backlog | ready (agent pickup queue) | doing | review | done
+    role       TEXT NOT NULL DEFAULT 'plain',
+    wip_limit  INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS cards (
+    id          INTEGER PRIMARY KEY,
+    board_id    INTEGER NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+    column_id   INTEGER NOT NULL REFERENCES board_columns(id) ON DELETE CASCADE,
+    number      INTEGER NOT NULL,
+    title       TEXT NOT NULL,
+    body        TEXT NOT NULL DEFAULT '',
+    -- REAL so a card can be dropped between two others without renumbering.
+    position    REAL NOT NULL DEFAULT 0,
+    agent_id    INTEGER REFERENCES agents(id) ON DELETE SET NULL,
+    issue_id    INTEGER REFERENCES issues(id) ON DELETE SET NULL,
+    run_id      INTEGER REFERENCES agent_runs(id) ON DELETE SET NULL,
+    pull_number INTEGER,
+    branch      TEXT NOT NULL DEFAULT '',
+    author_kind TEXT NOT NULL DEFAULT 'user',
+    author_name TEXT NOT NULL DEFAULT '',
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL,
+    UNIQUE (board_id, number)
+);
+
 CREATE INDEX IF NOT EXISTS idx_issues_repo   ON issues(repo_id, state);
 CREATE INDEX IF NOT EXISTS idx_pulls_repo    ON pulls(repo_id, state);
 CREATE INDEX IF NOT EXISTS idx_runs_agent    ON agent_runs(agent_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_events_run    ON run_events(run_id, id);
 CREATE INDEX IF NOT EXISTS idx_audit_repo    ON audit_log(repo_id, id DESC);
+CREATE INDEX IF NOT EXISTS idx_cards_col     ON cards(column_id, position);
+CREATE INDEX IF NOT EXISTS idx_cols_board    ON board_columns(board_id, position);
 """
 
 
@@ -205,7 +253,56 @@ def now() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
+# Columns added after the first release. SQLite can only ADD COLUMN, which is
+# all we have needed so far — applied every boot, cheap and idempotent.
+MIGRATIONS: tuple[tuple[str, str, str], ...] = (
+    ("agent_runs", "card_id", "INTEGER REFERENCES cards(id) ON DELETE SET NULL"),
+    ("agent_runs", "worktree", "TEXT NOT NULL DEFAULT ''"),
+    ("agent_runs", "exit_code", "INTEGER"),
+    ("audit_log", "owner_id", "INTEGER"),
+)
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    for table, column, decl in MIGRATIONS:
+        cols = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
+        if column not in cols:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
+            if (table, column) == ("audit_log", "owner_id"):
+                # Rows written before the feed was scoped: recover the owner
+                # from the repo the event touched.
+                conn.execute(
+                    """UPDATE audit_log SET owner_id =
+                         (SELECT owner_id FROM repos WHERE repos.id = audit_log.repo_id)
+                       WHERE repo_id IS NOT NULL""")
+
+
 def init_db() -> None:
     config.ensure_dirs()
     with cursor() as conn:
         conn.executescript(SCHEMA)
+        _migrate(conn)
+
+
+def retry_on_conflict(fn, attempts: int = 5):
+    """Retry a handler that lost a race on a per-repo counter.
+
+    Issue and pull numbers come from `MAX(number) + 1` over two tables, which
+    two simultaneous writers can read identically before either inserts. The
+    loser hits UNIQUE and simply tries again with a fresh maximum. A constraint
+    failure does not abort the surrounding transaction in SQLite, so the retry
+    reuses the same connection.
+    """
+    import functools
+
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        for attempt in range(attempts):
+            try:
+                return fn(*args, **kwargs)
+            except sqlite3.IntegrityError:
+                if attempt == attempts - 1:
+                    raise
+        raise AssertionError("unreachable")
+
+    return wrapper

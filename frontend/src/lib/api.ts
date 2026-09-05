@@ -148,3 +148,32 @@ export interface AuditEvent {
   actor_name: string; repo_id: number | null; repo_name: string | null
   action: string; detail: string
 }
+
+/* ---------- kanban ---------- */
+
+export interface Board { id: number; repo_id: number; name: string; created_at: string }
+
+export type ColumnRole = 'backlog' | 'ready' | 'doing' | 'review' | 'done' | 'plain'
+
+export interface BoardColumn {
+  id: number; board_id: number; name: string
+  position: number; role: ColumnRole; wip_limit: number; created_at: string
+}
+
+export interface Card {
+  id: number; board_id: number; column_id: number; number: number
+  title: string; body: string; position: number
+  agent_id: number | null; issue_id: number | null; run_id: number | null
+  pull_number: number | null; branch: string
+  author: Author; created_at: string; updated_at: string
+  agent_name: string | null
+  run_status: string | null
+  issue_number: number | null
+  issue_state: string | null
+}
+
+export interface BoardData {
+  board: Board
+  columns: BoardColumn[]
+  cards: Card[]
+}

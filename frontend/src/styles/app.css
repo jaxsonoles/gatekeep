@@ -438,3 +438,113 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .hljs-deletion { color: #f87171; }
 .hljs-emphasis { font-style: italic; }
 .hljs-strong { font-weight: 700; }
+
+/* ---------------------------------------------------------------- kanban --
+   Lanes scroll horizontally as a group; each lane scrolls its own cards. The
+   board is the planning surface agents are dispatched from, so a card carries
+   just enough to judge it at a glance: who owns it, whether a run is live, and
+   the branch it produced. */
+
+.input.sm, .textarea.sm { padding: 5px 8px; font-size: 12.5px; }
+
+.board {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  overflow-x: auto;
+  padding-bottom: 10px;
+}
+
+.board-col {
+  flex: 0 0 268px;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: var(--r);
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100vh - 260px);
+}
+.board-col.over { border-color: var(--violet); background: var(--violet-soft); }
+
+.board-col-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 10px 12px 8px;
+  border-bottom: 1px solid var(--border);
+}
+.board-col-head .count {
+  color: var(--text-faint);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.board-col-head .wip { color: var(--text-faint); font-size: 11px; }
+.board-col-head .wip.full { color: var(--amber); }
+
+.role-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--text-faint); }
+.role-dot.ready  { background: var(--amber); }
+.role-dot.doing  { background: var(--cyan); }
+.role-dot.review { background: var(--violet); }
+.role-dot.done   { background: var(--green); }
+
+.board-col-hint {
+  padding: 6px 12px;
+  font-size: 11px;
+  color: var(--text-faint);
+  border-bottom: 1px solid var(--border);
+}
+
+.board-col-body {
+  padding: 8px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.board-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  padding: 9px 10px;
+  cursor: grab;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.board-card:hover { border-color: var(--border-strong); }
+.board-card:active { cursor: grabbing; }
+.board-card.live { border-color: rgba(61,219,217,.4); }
+.board-card.composing { cursor: default; }
+
+.card-num { color: var(--text-faint); font-size: 11px; padding-top: 1px; }
+.card-title { font-size: 13px; line-height: 1.4; cursor: pointer; }
+.card-meta { gap: 6px; }
+.card-branch {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-dim);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.card-detail { border-top: 1px solid var(--border); padding-top: 8px; }
+.card-body { margin: 0 0 8px; white-space: pre-wrap; }
+
+.board-add {
+  background: none;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--r-sm);
+  color: var(--text-faint);
+  padding: 7px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  font-size: 12px;
+}
+.board-add:hover { color: var(--text-dim); border-color: var(--violet); }

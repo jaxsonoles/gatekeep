@@ -1,0 +1,234 @@
+"""Kanban board: columns, cards, the WIP limit, and the handoff to an agent."""
+import concurrent.futures
+
+import pytest
+
+
+@pytest.fixture()
+def board(user, repo):
+    """The board is lazy — asking for it is what creates it."""
+    res = user.get(f"/api/repos/{repo['full_name']}/board")
+    assert res.status_code == 200
+    return res.json()
+
+
+def col(board, role):
+    return next(c for c in board["columns"] if c["role"] == role)
+
+
+class TestBoardBootstrap:
+    def test_first_read_creates_the_default_lanes(self, board):
+        roles = [c["role"] for c in board["columns"]]
+        assert roles == ["backlog", "ready", "doing", "review", "done"]
+
+    def test_board_is_created_once(self, user, repo, board):
+        again = user.get(f"/api/repos/{repo['full_name']}/board").json()
+        assert again["board"]["id"] == board["board"]["id"]
+        assert len(again["columns"]) == len(board["columns"])
+
+    def test_in_progress_carries_a_wip_limit(self, board):
+        assert col(board, "doing")["wip_limit"] == 3
+
+
+class TestCards:
+    def test_new_card_lands_in_backlog(self, user, repo, board):
+        card = user.post(f"/api/repos/{repo['full_name']}/board/cards",
+                         json={"title": "write the thing"}).json()
+        assert card["column_id"] == col(board, "backlog")["id"]
+        assert card["number"] == 1
+        assert card["author"]["kind"] == "user"
+
+    def test_numbers_increment_per_board(self, user, repo, board):
+        base = f"/api/repos/{repo['full_name']}/board/cards"
+        numbers = [user.post(base, json={"title": f"c{i}"}).json()["number"]
+                   for i in range(3)]
+        assert numbers == [1, 2, 3]
+
+    def test_move_between_columns(self, user, repo, board):
+        base = f"/api/repos/{repo['full_name']}/board"
+        card = user.post(f"{base}/cards", json={"title": "movable"}).json()
+        ready = col(board, "ready")["id"]
+        moved = user.post(f"{base}/cards/{card['number']}/move",
+                          json={"column_id": ready, "index": 0}).json()
+        assert moved["column_id"] == ready
+
+    def test_move_keeps_ordering_stable(self, user, repo, board):
+        base = f"/api/repos/{repo['full_name']}/board"
+        ready = col(board, "ready")["id"]
+        made = [user.post(f"{base}/cards", json={"title": f"c{i}"}).json()
+                for i in range(3)]
+        for c in made:
+            user.post(f"{base}/cards/{c['number']}/move",
+                      json={"column_id": ready, "index": 99})
+        # drop the last card at the front and check the read-back order
+        user.post(f"{base}/cards/{made[2]['number']}/move",
+                  json={"column_id": ready, "index": 0})
+        cards = user.get(base).json()["cards"]
+        order = [c["number"] for c in sorted(
+            (c for c in cards if c["column_id"] == ready),
+            key=lambda c: c["position"])]
+        assert order == [made[2]["number"], made[0]["number"], made[1]["number"]]
+
+    def test_patch_updates_fields(self, user, repo, board):
+        base = f"/api/repos/{repo['full_name']}/board"
+        card = user.post(f"{base}/cards", json={"title": "before"}).json()
+        after = user.patch(f"{base}/cards/{card['number']}",
+                           json={"title": "after", "body": "context"}).json()
+        assert (after["title"], after["body"]) == ("after", "context")
+
+    def test_delete(self, user, repo, board):
+        base = f"/api/repos/{repo['full_name']}/board"
+        card = user.post(f"{base}/cards", json={"title": "temp"}).json()
+        assert user.delete(f"{base}/cards/{card['number']}").status_code == 200
+        assert user.patch(f"{base}/cards/{card['number']}",
+                          json={"title": "x"}).status_code == 404
+
+    def test_unknown_column_is_rejected(self, user, repo, board):
+        res = user.post(f"/api/repos/{repo['full_name']}/board/cards",
+                        json={"title": "x", "column_id": 99999})
+        assert res.status_code == 400
+
+
+class TestWipLimit:
+    def test_limit_blocks_the_move_that_would_exceed_it(self, user, repo, board):
+        base = f"/api/repos/{repo['full_name']}/board"
+        doing = col(board, "doing")["id"]
+        for i in range(3):
+            c = user.post(f"{base}/cards", json={"title": f"wip{i}"}).json()
+            assert user.post(f"{base}/cards/{c['number']}/move",
+                             json={"column_id": doing, "index": 0}).status_code == 200
+        overflow = user.post(f"{base}/cards", json={"title": "one too many"}).json()
+        res = user.post(f"{base}/cards/{overflow['number']}/move",
+                        json={"column_id": doing, "index": 0})
+        assert res.status_code == 409
+        assert "WIP limit" in res.json()["detail"]
+
+    def test_reordering_inside_a_full_column_is_still_allowed(
+            self, user, repo, board):
+        base = f"/api/repos/{repo['full_name']}/board"
+        doing = col(board, "doing")["id"]
+        made = []
+        for i in range(3):
+            c = user.post(f"{base}/cards", json={"title": f"wip{i}"}).json()
+            user.post(f"{base}/cards/{c['number']}/move",
+                      json={"column_id": doing, "index": 0})
+            made.append(c)
+        res = user.post(f"{base}/cards/{made[0]['number']}/move",
+                        json={"column_id": doing, "index": 2})
+        assert res.status_code == 200
+
+
+class TestDispatch:
+    def test_dispatch_opens_a_run_and_moves_the_card(
+            self, user, repo, agent, board):
+        base = f"/api/repos/{repo['full_name']}/board"
+        card = user.post(f"{base}/cards",
+                         json={"title": "Add a CONTRIBUTING guide"}).json()
+        out = user.post(f"{base}/cards/{card['number']}/dispatch",
+                        json={"agent_id": agent["id"]}).json()
+        assert out["run"]["status"] == "queued"          # a human dispatched it
+        assert out["run"]["card_id"] == card["id"]
+        assert out["run"]["branch"].startswith("agent/card-1-add-a-contributing")
+        assert out["card"]["column_id"] == col(board, "doing")["id"]
+
+    def test_task_combines_title_and_body(self, user, repo, agent, board):
+        base = f"/api/repos/{repo['full_name']}/board"
+        card = user.post(f"{base}/cards",
+                         json={"title": "T", "body": "B"}).json()
+        out = user.post(f"{base}/cards/{card['number']}/dispatch",
+                        json={"agent_id": agent["id"]}).json()
+        assert out["run"]["task"] == "T\n\nB"
+
+    def test_dispatch_without_an_agent_is_a_400(self, user, repo, board):
+        base = f"/api/repos/{repo['full_name']}/board"
+        card = user.post(f"{base}/cards", json={"title": "orphan"}).json()
+        res = user.post(f"{base}/cards/{card['number']}/dispatch", json={})
+        assert res.status_code == 400
+
+    def test_second_dispatch_while_in_flight_is_refused(
+            self, user, repo, agent, board):
+        base = f"/api/repos/{repo['full_name']}/board"
+        card = user.post(f"{base}/cards", json={"title": "busy"}).json()
+        user.post(f"{base}/cards/{card['number']}/dispatch",
+                  json={"agent_id": agent["id"]})
+        res = user.post(f"{base}/cards/{card['number']}/dispatch",
+                        json={"agent_id": agent["id"]})
+        assert res.status_code == 409
+
+    def test_agent_dispatch_is_gated_when_the_repo_requires_approval(
+            self, user, repo, agent, agent_token, as_agent, board):
+        base = f"/api/repos/{repo['full_name']}/board"
+        token = agent_token(["board:write", "runs:write"])
+        card = user.post(f"{base}/cards", json={"title": "agent asked"}).json()
+        out = user.post(f"{base}/cards/{card['number']}/dispatch",
+                        json={"agent_id": agent["id"]},
+                        headers=as_agent(token)).json()
+        assert out["run"]["status"] == "awaiting_approval"
+
+
+class TestClaim:
+    def test_agent_claims_the_top_ready_card(
+            self, user, repo, agent, agent_token, as_agent, board):
+        base = f"/api/repos/{repo['full_name']}/board"
+        ready = col(board, "ready")["id"]
+        first = user.post(f"{base}/cards", json={"title": "first"}).json()
+        second = user.post(f"{base}/cards", json={"title": "second"}).json()
+        for c in (first, second):
+            user.post(f"{base}/cards/{c['number']}/move",
+                      json={"column_id": ready, "index": 99})
+
+        token = agent_token(["board:write", "runs:write"])
+        out = user.post(f"{base}/claim", headers=as_agent(token)).json()
+        assert out["card"]["number"] == first["number"]
+        assert out["task"] == "first"
+        assert out["run"]["agent_id"] == agent["id"]
+
+    def test_claim_returns_nothing_when_ready_is_empty(
+            self, user, repo, agent_token, as_agent, board):
+        token = agent_token(["board:write", "runs:write"])
+        out = user.post(f"/api/repos/{repo['full_name']}/board/claim",
+                        headers=as_agent(token)).json()
+        assert out["card"] is None and out["run"] is None
+
+    def test_claim_skips_cards_assigned_to_a_different_agent(
+            self, user, repo, agent, agent_token, as_agent, board):
+        base = f"/api/repos/{repo['full_name']}/board"
+        other = user.post("/api/agents", json={"name": "someone-else"}).json()
+        ready = col(board, "ready")["id"]
+        theirs = user.post(f"{base}/cards",
+                           json={"title": "theirs", "agent_id": other["id"]}).json()
+        user.post(f"{base}/cards/{theirs['number']}/move",
+                  json={"column_id": ready, "index": 0})
+        token = agent_token(["board:write", "runs:write"])
+        out = user.post(f"{base}/claim", headers=as_agent(token)).json()
+        assert out["card"] is None
+
+    def test_a_card_is_only_claimed_once(
+            self, user, repo, agent_token, as_agent, board):
+        base = f"/api/repos/{repo['full_name']}/board"
+        ready = col(board, "ready")["id"]
+        card = user.post(f"{base}/cards", json={"title": "only once"}).json()
+        user.post(f"{base}/cards/{card['number']}/move",
+                  json={"column_id": ready, "index": 0})
+        token = agent_token(["board:write", "runs:write"])
+        first = user.post(f"{base}/claim", headers=as_agent(token)).json()
+        second = user.post(f"{base}/claim", headers=as_agent(token)).json()
+        assert first["card"] is not None
+        assert second["card"] is None
+
+
+class TestConcurrency:
+    def test_parallel_card_creation_never_collides(self, user, repo, board):
+        """The card number is allocated inside the INSERT, so a burst of agents
+        posting at once cannot produce two cards with the same number."""
+        base = f"/api/repos/{repo['full_name']}/board/cards"
+
+        def make(i):
+            return user.post(base, json={"title": f"race {i}"})
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+            results = list(pool.map(make, range(16)))
+
+        assert all(r.status_code == 201 for r in results)
+        numbers = [r.json()["number"] for r in results]
+        assert len(set(numbers)) == 16

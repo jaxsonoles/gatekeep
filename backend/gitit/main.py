@@ -13,7 +13,8 @@ from . import config
 from .auth import hash_password
 from .db import cursor, init_db, now
 from .gitcmd import GitError
-from .routers import agents, auth, git_http, issues, repos
+from .worker import Worker
+from .routers import agents, auth, boards, git_http, issues, repos
 
 FRONTEND_DIST = config.ROOT / "frontend" / "dist"
 
@@ -41,7 +42,17 @@ async def lifespan(app: FastAPI):
     init_db()
     bootstrap_user()
     print(f"[gitit] data dir: {config.DATA_DIR}")
-    yield
+
+    worker = Worker() if config.WORKER_ENABLED else None
+    if worker:
+        worker.start()
+    else:
+        print("[gitit] worker off — set GITIT_WORKER=1 to execute agent runs")
+    try:
+        yield
+    finally:
+        if worker:
+            worker.stop()
 
 
 app = FastAPI(title="gitit", version="0.1.0", lifespan=lifespan)
@@ -68,6 +79,7 @@ async def integrity_handler(request: Request, exc: sqlite3.IntegrityError):
 app.include_router(auth.router)
 app.include_router(repos.router)
 app.include_router(issues.router)
+app.include_router(boards.router)
 app.include_router(agents.router)
 app.include_router(git_http.router)
 

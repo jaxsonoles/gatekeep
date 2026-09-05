@@ -89,6 +89,9 @@ export function RepoLayout() {
             <span className="count">{data.branches?.length ?? 0}</span>
           </NavLink>
 
+          <div className="rail-label">Plan</div>
+          <NavLink to={`${base}/board`}><Icon name="board" /> Board</NavLink>
+
           <div className="rail-label">Collaborate</div>
           <NavLink to={`${base}/issues`}>
             <Icon name="issue" /> Issues

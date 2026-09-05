@@ -1,0 +1,299 @@
+# gitit
+
+A local git forge built for developing with coding agents.
+
+gitit runs on your own machine and does three things a plain `git init --bare`
+doesn't: it gives you a **kanban board** to plan work on, it treats **agents as
+first-class accounts** with their own scoped credentials, and it **executes the
+work** — handing a card to an agent builds a throwaway worktree, drives Claude
+Code inside it, and brings the card back with a branch to review.
+
+No API keys, no cloud, no account. It's a forge you can point Claude Code at.
+
+```
+  Backlog  →  Ready  →  In progress  →  Review  →  Done
+              ^^^^^     ^^^^^^^^^^^     ^^^^^^
+              agents    a run is        a branch is
+              pick up   in flight       waiting for you
+              from here
+```
+
+---
+
+## Why this exists
+
+Working with a coding agent locally usually means keeping the plan in your head,
+pasting tasks into a terminal, and losing the thread of what ran, what it
+touched, and whether you ever reviewed it.
+
+gitit makes each of those a real object:
+
+| The thing in your head | The thing in gitit |
+|---|---|
+| "next I should…" | a **card** on the board |
+| "go do this one" | a **run**, opened by dispatching the card |
+| "what did it actually do?" | a **run log** of every tool call, streamed live |
+| "did I check it?" | a **branch** on the card, sitting in Review |
+| "what has it touched overall?" | the **audit log**, every write attributed |
+
+The board is the front door. Everything else hangs off a card.
+
+---
+
+## Quick start
+
+```bash
+./dev.sh setup                 # install backend + frontend deps
+GITIT_WORKER=1 ./dev.sh serve  # build the UI and serve everything on :8811
+```
+
+Open <http://127.0.0.1:8811> and sign in as `local` / `gitit`.
+
+> **Change the password before exposing this anywhere.** See
+> [Accounts](#accounts) — setting `GITIT_PASSWORD` only takes effect on a
+> database that has no user yet.
+
+`./dev.sh dev` instead runs the backend with reload plus the Vite dev server on
+:5273, which proxies `/api` and `/git` back to the backend.
+
+### The loop
+
+1. **Add cards** to Backlog. The title is the ask; the body is context the agent
+   receives verbatim — files to touch, constraints, what "done" means.
+2. **Assign an agent** to a card and drag it toward Ready.
+3. **Dispatch it.** That opens a run. The worker picks it up within a few
+   seconds.
+4. **Watch the run log.** Every tool call the agent makes streams into the card's
+   run, live.
+5. **Review the branch.** On success the card lands in Review with its branch
+   attached. Open a PR from it, or drag the card back to Ready to retry.
+
+A failed run hands the card back to Ready rather than stranding it in progress.
+
+---
+
+## Agents
+
+An agent is an account you hand to a coding tool. It has a name, an optional
+model, its own avatar, and credentials that are *narrower than yours*.
+
+**Tokens** are minted by a human, shown exactly once, and stored only as a
+SHA-256 hash. Each token carries:
+
+| Scope | Lets the token |
+|---|---|
+| `repo:read` | read a private repo, clone over HTTP |
+| `repo:write` | push over HTTP |
+| `issues:write` | open and comment on issues and PRs |
+| `board:write` | create, move, and edit cards |
+| `runs:write` | open runs, claim cards, post run events |
+
+A token can also be **pinned to a single repo**, in which case it is refused
+everywhere else.
+
+Three things an agent can never do, no matter its scopes: mint a token, create
+another agent, or approve its own run. Those require a signed-in human.
+
+### The approval gate
+
+Each repo has an `agent_approval` flag, on by default. When an *agent* opens a
+run against that repo, the run parks in `awaiting_approval` and the worker will
+not touch it until you approve. When *you* dispatch a card, you are the
+approval, and it goes straight to the queue.
+
+### Driving gitit from an external Claude Code session
+
+You don't have to use the built-in worker. A token with `board:write` and
+`runs:write` can pull work itself:
+
+```bash
+TOKEN=gitit_…                       # minted in the UI, shown once
+REPO=http://127.0.0.1:8811/api/repos/local/myrepo
+
+# take the top card off Ready and open a run for it
+curl -s -X POST $REPO/board/claim -H "Authorization: Bearer $TOKEN"
+# -> {"card": {...}, "run": {"id": 12, ...}, "task": "…", "branch": "agent/card-3-…"}
+
+# report progress as you go
+curl -s -X POST http://127.0.0.1:8811/api/runs/12/events \
+  -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+  -d '{"kind":"log","message":"ran the tests, 12 passed"}'
+
+# close it out
+curl -s -X POST http://127.0.0.1:8811/api/runs/12/status \
+  -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+  -d '{"status":"succeeded","summary":"Added the parser and its tests."}'
+```
+
+`claim` returns `{"card": null}` when Ready is empty, so it's safe to poll. It
+never hands the same card to two callers, and it skips cards assigned to a
+different agent.
+
+Clone and push with the token as the HTTP password:
+
+```bash
+git clone http://agent:$TOKEN@127.0.0.1:8811/git/local/myrepo.git
+```
+
+---
+
+## The worker
+
+**Off by default.** Set `GITIT_WORKER=1` to turn it on. A fresh checkout should
+never start driving an AI agent over your repos just because you ran the server.
+
+When on, it polls for queued runs and, one at a time:
+
+1. builds a git worktree under `data/work/run-<id>/`, branched off the repo's
+   default branch;
+2. runs `claude -p "<task>" --output-format stream-json --permission-mode acceptEdits`
+   with the worktree as its working directory;
+3. streams each tool call into the run log;
+4. commits whatever changed onto the run's branch;
+5. moves the card to Review and deletes the worktree.
+
+### What keeps this safe
+
+- **The worktree is the blast radius.** The agent's cwd is a disposable checkout.
+  It never sees the bare repos, the database, or any other project on the box.
+- **Only the run's own branch is ever written.** Nothing touches a default
+  branch, and nothing is force-pushed. There is a test asserting exactly this.
+- **Subscription auth only, never an API key.** `ANTHROPIC_API_KEY`,
+  `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL` and the Bedrock/Vertex switches
+  are stripped from the environment before the CLI starts, so a key exported in
+  your shell cannot quietly start billing.
+- **`acceptEdits`, not `bypassPermissions`.** The agent writes files without
+  prompting but still can't reach the genuinely dangerous tools. The worktree
+  being disposable is not a reason to loosen this.
+- **A hard timeout** (`GITIT_RUN_TIMEOUT`, default 30 min) kills a stuck run.
+
+Swap the CLI with `GITIT_AGENT_CLI` if you drive something else; anything that
+speaks `-p` plus stream-json on stdout will work.
+
+---
+
+## Accounts
+
+First boot creates one account from `GITIT_USER` / `GITIT_PASSWORD` (default
+`local` / `gitit`) and never touches it again.
+
+**Setting `GITIT_PASSWORD` later does nothing** — the bootstrap only runs when
+the `users` table is empty. To change the password on an existing database:
+
+```bash
+cd backend && .venv/bin/python - <<'PY'
+from gitit.auth import hash_password
+from gitit.db import cursor
+with cursor() as c:
+    c.execute("UPDATE users SET password_hash=? WHERE username='local'",
+              (hash_password("your-new-password"),))
+PY
+```
+
+---
+
+## Remote access
+
+gitit binds `127.0.0.1` by default and is not reachable from anywhere else.
+
+**Over Tailscale (recommended)** — keeps it on localhost, real TLS, tailnet only:
+
+```bash
+sudo tailscale serve --bg 8811     # then https://<host>.<tailnet>.ts.net/
+```
+
+Requires HTTPS Certificates enabled for the tailnet. Use `serve`, never
+`funnel` — funnel publishes to the public internet.
+
+**Over SSH** — nothing exposed at all, works if you already SSH to the box:
+
+```bash
+ssh -L 8811:127.0.0.1:8811 you@host    # then http://localhost:8811
+```
+
+**Bound to an interface** — set `GITIT_HOST` to a specific address (e.g. the
+machine's Tailscale IP). Avoid `0.0.0.0` unless you mean it.
+
+---
+
+## Configuration
+
+Every setting is an environment variable, so the same code runs from a checkout,
+a systemd unit, or a container.
+
+| Variable | Default | What it does |
+|---|---|---|
+| `GITIT_HOST` | `127.0.0.1` | bind address |
+| `GITIT_PORT` | `8811` | port |
+| `GITIT_DATA_DIR` | `./data` | bare repos, worktrees, and the database |
+| `GITIT_DB_PATH` | `$DATA_DIR/gitit.db` | SQLite file |
+| `GITIT_USER` / `GITIT_PASSWORD` | `local` / `gitit` | first-boot account only |
+| `GITIT_SESSION_TTL_DAYS` | `30` | session cookie lifetime |
+| `GITIT_WORKER` | off | `1` enables run execution |
+| `GITIT_WORKER_POLL` | `3` | seconds between queue checks |
+| `GITIT_AGENT_CLI` | `claude` | the coding-agent binary |
+| `GITIT_PERMISSION_MODE` | `acceptEdits` | passed to the CLI |
+| `GITIT_RUN_TIMEOUT` | `1800` | seconds before a run is killed |
+| `GITIT_WORK_DIR` | `$DATA_DIR/work` | where run worktrees are built |
+| `GITIT_MAX_BLOB_BYTES` | `2097152` | largest file rendered in the browser |
+
+---
+
+## Running as a service
+
+```bash
+mkdir -p ~/.config/systemd/user
+cp deploy/gitit.service ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now gitit
+loginctl enable-linger "$USER"      # so it survives logout and reboot
+```
+
+Edit the unit first — it carries the `GITIT_WORKER` and `GITIT_PASSWORD`
+settings, and the worker is off in the shipped copy.
+
+---
+
+## Tests
+
+```bash
+cd backend && .venv/bin/python -m pytest
+```
+
+86 tests, ~6 seconds, no network and no tokens spent — the coding-agent CLI is
+replaced by a stub that speaks the same stream-json protocol, so the whole
+worker pipeline (worktree, streaming, commit, card movement, cleanup) is covered
+without calling a model.
+
+The suite runs against a scratch data directory, never your real one. The file
+worth keeping green is `tests/test_auth.py`: it pins the agent scope matrix and
+the three things an agent must never be able to do.
+
+---
+
+## Layout
+
+```
+backend/gitit/
+  main.py         app wiring, SPA serving, worker startup
+  config.py       every environment variable
+  db.py           schema, migrations, connection handling
+  auth.py         passwords, sessions, agent tokens, the Actor type
+  access.py       repo lookup and the read/write rules
+  gitcmd.py       a thin wrapper around the git CLI
+  worker.py       run execution — worktree, CLI, commit, cleanup
+  routers/
+    auth.py       login, logout, me
+    repos.py      repos, tree, blobs, commits, diffs
+    issues.py     issues and pull requests
+    boards.py     kanban — columns, cards, dispatch, claim
+    agents.py     agents, tokens, runs, audit
+    git_http.py   git smart-HTTP so you can clone and push
+frontend/src/
+  pages/repo/Board.tsx    the kanban board
+  ...
+deploy/gitit.service      systemd user unit
+```
+
+The on-disk repos under `data/repos/` are ordinary bare repos. You can `clone`,
+`fsck` or `gc` them by hand, and gitit will not mind.

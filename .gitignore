@@ -13,3 +13,6 @@ frontend/dist/
 # local env
 .env
 *.log
+
+# typescript incremental build state
+frontend/*.tsbuildinfo

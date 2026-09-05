@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 from .. import gitcmd
 from ..access import (check_read, check_write, git_dir, load_repo, next_number)
 from ..auth import Actor, audit, current_actor, optional_actor
-from ..db import get_db, now
+from ..db import get_db, now, retry_on_conflict
 
 router = APIRouter(prefix="/api/repos/{owner}/{name}", tags=["issues"])
 
@@ -67,6 +67,7 @@ def list_issues(owner: str, name: str, state: str = Query(default="open"),
 
 
 @router.post("/issues", status_code=201)
+@retry_on_conflict
 def create_issue(owner: str, name: str, body: IssueBody,
                  actor: Actor = Depends(current_actor),
                  conn: sqlite3.Connection = Depends(get_db)):
@@ -182,6 +183,7 @@ def list_pulls(owner: str, name: str, state: str = Query(default="open"),
 
 
 @router.post("/pulls", status_code=201)
+@retry_on_conflict
 def create_pull(owner: str, name: str, body: PullBody,
                 actor: Actor = Depends(current_actor),
                 conn: sqlite3.Connection = Depends(get_db)):
