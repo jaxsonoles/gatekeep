@@ -82,6 +82,8 @@ export interface Repo {
   is_private: boolean; agent_write: boolean; agent_approval: boolean
   /** Owner-only: absent for anyone else, since it can name local paths. */
   verify_cmd?: string
+  /** Owner-only, same reason. How Quick start launches this repo. */
+  preview_cmd?: string
   created_at: string; updated_at: string
   stars: number; open_issues: number; open_pulls: number; card_count: number
   empty: boolean; last_commit: Commit | null
@@ -197,6 +199,37 @@ export interface AuditEvent {
   actor_name: string; repo_id: number | null; repo_name: string | null
   action: string; detail: string
 }
+
+/* ---------- preview ---------- */
+
+/** 'starting' is not yet reachable; only 'running' proxies. 'exited' means the
+ *  start command stopped by itself, which is a different story from 'failed'
+ *  (it never came up) and from 'stopped' (somebody pressed the button). */
+export type PreviewStatus = 'starting' | 'running' | 'stopped' | 'failed' | 'exited'
+
+export interface Preview {
+  id: number; repo_id: number
+  ref: string; sha: string; port: number
+  status: PreviewStatus
+  /** Why it is in that state, when there is anything to say. */
+  detail: string
+  /** Where to point a tab or a frame. Proxied, so it is on gitit's own host. */
+  url: string
+  started_by: string
+  created_at: string; ready_at: string | null
+  last_seen: string; stopped_at: string | null
+  exit_code: number | null
+}
+
+export interface PreviewList {
+  previews: Preview[]
+  /** Whether the repo has a start command at all. */
+  configured: boolean
+  max: number
+  idle_seconds: number
+}
+
+export const LIVE_PREVIEW: PreviewStatus[] = ['starting', 'running']
 
 /* ---------- kanban ---------- */
 

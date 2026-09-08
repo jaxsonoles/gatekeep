@@ -258,6 +258,50 @@ speaks `-p` plus stream-json on stdout will work.
 
 ---
 
+## Quick start a branch
+
+Every branch has a **Quick start** button — on the branches list, on the code
+view, and on the Preview tab. Press it and gitit checks that ref out on its own
+and runs the repository's start command against it, so you can look at the
+application the way a person would instead of reading the diff and guessing.
+
+Set the command once, on the Preview tab:
+
+```
+python3 -m sampleapp --host $HOST --port $PORT
+```
+
+`$PORT` and `$HOST` are handed to the command. Bind them and nothing else — a
+server on a hardcoded port is one gitit cannot reach, which is the only way to
+get this wrong.
+
+The app is then served at `/preview/<id>/` on gitit's own address, embedded in
+the page and openable in a tab. Absolute paths work: a request for `/style.css`
+or `/api/stations` from inside a preview is routed back to the app by its
+referrer, so a framework that assumes it owns the root does not have to be told
+otherwise.
+
+### What keeps this safe
+
+- **Human-only, both ends.** Setting the start command and pressing Quick start
+  are `require_human`, exactly like `verify_cmd`. There is no preview scope, so
+  no agent token starts a server — a branch an agent wrote gets looked at
+  because you decided to look at it.
+- **The checkout is detached**, never a branch, so a preview cannot move the ref
+  it is showing.
+- **The app is not published along with the source.** Previews bind loopback and
+  the proxy requires the signed-in owner, so a public repo stays a public repo
+  and does not become a public server.
+- **The app gets no purchase on the forge.** gitit's session cookie is stripped
+  on the way through, and a request from a preview page carries that preview's
+  referrer, so the app's own code cannot reach gitit's API from its own pages.
+- **Nothing outlives being looked at.** A preview stops when its process exits,
+  after `GITIT_PREVIEW_IDLE` with no traffic, at `GITIT_PREVIEW_MAX_SECONDS`
+  regardless, when you press Stop, and on restart — and its checkout goes with
+  it. At most `GITIT_PREVIEW_MAX` run at once.
+
+---
+
 ## Accounts
 
 First boot creates one account from `GITIT_USER` / `GITIT_PASSWORD` (default
@@ -322,7 +366,14 @@ a systemd unit, or a container.
 | `GITIT_RUN_MAX_BUDGET` | `5.0` | USD ceiling for a run whose role sets none |
 | `GITIT_MAX_AUTO_RUNS` | `6` | automated runs one card may get before stopping |
 | `GITIT_RUN_TIMEOUT` | `1800` | seconds before a run is killed |
-| `GITIT_WORK_DIR` | `$DATA_DIR/work` | where run worktrees are built |
+| `GITIT_WORK_DIR` | `$DATA_DIR/work` | where run checkouts are built |
+| `GITIT_PREVIEW_DIR` | `$DATA_DIR/previews` | where preview checkouts are built |
+| `GITIT_PREVIEW_HOST` | `127.0.0.1` | what a previewed app binds |
+| `GITIT_PREVIEW_PORT_MIN` / `_MAX` | `8900` / `8949` | ports handed to previews |
+| `GITIT_PREVIEW_MAX` | `3` | previews running at once |
+| `GITIT_PREVIEW_BOOT` | `90` | seconds to wait for one to start listening |
+| `GITIT_PREVIEW_IDLE` | `1800` | seconds of no traffic before it is stopped |
+| `GITIT_PREVIEW_MAX_SECONDS` | `14400` | hard lifetime cap |
 | `GITIT_MAX_BLOB_BYTES` | `2097152` | largest file rendered in the browser |
 
 ---
@@ -348,7 +399,7 @@ settings, and the worker is off in the shipped copy.
 cd backend && .venv/bin/python -m pytest
 ```
 
-207 tests, ~35 seconds, no network and no tokens spent — the coding-agent CLI is
+242 tests, ~90 seconds, no network and no tokens spent — the coding-agent CLI is
 replaced by a stub that speaks the same stream-json protocol, so the whole
 worker pipeline (worktree, streaming, commit, card movement, cleanup) is covered
 without calling a model.

@@ -40,6 +40,10 @@ CREATE TABLE IF NOT EXISTS repos (
     -- How this repo checks itself. Empty means no gate: a run lands in review on
     -- the agent's word alone. Human-only to set — it is arbitrary host execution.
     verify_cmd     TEXT NOT NULL DEFAULT '',
+    -- How this repo starts itself, for a preview. Same shape and same rule as
+    -- verify_cmd: arbitrary host execution, so human-only to set. $PORT is in
+    -- the environment; binding anything else makes the preview unreachable.
+    preview_cmd    TEXT NOT NULL DEFAULT '',
     created_at     TEXT NOT NULL,
     updated_at     TEXT NOT NULL,
     UNIQUE (owner_id, name)
@@ -261,6 +265,37 @@ CREATE TABLE IF NOT EXISTS cards (
     UNIQUE (board_id, number)
 );
 
+-- ---- preview ---------------------------------------------------------------
+-- One running checkout of a ref, started by a person so they can look at the
+-- app. Unlike a run it produces nothing: the worktree is detached and is
+-- thrown away, and the row is history of what was looked at, not of work done.
+
+CREATE TABLE IF NOT EXISTS previews (
+    id         INTEGER PRIMARY KEY,
+    repo_id    INTEGER NOT NULL REFERENCES repos(id) ON DELETE CASCADE,
+    ref        TEXT NOT NULL,
+    sha        TEXT NOT NULL DEFAULT '',
+    port       INTEGER NOT NULL,
+    pid        INTEGER,
+    -- starting | running | stopped | failed | exited
+    status     TEXT NOT NULL DEFAULT 'starting',
+    detail     TEXT NOT NULL DEFAULT '',
+    worktree   TEXT NOT NULL DEFAULT '',
+    log_path   TEXT NOT NULL DEFAULT '',
+    exit_code  INTEGER,
+    started_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    started_by_name TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    ready_at   TEXT,
+    -- Bumped by proxy traffic only. Polling the API deliberately does not count,
+    -- or the idle timeout would measure nothing but the UI being open.
+    last_seen  TEXT NOT NULL,
+    stopped_at TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_previews_repo ON previews(repo_id, id DESC);
+CREATE INDEX IF NOT EXISTS idx_previews_live ON previews(status);
+
 CREATE INDEX IF NOT EXISTS idx_issues_repo   ON issues(repo_id, state);
 CREATE INDEX IF NOT EXISTS idx_pulls_repo    ON pulls(repo_id, state);
 CREATE INDEX IF NOT EXISTS idx_runs_agent    ON agent_runs(agent_id, created_at DESC);
@@ -337,6 +372,7 @@ MIGRATIONS: tuple[tuple[str, str, str], ...] = (
      "INTEGER REFERENCES board_columns(id) ON DELETE SET NULL"),
     ("cards", "auto_runs", "INTEGER NOT NULL DEFAULT 0"),
     ("board_columns", "open_pull", "INTEGER NOT NULL DEFAULT 0"),
+    ("repos", "preview_cmd", "TEXT NOT NULL DEFAULT ''"),
 )
 
 
