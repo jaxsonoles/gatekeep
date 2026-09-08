@@ -243,3 +243,89 @@ class TestPolicySnapshot:
             row = conn.execute("SELECT run_policy FROM agent_runs WHERE id=?",
                                (run["id"],)).fetchone()
         assert json.loads(row["run_policy"])["system_prompt"] == role["system_prompt"]
+
+
+SUBAGENT = """---
+name: secrets-auditor
+description: Audits a cloned repo for exposed credentials.
+model: sonnet
+tools: Read, Grep, Glob, Bash, Write
+---
+You audit repositories for leaked credentials and report what you find.
+"""
+
+
+class TestImport:
+    """A Claude Code subagent file becoming a gitit role.
+
+    Note the direction of the defaults. A foreign file never said what gitit
+    should let it commit, so gitit must not decide for it.
+    """
+
+    def test_a_subagent_file_becomes_a_role(self, user):
+        role = user.post("/api/roles/import", json={"text": SUBAGENT}).json()
+        assert role["slug"] == "secrets-auditor"
+        assert "leaked credentials" in role["system_prompt"]
+        assert role["model"] == "sonnet"
+
+    def test_an_import_arrives_able_to_commit_nothing(self, user):
+        """It listed Write and Bash. Inferring 'so let it write source' would
+        hand an imported file authority nobody granted it."""
+        role = user.post("/api/roles/import",
+                         json={"text": SUBAGENT, "slug": "auditor-2"}).json()
+        assert role["write_scope"] == "none"
+        for tool in ("Bash", "Task", "Write", "Edit"):
+            assert tool in role["disallowed_tools"]
+        assert role["builtin"] == 0
+
+    def test_an_import_is_never_overwritten_by_seeding(self, user):
+        user.post("/api/roles/import", json={"text": SUBAGENT, "slug": "auditor-3"})
+        with cursor() as conn:
+            roles.seed_roles(conn)
+            row = conn.execute("SELECT source_sha FROM agent_roles WHERE slug=?",
+                               ("auditor-3",)).fetchone()
+        assert row["source_sha"] == ""
+
+    def test_a_file_with_no_instructions_is_refused(self, user):
+        res = user.post("/api/roles/import", json={
+            "text": "---\nname: empty\ndescription: nothing\n---\n"})
+        assert res.status_code == 400
+
+    def test_garbage_is_refused_rather_than_stored(self, user):
+        assert user.post("/api/roles/import",
+                         json={"text": "just some prose"}).status_code == 400
+
+    def test_a_duplicate_slug_is_a_conflict(self, user):
+        body = {"text": SUBAGENT, "slug": "auditor-4"}
+        assert user.post("/api/roles/import", json=body).status_code == 201
+        assert user.post("/api/roles/import", json=body).status_code == 409
+
+    def test_import_is_human_only(self, user, agent_token, as_agent):
+        from gitit.auth import ALL_SCOPES
+        token = agent_token(list(ALL_SCOPES))
+        res = user.post("/api/roles/import", json={"text": SUBAGENT},
+                        headers=as_agent(token))
+        assert res.status_code == 403
+
+    def test_there_is_no_way_to_name_a_file(self, user):
+        """The body carries text. An endpoint that opened a path the caller
+        chose would be a local-file-read primitive."""
+        res = user.post("/api/roles/import",
+                        json={"path": "/etc/passwd", "text": SUBAGENT,
+                              "slug": "auditor-5"})
+        assert res.status_code == 201
+        role = res.json()
+        assert "root:" not in role["system_prompt"]
+
+    def test_listing_importable_files_is_human_only(
+            self, user, agent_token, as_agent):
+        from gitit.auth import ALL_SCOPES
+        token = agent_token(list(ALL_SCOPES))
+        assert user.get("/api/roles/importable",
+                        headers=as_agent(token)).status_code == 403
+
+    def test_listing_importable_files_works_when_the_directory_is_absent(self, user):
+        """~/.claude/agents does not exist on most machines. An empty list is the
+        answer, not a 500."""
+        out = user.get("/api/roles/importable").json()
+        assert isinstance(out["files"], list)

@@ -38,6 +38,12 @@ class RoleBody(BaseModel):
     write_scope: str = Field(default="none")
 
 
+class ImportBody(BaseModel):
+    # Text, never a path. See import_role().
+    text: str = Field(min_length=1, max_length=60000)
+    slug: str = Field(default="", max_length=48)
+
+
 class RolePatch(BaseModel):
     name: str | None = Field(default=None, max_length=80)
     description: str | None = Field(default=None, max_length=500)
@@ -87,6 +93,51 @@ def list_roles(actor: Actor = Depends(current_actor),
            FROM agent_roles r WHERE r.owner_id=? ORDER BY r.builtin DESC, r.slug""",
         (actor.user_id,)).fetchall()
     return {"roles": [role_json(r) for r in rows]}
+
+
+@router.get("/importable")
+def list_importable(actor: Actor = Depends(require_human)):
+    """Claude Code subagent files on this machine that could become roles.
+
+    Human-only because it reads the filesystem, and the path is fixed with no
+    user input in it at all.
+    """
+    return {"dir": str(rolelib.IMPORT_DIR), "files": rolelib.importable()}
+
+
+@router.post("/import", status_code=201)
+def import_role(body: ImportBody, actor: Actor = Depends(require_human),
+                conn: sqlite3.Connection = Depends(get_db)):
+    """Turn a Claude Code subagent definition into a role.
+
+    The body carries the file's *text*, never a path. An endpoint that opened a
+    path the caller chose would be a local-file-read primitive wearing a role
+    importer's clothes.
+
+    What arrives is closed as far as it goes — commits nothing, denied the tools
+    that do damage — and opening it up is a separate deliberate edit. A foreign
+    file never declared what gitit should let it write, so gitit must not guess.
+    """
+    slug = rolelib.slugify(body.slug) if body.slug else ""
+    try:
+        role = rolelib.import_role(body.text, slug or "imported")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    # No slug given? Take the file's own `name`, which is what a subagent file
+    # calls itself.
+    slug = slug or rolelib.slugify(role["name"])
+    if conn.execute("SELECT 1 FROM agent_roles WHERE owner_id=? AND slug=?",
+                    (actor.user_id, slug)).fetchone():
+        raise HTTPException(status_code=409, detail=f"role '{slug}' already exists")
+    cols = ", ".join(("owner_id", *rolelib.COLUMNS, "created_at", "updated_at"))
+    marks = ", ".join("?" * (len(rolelib.COLUMNS) + 3))
+    cur = conn.execute(
+        f"INSERT INTO agent_roles ({cols}) VALUES ({marks})",
+        (actor.user_id, *(slug if c == "slug" else role[c] for c in rolelib.COLUMNS),
+         now(), now()))
+    audit(conn, actor, "role.import", None, f"{slug} (writes nothing)")
+    return role_json(conn.execute("SELECT * FROM agent_roles WHERE id=?",
+                                  (cur.lastrowid,)).fetchone())
 
 
 @router.get("/{role_id}")

@@ -97,6 +97,11 @@ Creating or editing a role is human-only, for the same reason minting a token
 is: a role decides what an agent may do, so an agent that could write one would
 be widening its own authority.
 
+You can also **import** a Claude Code subagent definition — paste the file and
+it becomes a role. It arrives able to commit nothing and with the damaging tools
+denied, because the file never said what gitit should let it write and gitit
+will not guess. Widen it yourself once you have read it.
+
 **Tokens** are minted by a human, shown exactly once, and stored only as a
 SHA-256 hash. Each token carries:
 
@@ -343,7 +348,7 @@ settings, and the worker is off in the shipped copy.
 cd backend && .venv/bin/python -m pytest
 ```
 
-197 tests, ~35 seconds, no network and no tokens spent — the coding-agent CLI is
+207 tests, ~35 seconds, no network and no tokens spent — the coding-agent CLI is
 replaced by a stub that speaks the same stream-json protocol, so the whole
 worker pipeline (worktree, streaming, commit, card movement, cleanup) is covered
 without calling a model.

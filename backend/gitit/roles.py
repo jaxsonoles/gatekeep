@@ -116,6 +116,8 @@ def parse_role_file(text: str, slug: str) -> dict[str, Any]:
 
     if role["write_scope"] not in WRITE_SCOPES:
         raise ValueError(f"{slug}: unknown write scope {role['write_scope']!r}")
+    if not role["system_prompt"]:
+        raise ValueError(f"{slug}: no instructions — a role with none does nothing")
     return role
 
 
@@ -146,7 +148,9 @@ def builtin_roles() -> list[dict[str, Any]]:
     return roles
 
 
-_COLUMNS = ("slug", "name", "description", "system_prompt", "model", "effort",
+# Every column a role's definition owns. Shared with the router, which
+# builds the same INSERT for an imported role.
+COLUMNS = ("slug", "name", "description", "system_prompt", "model", "effort",
             "tools", "allowed_tools", "disallowed_tools", "max_budget_usd",
             "max_turns", "timeout_seconds", "restricted", "write_scope",
             "builtin", "source_sha")
@@ -168,19 +172,62 @@ def seed_roles(conn: sqlite3.Connection) -> int:
                 "SELECT id, source_sha FROM agent_roles WHERE owner_id=? AND slug=?",
                 (user_id, role["slug"])).fetchone()
             if existing is None:
-                cols = ", ".join(("owner_id", *_COLUMNS, "created_at", "updated_at"))
-                marks = ", ".join("?" * (len(_COLUMNS) + 3))
+                cols = ", ".join(("owner_id", *COLUMNS, "created_at", "updated_at"))
+                marks = ", ".join("?" * (len(COLUMNS) + 3))
                 conn.execute(
                     f"INSERT INTO agent_roles ({cols}) VALUES ({marks})",
-                    (user_id, *(role[c] for c in _COLUMNS), now(), now()))
+                    (user_id, *(role[c] for c in COLUMNS), now(), now()))
                 touched += 1
             elif existing["source_sha"] and existing["source_sha"] != role["source_sha"]:
-                sets = ", ".join(f"{c}=?" for c in _COLUMNS)
+                sets = ", ".join(f"{c}=?" for c in COLUMNS)
                 conn.execute(
                     f"UPDATE agent_roles SET {sets}, updated_at=? WHERE id=?",
-                    (*(role[c] for c in _COLUMNS), now(), existing["id"]))
+                    (*(role[c] for c in COLUMNS), now(), existing["id"]))
                 touched += 1
     return touched
+
+
+# Where a Claude Code subagent definition lives, by convention. Globbed with no
+# user input anywhere in the path: an endpoint that accepts a path is a
+# local-file-read primitive, and there is no version of that worth shipping.
+IMPORT_DIR = Path.home() / ".claude" / "agents"
+
+
+def importable() -> list[dict[str, Any]]:
+    """Subagent files on this machine that could become roles."""
+    found = []
+    for path in sorted(IMPORT_DIR.glob("*.md")):
+        try:
+            role = parse_role_file(path.read_text(encoding="utf-8"), path.stem)
+        except (ValueError, OSError) as exc:
+            found.append({"slug": path.stem, "error": str(exc)})
+            continue
+        found.append({"slug": role["slug"], "name": role["name"],
+                      "description": role["description"], "model": role["model"],
+                      "tools": role["tools"]})
+    return found
+
+
+def import_role(text: str, slug: str) -> dict[str, Any]:
+    """Parse a foreign subagent file into a role, closed as far as it will go.
+
+    A standard subagent file has no `gitit-write-scope`, and inferring one from
+    the tools it lists — "it asked for Write, so let it write source" — would
+    hand an imported file authority nobody granted it. So an import starts able
+    to commit nothing and denied the tools that do damage. Widening it is a
+    separate, deliberate, human-only edit.
+    """
+    role = parse_role_file(text, slug)
+    role["write_scope"] = "none"
+    role["builtin"] = 0
+    role["source_sha"] = ""              # never re-seeded over
+    if not role["disallowed_tools"]:
+        role["disallowed_tools"] = "Bash, Task, Write, Edit, NotebookEdit"
+    if not role["max_budget_usd"]:
+        role["max_budget_usd"] = 1.0
+    if not role["timeout_seconds"]:
+        role["timeout_seconds"] = 600
+    return role
 
 
 # --------------------------------------------------------------------------- #
