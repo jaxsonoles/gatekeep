@@ -4,14 +4,14 @@ import { useSession } from '../lib/session'
 import { Avatar, Icon } from './ui'
 
 export function TopBar() {
-  const { user, logout } = useSession()
+  const { user, worker, logout } = useSession()
   const navigate = useNavigate()
   const [q, setQ] = useState('')
 
   return (
     <header className="topbar">
       <NavLink to="/" className="wordmark">
-        git<span className="dot">·</span>it
+        <span className="mark" />gitit
       </NavLink>
       <nav>
         <NavLink to="/" end>Repositories</NavLink>
@@ -28,6 +28,14 @@ export function TopBar() {
         <input placeholder="Search repositories" value={q}
           onChange={(e) => setQ(e.target.value)} />
       </form>
+      {user && (
+        <span className={`worker-state${worker ? ' on' : ''}`}
+          title={worker
+            ? 'The worker is running — a dispatched card starts straight away'
+            : 'The worker is off — dispatched cards queue until it starts'}>
+          <span className="lamp" />worker {worker ? 'on' : 'off'}
+        </span>
+      )}
       <NavLink to="/new" className="btn primary">
         <Icon name="plus" size={14} /> New
       </NavLink>

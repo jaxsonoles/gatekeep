@@ -53,7 +53,7 @@ export function AgentDetailPage() {
       {error && <Alert>{error}</Alert>}
 
       {minted && (
-        <div className="panel" style={{ marginBottom: 18, borderColor: 'var(--amber)' }}>
+        <div className="panel flagged" style={{ marginBottom: 18 }}>
           <div className="panel-head"><Icon name="shield" size={13} /> <b>New token — copy it now</b></div>
           <div className="panel-body">
             <p className="tiny muted" style={{ marginTop: 0 }}>

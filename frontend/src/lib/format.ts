@@ -32,16 +32,6 @@ export function bytes(n: number | null | undefined): string {
   return `${v < 10 && i > 0 ? v.toFixed(1) : Math.round(v)} ${units[i]}`
 }
 
-/** Deterministic accent per name — avatars stay stable without stored images. */
-const PALETTE = ['#8b7cf6', '#3ddbd9', '#f4b942', '#4ade80', '#f87171',
-                 '#a78bfa', '#60a5fa', '#fb923c', '#f472b6', '#34d399']
-
-export function colorFor(name: string): string {
-  let h = 0
-  for (let i = 0; i < name.length; i++) h = (h * 31 + name.charCodeAt(i)) >>> 0
-  return PALETTE[h % PALETTE.length]
-}
-
 export function initials(name: string): string {
   const clean = name.replace(/[^a-zA-Z0-9]+/g, ' ').trim()
   if (!clean) return '?'

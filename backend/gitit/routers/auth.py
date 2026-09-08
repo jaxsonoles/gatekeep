@@ -53,6 +53,9 @@ def logout(request: Request, response: Response,
 def me(actor: Actor | None = Depends(optional_actor),
        conn: sqlite3.Connection = Depends(get_db)):
     if actor is None:
-        return {"user": None, "actor": None}
+        return {"user": None, "actor": None, "worker": False}
     row = conn.execute("SELECT * FROM users WHERE id = ?", (actor.user_id,)).fetchone()
-    return {"user": _user_json(row) if row else None, "actor": actor.as_json()}
+    # The header says whether a dispatched run will actually be picked up, so
+    # the answer rides along with the session rather than on public /health.
+    return {"user": _user_json(row) if row else None, "actor": actor.as_json(),
+            "worker": config.WORKER_ENABLED}

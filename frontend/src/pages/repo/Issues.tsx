@@ -48,7 +48,7 @@ export function IssuesPage() {
           <div className="itemlist">
             {data.data.issues.map((issue) => (
               <div className="itemrow" key={issue.id}>
-                <span style={{ color: issue.state === 'open' ? 'var(--green)' : 'var(--text-faint)' }}>
+                <span style={{ color: issue.state === 'open' ? 'var(--accent)' : 'var(--text-faint)' }}>
                   <Icon name={issue.state === 'open' ? 'issue' : 'check'} />
                 </span>
                 <div className="grow">

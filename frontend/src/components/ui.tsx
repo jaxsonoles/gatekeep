@@ -1,14 +1,10 @@
 import { ReactNode } from 'react'
-import { colorFor, initials } from '../lib/format'
+import { initials } from '../lib/format'
 
 export function Avatar({ name, size = 'md', agent = false }:
   { name: string; size?: 'sm' | 'md' | 'lg'; agent?: boolean }) {
   const cls = `avatar${size === 'lg' ? ' lg' : size === 'sm' ? ' sm' : ''}${agent ? ' agent' : ''}`
-  return (
-    <span className={cls} style={{ background: colorFor(name) }} title={name}>
-      {initials(name)}
-    </span>
-  )
+  return <span className={cls} title={name}>{initials(name)}</span>
 }
 
 export function Spinner() { return <span className="spinner" /> }
@@ -126,8 +122,8 @@ export function Icon({ name, size = 16 }: { name: keyof typeof PATHS | string; s
 }
 
 
-/** What a role's runs may leave behind. Colour tracks reach, not preference:
- *  grey writes nothing, violet writes prose, amber writes source. */
+/** What a role's runs may leave behind. Weight tracks reach, not preference:
+ *  grey writes nothing, washed accent writes prose, filled accent writes source. */
 export function ScopeBadge({ scope }: { scope: 'none' | 'docs' | 'code' }) {
   const label = scope === 'none' ? 'writes nothing'
     : scope === 'docs' ? 'docs only' : 'writes code'

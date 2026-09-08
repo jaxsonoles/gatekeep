@@ -78,21 +78,14 @@ export function RepoLayout() {
             <span>{bytes(data.size_bytes)}</span>
           </div>
         </div>
-      </div>
 
-      <div className="repo-layout">
-        <aside className="rail">
+        <nav className="rail">
           <NavLink to={base} end><Icon name="code" /> Code</NavLink>
           <NavLink to={withRef(`${base}/commits`)}><Icon name="commit" /> Commits</NavLink>
           <NavLink to={`${base}/branches`}>
             <Icon name="branch" /> Branches
             <span className="count">{data.branches?.length ?? 0}</span>
           </NavLink>
-
-          <div className="rail-label">Plan</div>
-          <NavLink to={`${base}/board`}><Icon name="board" /> Board</NavLink>
-
-          <div className="rail-label">Collaborate</div>
           <NavLink to={`${base}/issues`}>
             <Icon name="issue" /> Issues
             <span className="count">{data.open_issues}</span>
@@ -101,12 +94,16 @@ export function RepoLayout() {
             <Icon name="pull" /> Pull requests
             <span className="count">{data.open_pulls}</span>
           </NavLink>
-
-          <div className="rail-label">Automation</div>
+          <NavLink to={`${base}/board`}>
+            <Icon name="board" /> Board
+            <span className="count">{data.card_count ?? 0}</span>
+          </NavLink>
           <NavLink to={`${base}/agents`}><Icon name="agent" /> Agents</NavLink>
           <NavLink to={`${base}/settings`}><Icon name="settings" /> Settings</NavLink>
-        </aside>
+        </nav>
+      </div>
 
+      <div className="repo-layout">
         <main style={{ minWidth: 0 }}>
           <Outlet context={{ repo: data, ref, setRef, reload } satisfies RepoContext} />
         </main>
