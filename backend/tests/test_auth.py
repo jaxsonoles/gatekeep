@@ -5,7 +5,12 @@ is the part that decides whether an agent token can do something it shouldn't.
 """
 import json
 
+import pytest
+
+from gitit import config
 from gitit.auth import ALL_SCOPES, hash_password, mint_token, verify_password
+from gitit.db import cursor
+from gitit.main import guard_exposure
 
 
 class TestPasswords:
@@ -269,6 +274,50 @@ class TestVerifyCommandIsOwnerOnlyOnTheWayOut:
         approved = user.post(f"/api/runs/{run['id']}/approve").json()
         assert approved["status"] == "queued"
         assert approved["approved_by"] is not None
+
+
+class TestExposureGuard:
+    """The shipped password is published in config.py, so it may only ever be in
+    use on loopback. main.guard_exposure is what makes that true at boot."""
+
+    def test_loopback_forms(self):
+        for host in ("127.0.0.1", "127.0.0.53", "::1", "localhost"):
+            assert config.host_is_loopback(host), host
+
+    def test_every_interface_is_not_loopback(self):
+        """0.0.0.0 is the bind that quietly reaches the LAN and the tailnet, so
+        it is precisely the one the guard has to catch."""
+        for host in ("0.0.0.0", "100.64.0.21", "192.168.1.10", "::", "homeserver"):
+            assert not config.host_is_loopback(host), host
+
+    def test_guard_refuses_the_default_password_off_loopback(self, client, monkeypatch):
+        monkeypatch.setattr(config, "HOST", "100.64.0.21")
+        with cursor() as conn:
+            conn.execute("UPDATE users SET password_hash = ? WHERE username = ?",
+                         (hash_password(config.DEFAULT_PASSWORD), "tester"))
+        try:
+            with pytest.raises(RuntimeError):
+                guard_exposure()
+        finally:
+            with cursor() as conn:
+                conn.execute("UPDATE users SET password_hash = ? WHERE username = ?",
+                             (hash_password("hunter2"), "tester"))
+
+    def test_guard_allows_a_real_password_off_loopback(self, client, monkeypatch):
+        monkeypatch.setattr(config, "HOST", "100.64.0.21")
+        guard_exposure()
+
+    def test_guard_allows_the_default_password_on_loopback(self, client, monkeypatch):
+        monkeypatch.setattr(config, "HOST", "127.0.0.1")
+        with cursor() as conn:
+            conn.execute("UPDATE users SET password_hash = ? WHERE username = ?",
+                         (hash_password(config.DEFAULT_PASSWORD), "tester"))
+        try:
+            guard_exposure()
+        finally:
+            with cursor() as conn:
+                conn.execute("UPDATE users SET password_hash = ? WHERE username = ?",
+                             (hash_password("hunter2"), "tester"))
 
 
 class TestIssueOntoBoardScope:
