@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from .. import gitcmd
-from ..access import (check_read, check_write, create_pull_row, git_dir,
+from ..access import (check_participate, check_read, check_write, create_pull_row, git_dir,
                       load_repo, next_number)
 from ..auth import Actor, audit, current_actor, optional_actor
 from ..db import get_db, now, retry_on_conflict
@@ -77,10 +77,16 @@ def create_issue(owner: str, name: str, body: IssueBody,
                  actor: Actor = Depends(current_actor),
                  conn: sqlite3.Connection = Depends(get_db)):
     repo = load_repo(conn, owner, name)
-    check_write(repo, actor, "issues:write")
-    if body.add_to_board:
-        check_write(repo, actor, "board:write")
+    if check_participate(repo, actor):
+        check_write(repo, actor, "issues:write")
+        if body.add_to_board:
+            check_write(repo, actor, "board:write")
+    elif body.add_to_board:
+        # Filing a bug is participation; putting work on someone else's board
+        # is not.
+        raise HTTPException(status_code=403, detail="not your board")
     ts = now()
+
     number = next_number(conn, "issues", repo["id"])
     cur = conn.execute(
         """INSERT INTO issues (repo_id, number, title, body, state, author_id,
@@ -160,13 +166,15 @@ def comment(owner: str, name: str, number: int, body: CommentBody,
             actor: Actor = Depends(current_actor),
             conn: sqlite3.Connection = Depends(get_db)):
     repo = load_repo(conn, owner, name)
-    check_write(repo, actor, "issues:write")
+    if check_participate(repo, actor):
+        check_write(repo, actor, "issues:write")
     row = conn.execute("SELECT * FROM issues WHERE repo_id=? AND number=?",
                        (repo["id"], number)).fetchone()
     if row is None:
         raise HTTPException(status_code=404, detail="issue not found")
     cur = conn.execute(
         """INSERT INTO issue_comments (issue_id, body, author_id, author_kind,
+
                                        author_name, created_at)
            VALUES (?,?,?,?,?,?)""",
         (row["id"], body.body, actor.user_id if actor.kind == "user" else None,

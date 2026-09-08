@@ -178,3 +178,98 @@ class TestAuditFeed:
         events = user.get("/api/audit").json()["events"]
         card_events = [e for e in events if e["action"] == "card.create"]
         assert card_events and card_events[0]["actor_kind"] == "agent"
+
+
+class TestInternalRepos:
+    """A repo that is not private is internal: every account on this instance
+    can read it and clone it, file a bug on it, and nothing more. Agents stay
+    inside their owner's world regardless."""
+
+    def test_a_stranger_can_read_but_not_write(self, second_user, repo):
+        assert second_user.get(f"/api/repos/{repo['full_name']}").status_code == 200
+        assert second_user.get(f"/api/repos/{repo['full_name']}/tree").status_code == 200
+        assert second_user.patch(f"/api/repos/{repo['full_name']}",
+                                 json={"description": "mine now"}).status_code == 403
+        assert second_user.put(f"/api/repos/{repo['full_name']}/verify-cmd",
+                               json={"verify_cmd": "true"}).status_code == 403
+        assert second_user.delete(f"/api/repos/{repo['full_name']}").status_code == 403
+
+    def test_a_stranger_cannot_push(self, client, user, repo, second_user):
+        user.post("/api/logout")
+        raw = base64.b64encode(f"{second_user.username}:correct horse".encode()).decode()
+        res = client.get(f"/git/{repo['full_name']}/info/refs",
+                         params={"service": "git-receive-pack"},
+                         headers={"Authorization": f"Basic {raw}"})
+        assert res.status_code == 403
+
+    def test_a_stranger_can_file_an_issue_and_comment(self, user, second_user, repo):
+        res = second_user.post(f"/api/repos/{repo['full_name']}/issues",
+                               json={"title": "it broke", "body": "on first run"})
+        assert res.status_code == 201, res.text
+        n = res.json()["number"]
+        assert res.json()["author"]["name"] == second_user.username
+        res = second_user.post(f"/api/repos/{repo['full_name']}/issues/{n}/comments",
+                               json={"body": "still broken"})
+        assert res.status_code == 201
+        # The owner sees it, attributed.
+        got = user.get(f"/api/repos/{repo['full_name']}/issues/{n}").json()
+        assert got["issue"]["author"]["name"] == second_user.username
+        assert len(got["comments"]) == 1
+
+    def test_a_stranger_cannot_land_an_issue_on_the_board(self, second_user, repo):
+        res = second_user.post(f"/api/repos/{repo['full_name']}/issues",
+                               json={"title": "do this", "add_to_board": True})
+        assert res.status_code == 403
+
+    def test_a_stranger_cannot_edit_or_close_an_issue(self, user, second_user, repo):
+        n = user.post(f"/api/repos/{repo['full_name']}/issues",
+                      json={"title": "owner's"}).json()["number"]
+        res = second_user.patch(f"/api/repos/{repo['full_name']}/issues/{n}",
+                                json={"state": "closed"})
+        assert res.status_code == 403
+
+    def test_a_stranger_cannot_open_a_pull(self, second_user, repo):
+        res = second_user.post(f"/api/repos/{repo['full_name']}/pulls", json={
+            "title": "x", "head_branch": "main", "base_branch": "main"})
+        assert res.status_code == 403
+
+    def test_another_accounts_agent_cannot_read_an_internal_repo(
+            self, user, second_user, repo):
+        """A token minted before a neighbour's repo existed must not have
+        grown to cover it (rules 1 and 3)."""
+        agent = second_user.post("/api/agents", json={"name": "theirs"}).json()
+        token = second_user.post(f"/api/agents/{agent['id']}/tokens",
+                                 json={"scopes": ["repo:read"]}).json()["token"]
+        h = {"Authorization": f"Bearer {token}"}
+        assert user.get(f"/api/repos/{repo['full_name']}", headers=h).status_code == 404
+        assert user.post(f"/api/repos/{repo['full_name']}/issues", headers=h,
+                         json={"title": "sneaky"}).status_code == 404
+
+    def test_the_owners_agent_still_needs_repo_read(self, user, repo, agent_token, as_agent):
+        """Before this an internal repo was readable by any token at all —
+        even one holding no repo:read — because the check returned early."""
+        token = agent_token(["runs:write"])
+        res = user.get(f"/api/repos/{repo['full_name']}", headers=as_agent(token))
+        assert res.status_code == 403
+        token = agent_token(["repo:read"])
+        res = user.get(f"/api/repos/{repo['full_name']}", headers=as_agent(token))
+        assert res.status_code == 200
+
+    def test_another_accounts_agent_cannot_clone_an_internal_repo(
+            self, client, user, second_user, repo):
+        agent = second_user.post("/api/agents", json={"name": "cloner"}).json()
+        token = second_user.post(f"/api/agents/{agent['id']}/tokens",
+                                 json={"scopes": ["repo:read"]}).json()["token"]
+        user.post("/api/logout")
+        raw = base64.b64encode(f"x:{token}".encode()).decode()
+        res = client.get(f"/git/{repo['full_name']}/info/refs",
+                         params={"service": "git-upload-pack"},
+                         headers={"Authorization": f"Basic {raw}"})
+        assert res.status_code == 404
+
+    def test_an_admin_is_not_a_read_grant(self, user, second_user):
+        """Admin means managing accounts and nothing else."""
+        import uuid
+        theirs = second_user.post("/api/repos", json={
+            "name": f"s{uuid.uuid4().hex[:8]}", "is_private": True}).json()
+        assert user.get(f"/api/repos/{theirs['full_name']}").status_code == 404

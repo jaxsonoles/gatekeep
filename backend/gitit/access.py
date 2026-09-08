@@ -29,14 +29,44 @@ def git_dir(repo: sqlite3.Row) -> Path:
 
 
 def check_read(repo: sqlite3.Row, actor: Actor | None) -> None:
-    if not repo["is_private"]:
-        return
+    """Who may see a repo.
+
+    A repo that is not private is internal: every signed-in *person* on this
+    instance can read it. An agent's world stays its owner's — a token minted
+    before a neighbour published something must not have grown to cover it
+    (rules 1 and 3), so an agent reads only its owner's repos, and only with
+    'repo:read'. Anonymous only gets here with REQUIRE_LOGIN off, and then
+    sees non-private repos as before.
+    """
     if actor is None:
+        if repo["is_private"]:
+            raise HTTPException(status_code=404, detail="repository not found")
+        return
+    if actor.kind == "agent":
+        if actor.user_id != repo["owner_id"] or not actor.may_touch_repo(repo["id"]):
+            raise HTTPException(status_code=404, detail="repository not found")
+        if not actor.can("repo:read"):
+            raise HTTPException(status_code=403, detail="token is missing 'repo:read'")
+        return
+    if repo["is_private"] and actor.user_id != repo["owner_id"]:
         raise HTTPException(status_code=404, detail="repository not found")
-    if actor.user_id != repo["owner_id"] or not actor.may_touch_repo(repo["id"]):
-        raise HTTPException(status_code=404, detail="repository not found")
-    if actor.kind == "agent" and not actor.can("repo:read"):
-        raise HTTPException(status_code=403, detail="token is missing 'repo:read'")
+
+
+def check_participate(repo: sqlite3.Row, actor: Actor) -> bool:
+    """Filing an issue on a repo you can read but do not own.
+
+    Returns whether the actor is the owner, so the caller can keep the owner's
+    full path. A visitor has to be a signed-in person: an agent Actor carries
+    its *owner's* user_id, so anything looser would let every token an account
+    minted file into a stranger's repo (the trap repo_json calls out).
+    """
+    check_read(repo, actor)
+    if actor.user_id == repo["owner_id"]:
+        return True
+    if actor.kind != "user":
+        raise HTTPException(status_code=403, detail="not your repository")
+    return False
+
 
 
 def check_write(repo: sqlite3.Row, actor: Actor, scope: str = "repo:write") -> None:

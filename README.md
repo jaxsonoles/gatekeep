@@ -362,8 +362,15 @@ There is no anonymous access to an internal repo, over the API or over `git`.
 `GITIT_REQUIRE_LOGIN=0` restores anonymous reads of non-private repos, and
 gitit refuses to combine that with a bind address other than loopback.
 
+Someone else's internal repo is yours to read, clone, and file issues on —
+"I tried it and it broke" is the point of sharing it. Writing to it, putting
+work on its board, opening a pull or starting a preview stay the owner's.
+Agents never cross accounts: a token reads only its owner's repos, whatever
+its neighbours publish.
+
 Admin means one thing — managing accounts. It does not grant a read on anyone
 else's private repo, and it is not something an agent token can carry.
+
 
 gitit is multi-*account*, not multi-*tenant*: it runs as one OS user, and every
 account's repos, runs and previews live in that user's data directory. That is

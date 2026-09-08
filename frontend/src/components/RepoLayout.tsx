@@ -2,7 +2,9 @@ import { NavLink, Outlet, useOutletContext, useParams, useSearchParams } from 'r
 import { api, Repo } from '../lib/api'
 import { useAsync } from '../lib/useAsync'
 import { bytes } from '../lib/format'
+import { useSession } from '../lib/session'
 import { TopBar } from './Layout'
+
 import { Alert, Icon, Loading } from './ui'
 
 export interface RepoContext {
@@ -11,13 +13,19 @@ export interface RepoContext {
   ref: string
   setRef: (ref: string) => void
   reload: () => void
+  /** Whether the signed-in user owns this repo. Cosmetic — the server is the
+   *  gate — but it decides which controls are worth drawing for a visitor. */
+  mine: boolean
 }
+
 
 export const useRepo = () => useOutletContext<RepoContext>()
 
 export function RepoLayout() {
   const { owner, repo: name } = useParams()
+  const { user } = useSession()
   const [params, setParams] = useSearchParams()
+
   const { data, error, loading, reload } =
     useAsync(() => api.get<Repo>(`/api/repos/${owner}/${name}`), [owner, name])
 
@@ -39,7 +47,9 @@ export function RepoLayout() {
     setParams(p)
   }
 
+  const mine = user?.username === data.owner
   const base = `/${data.owner}/${data.name}`
+
   const withRef = (path: string) =>
     ref === data.default_branch ? path : `${path}?ref=${encodeURIComponent(ref)}`
 
@@ -57,7 +67,8 @@ export function RepoLayout() {
                 <NavLink to={base}>{data.name}</NavLink>
               </h1>
               <span className="badge plain">
-                {data.is_private ? <><Icon name="lock" size={11} /> private</> : 'public'}
+                {data.is_private ? <><Icon name="lock" size={11} /> private</> : 'internal'}
+
               </span>
               {data.agent_approval && (
                 <span className="badge amber" title="Agent runs against this repo wait for your approval">
@@ -98,17 +109,21 @@ export function RepoLayout() {
             <Icon name="board" /> Board
             <span className="count">{data.card_count ?? 0}</span>
           </NavLink>
-          <NavLink to={withRef(`${base}/preview`)}><Icon name="preview" /> Preview</NavLink>
-          <NavLink to={`${base}/runs`}><Icon name="run" /> Runs</NavLink>
-          <NavLink to={`${base}/agents`}><Icon name="agent" /> Agents</NavLink>
-          <NavLink to={`${base}/audit`}><Icon name="shield" /> Audit</NavLink>
-          <NavLink to={`${base}/settings`}><Icon name="settings" /> Settings</NavLink>
+          {mine && <>
+            <NavLink to={withRef(`${base}/preview`)}><Icon name="preview" /> Preview</NavLink>
+            <NavLink to={`${base}/runs`}><Icon name="run" /> Runs</NavLink>
+            <NavLink to={`${base}/agents`}><Icon name="agent" /> Agents</NavLink>
+            <NavLink to={`${base}/audit`}><Icon name="shield" /> Audit</NavLink>
+            <NavLink to={`${base}/settings`}><Icon name="settings" /> Settings</NavLink>
+          </>}
         </nav>
+
       </div>
 
       <div className="repo-layout">
         <main style={{ minWidth: 0 }}>
-          <Outlet context={{ repo: data, ref, setRef, reload } satisfies RepoContext} />
+          <Outlet context={{ repo: data, ref, setRef, reload, mine } satisfies RepoContext} />
+
         </main>
       </div>
     </div>

@@ -116,7 +116,7 @@ function RepoCard({ repo }: { repo: Repo }) {
           {repo.owner}<span className="faint">/</span>{repo.name}
         </Link>
         <span className="badge plain">
-          {repo.is_private ? <><Icon name="lock" size={11} /> private</> : 'public'}
+          {repo.is_private ? <><Icon name="lock" size={11} /> private</> : 'internal'}
         </span>
         {repo.agent_approval && <span className="badge amber"><Icon name="shield" size={11} /> gated</span>}
         <span className="grow" />

@@ -5,7 +5,7 @@ import { useRepo } from '../../components/RepoLayout'
 import { Alert, Spinner } from '../../components/ui'
 
 export function NewIssuePage() {
-  const { repo } = useRepo()
+  const { repo, mine } = useRepo()
   const navigate = useNavigate()
   const [title, setTitle] = useState('')
   const [body, setBody] = useState('')
@@ -46,15 +46,18 @@ export function NewIssuePage() {
           <textarea id="b" className="textarea" value={body} placeholder="Markdown is supported"
             onChange={(e) => setBody(e.target.value)} />
         </div>
-        <div className="checkline">
-          <input id="board" type="checkbox" checked={addToBoard}
-            onChange={(e) => setAddToBoard(e.target.checked)} />
-          <label htmlFor="board" className="body">
-            <b>Add to the board</b>
-            <span>Drops a linked card in Backlog so you can plan it without
-              retyping it. Move it to Ready to hand it to an agent.</span>
-          </label>
-        </div>
+        {mine && (
+          <div className="checkline">
+            <input id="board" type="checkbox" checked={addToBoard}
+              onChange={(e) => setAddToBoard(e.target.checked)} />
+            <label htmlFor="board" className="body">
+              <b>Add to the board</b>
+              <span>Drops a linked card in Backlog so you can plan it without
+                retyping it. Move it to Ready to hand it to an agent.</span>
+            </label>
+          </div>
+        )}
+
 
         <button className="btn primary" disabled={busy || !title}>
           {busy ? <Spinner /> : addToBoard ? 'Open issue and add to board' : 'Open issue'}

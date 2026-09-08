@@ -78,7 +78,7 @@ export function RepoSettingsPage() {
               onChange={(e) => { setIsPrivate(e.target.checked); setSaved(false) }} />
             <label htmlFor="pv" className="body">
               <b>Private</b>
-              <span>Anonymous clones and reads are refused.</span>
+              <span>Only you and your tokens can read it. Otherwise every account on this gitit can.</span>
             </label>
           </div>
 

@@ -13,7 +13,7 @@ interface Comment {
 }
 
 export function IssueDetailPage() {
-  const { repo } = useRepo()
+  const { repo, mine } = useRepo()
   const { number } = useParams()
   const [draft, setDraft] = useState('')
   const [busy, setBusy] = useState(false)
@@ -61,13 +61,16 @@ export function IssueDetailPage() {
             <textarea className="textarea" value={draft} placeholder="Markdown is supported"
               onChange={(e) => setDraft(e.target.value)} />
             <div className="row" style={{ marginTop: 12 }}>
-              <button className="btn" disabled={busy}
-                onClick={() => act(async () => {
-                  await api.patch(path, { state: issue.state === 'open' ? 'closed' : 'open' })
-                })}>
-                <Icon name={issue.state === 'open' ? 'check' : 'issue'} size={13} />
-                {issue.state === 'open' ? 'Close issue' : 'Reopen issue'}
-              </button>
+              {mine && (
+                <button className="btn" disabled={busy}
+                  onClick={() => act(async () => {
+                    await api.patch(path, { state: issue.state === 'open' ? 'closed' : 'open' })
+                  })}>
+                  <Icon name={issue.state === 'open' ? 'check' : 'issue'} size={13} />
+                  {issue.state === 'open' ? 'Close issue' : 'Reopen issue'}
+                </button>
+              )}
+
               <span className="grow" />
               <button className="btn primary" disabled={busy || !draft.trim()}
                 onClick={() => act(async () => {
