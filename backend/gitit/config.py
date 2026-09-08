@@ -2,6 +2,7 @@
 the same code runs from a checkout, a systemd unit, or a container."""
 from __future__ import annotations
 
+import ipaddress
 import os
 from pathlib import Path
 
@@ -15,8 +16,11 @@ HOST = os.environ.get("GITIT_HOST", "127.0.0.1")
 PORT = int(os.environ.get("GITIT_PORT", "8811"))
 
 # The single local account created on first boot.
+# DEFAULT_PASSWORD is the shipped one, and is public knowledge; main.py refuses
+# to serve a reachable address while any account still uses it.
+DEFAULT_PASSWORD = "gitit"
 BOOTSTRAP_USER = os.environ.get("GITIT_USER", "local")
-BOOTSTRAP_PASSWORD = os.environ.get("GITIT_PASSWORD", "gitit")
+BOOTSTRAP_PASSWORD = os.environ.get("GITIT_PASSWORD", DEFAULT_PASSWORD)
 BOOTSTRAP_EMAIL = os.environ.get("GITIT_EMAIL", "local@gitit.local")
 
 SESSION_TTL_DAYS = int(os.environ.get("GITIT_SESSION_TTL_DAYS", "30"))
@@ -70,6 +74,18 @@ MAX_AUTO_RUNS_PER_CARD = int(os.environ.get("GITIT_MAX_AUTO_RUNS", "6"))
 # Identity stamped on commits the worker makes on an agent's behalf.
 AGENT_GIT_NAME = os.environ.get("GITIT_AGENT_GIT_NAME", "gitit agent")
 AGENT_GIT_EMAIL = os.environ.get("GITIT_AGENT_GIT_EMAIL", "agent@gitit.local")
+
+
+def host_is_loopback(host: str | None = None) -> bool:
+    """0.0.0.0 is not loopback. It is every interface — the LAN, the tailnet,
+    and anything the router forwards — which is the case the guard exists for."""
+    h = HOST if host is None else host
+    if h == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(h).is_loopback
+    except ValueError:
+        return False
 
 
 def ensure_dirs() -> None:

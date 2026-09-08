@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sqlite3
+import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -10,7 +11,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import config, roles as rolelib
-from .auth import hash_password
+from .auth import hash_password, verify_password
 from .db import cursor, init_db, now
 from .gitcmd import GitError
 from .worker import Worker
@@ -36,6 +37,29 @@ def bootstrap_user() -> None:
               f"(password from GITIT_PASSWORD, default 'gitit')")
 
 
+def guard_exposure() -> None:
+    """Refuse to serve a reachable address while an account still has the
+    shipped password. On loopback that default is a convenience; on a tailnet or
+    a LAN it is the entire security model, and it is published in this file."""
+    if config.host_is_loopback():
+        return
+    with cursor() as conn:
+        rows = conn.execute("SELECT username, password_hash FROM users").fetchall()
+    weak = [r["username"] for r in rows
+            if verify_password(config.DEFAULT_PASSWORD, r["password_hash"])]
+    if not weak:
+        return
+    print(
+        f"\n[gitit] refusing to serve {config.HOST}: "
+        f"{', '.join(weak)} still uses the default password.\n"
+        f"        set one:  cd backend && .venv/bin/python -m gitit passwd "
+        f"{weak[0]}\n"
+        f"        or bind loopback:  GITIT_HOST=127.0.0.1\n",
+        file=sys.stderr,
+    )
+    raise RuntimeError("default password on a non-loopback bind")
+
+
 def seed_roles() -> None:
     """Install the shipped role library. Idempotent, and after bootstrap_user()
     because roles are owned by a user and init_db() runs before one exists."""
@@ -50,6 +74,7 @@ async def lifespan(app: FastAPI):
     config.ensure_dirs()
     init_db()
     bootstrap_user()
+    guard_exposure()
     seed_roles()
     print(f"[gitit] data dir: {config.DATA_DIR}")
 
