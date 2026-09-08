@@ -7,9 +7,15 @@ from typing import Any
 
 from fastapi import HTTPException
 
-from . import gitcmd
+from . import config, gitcmd
 from .auth import Actor
 from .db import now
+
+
+def _sandbox_available() -> bool:
+    from . import preview       # preview imports gitcmd and db; not this module
+    return preview.sandbox_available()
+
 
 
 def load_repo(conn: sqlite3.Connection, owner: str, name: str) -> sqlite3.Row:
@@ -107,11 +113,20 @@ def repo_json(repo: sqlite3.Row, extra: dict[str, Any] | None = None,
     }
     # kind == 'user' matters: an agent Actor carries its *owner's* user_id, so
     # comparing ids alone would hand the command to every token the owner minted.
-    if (actor is not None and actor.kind == "user"
-            and actor.user_id == repo["owner_id"]):
+    owner_view = (actor is not None and actor.kind == "user"
+                  and actor.user_id == repo["owner_id"])
+    if owner_view:
         data["verify_cmd"] = repo["verify_cmd"]
         data["preview_cmd"] = repo["preview_cmd"]
+    # Whether the button is worth drawing, without the command behind it. For
+    # a visitor that means published, and a sandbox this host can build.
+    data["can_quick_start"] = bool(repo["preview_cmd"]) and (
+        owner_view or (
+            actor is not None and actor.kind == "user"
+            and bool(repo["published"]) and not repo["is_private"]
+            and config.PREVIEW_SANDBOX != "off" and _sandbox_available()))
     if extra:
+
         data.update(extra)
     return data
 

@@ -89,6 +89,10 @@ export interface Repo {
   verify_cmd?: string
   /** Owner-only, same reason. How Quick start launches this repo. */
   preview_cmd?: string
+  /** Whether Quick start is worth offering to *this* viewer: the owner with a
+   *  command set, or a visitor to a published repo on a host that can sandbox. */
+  can_quick_start: boolean
+
   created_at: string; updated_at: string
   stars: number; open_issues: number; open_pulls: number; card_count: number
   /** Null in a light listing (the catalog), which skips the git calls. */
@@ -232,6 +236,10 @@ export interface Preview {
   created_at: string; ready_at: string | null
   last_seen: string; stopped_at: string | null
   exit_code: number | null
+  /** Ran under bwrap: no repo store, no home, no other previews. */
+  sandboxed: boolean
+  started_by_id: number | null
+
 }
 
 export interface PreviewList {
@@ -240,7 +248,12 @@ export interface PreviewList {
   configured: boolean
   max: number
   idle_seconds: number
+  /** Whether the viewer owns the repo. A visitor sees only their own previews. */
+  mine: boolean
+  /** Whether a preview the viewer starts now would be sandboxed. */
+  sandboxed: boolean
 }
+
 
 export const LIVE_PREVIEW: PreviewStatus[] = ['starting', 'running']
 

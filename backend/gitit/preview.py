@@ -80,20 +80,48 @@ def _under_preview_dir(path: Path) -> bool:
     return config.PREVIEW_DIR.resolve() in resolved.parents
 
 
-def _we_started(pid: int | None, worktree: str) -> bool:
-    """Whether `pid` is still the process we spawned.
+def _proc_start_time(pid: int) -> int | None:
+    """The kernel's start time for `pid`, in clock ticks since boot. With the
+    pid it names one process for good: a recycled pid gets a new one."""
+    try:
+        with open(f"/proc/{pid}/stat", "rb") as fh:
+            data = fh.read()
+    except OSError:
+        return None
+    # comm sits in parentheses and may contain spaces, so count from the last
+    # ')' — the field after it is state (3), and starttime is field 22.
+    try:
+        return int(data[data.rindex(b")") + 2:].split()[19])
+    except (ValueError, IndexError):
+        return None
+
+
+def _we_started(row: sqlite3.Row) -> bool:
+    """Whether the row's pid is still the process we spawned.
 
     PIDs are recycled, and a preview row can outlive its process by a restart.
     Killing on a stored number alone would eventually kill something else, so
-    the check is whether the process is still sitting in the worktree we made
-    for it — which nothing on this machine does by accident.
+    the pid is paired with the start time recorded when it was spawned.
+
+    This used to compare /proc/<pid>/cwd to the worktree instead, which was
+    wrong twice over: a start command that begins `cd sub && ...` moves the
+    shell's cwd and got its healthy server reaped five seconds later, and a
+    sandboxed process reads its cwd in its own mount namespace.
     """
-    if not pid or not worktree:
+    pid = row["pid"]
+    if not pid:
         return False
+    stamp = row["start_time"]
+    if stamp is not None:
+        return _proc_start_time(pid) == stamp
+    # A row from before start_time was recorded. The old heuristic, for the
+    # one restart it takes for such rows to be gone.
     try:
-        return os.readlink(f"/proc/{pid}/cwd") == str(Path(worktree).resolve())
+        return (bool(row["worktree"]) and
+                os.readlink(f"/proc/{pid}/cwd") == str(Path(row["worktree"]).resolve()))
     except OSError:
         return False
+
 
 
 def _terminate(pid: int) -> int | None:
@@ -179,19 +207,34 @@ def _accepting(port: int) -> bool:
 # environment
 # --------------------------------------------------------------------------- #
 
-def preview_env(port: int) -> dict[str, str]:
+SANDBOX_HOME = "/home/preview"
+SANDBOX_PATH = "/usr/local/bin:/usr/bin:/bin"
+_SANDBOX_KEEP = ("LANG", "LC_ALL", "LC_CTYPE", "TERM", "TZ")
+
+
+def preview_env(port: int, sandboxed: bool = False) -> dict[str, str]:
     """What the start command sees.
 
     ``ANTHROPIC_*`` is stripped for the same reason the worker strips it: a
     preview command is arbitrary and may well shell out to a coding agent, and
     subscription auth is the only auth gitit ever uses (rule 5).
 
+    A sandboxed command gets an allowlist instead of a denylist: gitit's own
+    environment is whatever systemd and a login shell put there, and none of
+    it is another account's business.
+
     PORT and HOST are the two variables essentially every dev server already
     reads. A repo whose framework wants a different name spells that out in its
     own start command — ``vite --port $PORT`` — rather than us guessing.
     """
-    env = {k: v for k, v in os.environ.items() if k not in BANNED_ENV}
+    if sandboxed:
+        env = {k: os.environ[k] for k in _SANDBOX_KEEP if k in os.environ}
+        env["PATH"] = SANDBOX_PATH
+        env["HOME"] = SANDBOX_HOME
+    else:
+        env = {k: v for k, v in os.environ.items() if k not in BANNED_ENV}
     env["PORT"] = str(port)
+
     env["HOST"] = config.PREVIEW_HOST
     env["GITIT_PREVIEW_PORT"] = str(port)
     env["GITIT_PREVIEW_HOST"] = config.PREVIEW_HOST
@@ -199,10 +242,76 @@ def preview_env(port: int) -> dict[str, str]:
 
 
 # --------------------------------------------------------------------------- #
+# the sandbox
+# --------------------------------------------------------------------------- #
+# A preview of someone else's repository is their shell command running on
+# this machine as gitit's own user. bwrap gives it a filesystem with the
+# system's toolchains and exactly one writable directory — the worktree — and
+# nothing else: not the repo store, not this account's home, not another
+# preview. It shares the host's network namespace on purpose, because the proxy
+# reaches the app over loopback; the README says what that leaves open.
+
+_sandbox_cache: dict[str, bool] = {}
+
+
+def sandbox_available() -> bool:
+    """Whether bwrap is here and can build a namespace. Probed once per binary
+    path — a kernel that refuses unprivileged user namespaces fails here, not
+    on a stranger's first press."""
+    binary = shutil.which(config.BWRAP_BIN)
+    if not binary:
+        return False
+    if binary not in _sandbox_cache:
+        try:
+            # The same binds a real preview gets, so a host where /bin or the
+            # loader lives somewhere unexpected fails here rather than later.
+            probe = subprocess.run(
+                sandbox_argv(Path("/tmp")) + ["/bin/sh", "-c", "true"],
+                capture_output=True, timeout=15)
+            _sandbox_cache[binary] = probe.returncode == 0
+
+        except (OSError, subprocess.SubprocessError):
+            _sandbox_cache[binary] = False
+    return _sandbox_cache[binary]
+
+
+def sandbox_argv(worktree: Path) -> list[str]:
+    """The bwrap invocation a sandboxed command runs under.
+
+    Nothing is bound from `/` itself, so anything not named here — /home, the
+    data directory, /root, /mnt — does not exist inside. The worktree is bound
+    at its own absolute path, not at some /app: /proc/<pid>/cwd, stack traces
+    and log paths then read the same whether or not a preview was sandboxed.
+    """
+    argv = [shutil.which(config.BWRAP_BIN) or config.BWRAP_BIN]
+    for d in ("/usr", "/bin", "/sbin", "/lib", "/lib64", "/lib32", "/etc", "/opt"):
+        argv += ["--ro-bind-try", d, d]
+    for src, dst in config.PREVIEW_SANDBOX_RO_BINDS:
+        argv += ["--ro-bind-try", src, dst]
+    argv += [
+        "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp",
+        "--tmpfs", SANDBOX_HOME, "--setenv", "HOME", SANDBOX_HOME,
+        "--bind", str(worktree), str(worktree), "--chdir", str(worktree),
+        "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--unshare-cgroup-try",
+        # The whole tree — outer bwrap, its init, the shell, the app — shares
+        # our process group, so _terminate's killpg reaches all of it. Two
+        # flags that look like hardening are deliberately absent: --new-session
+        # would move the child out of that group, and --die-with-parent binds
+        # to the *thread* that spawned it, which under run_in_threadpool is
+        # gone within the second — the outer bwrap got SIGKILLed while the
+        # server inside it lived on, which is the opposite of what it promises.
+        "--",
+    ]
+
+    return argv
+
+
+# --------------------------------------------------------------------------- #
 # rows
 # --------------------------------------------------------------------------- #
 
 def to_json(row: sqlite3.Row) -> dict[str, Any]:
+
     """Serialize a preview. The command is never in here — it is owner-only on
     the repo, and a preview is readable by anyone who can read the repo."""
     return {
@@ -221,7 +330,10 @@ def to_json(row: sqlite3.Row) -> dict[str, Any]:
         "last_seen": row["last_seen"],
         "stopped_at": row["stopped_at"],
         "exit_code": row["exit_code"],
+        "sandboxed": bool(row["sandboxed"]),
+        "started_by_id": row["started_by"],
     }
+
 
 
 def get(conn: sqlite3.Connection, preview_id: int) -> sqlite3.Row | None:
@@ -270,17 +382,25 @@ def tail_log(row: sqlite3.Row, max_bytes: int = 16000) -> str:
 # starting
 # --------------------------------------------------------------------------- #
 
-def start(repo: sqlite3.Row, ref: str, user_id: int, user_name: str) -> sqlite3.Row:
+def start(repo: sqlite3.Row, ref: str, user_id: int, user_name: str,
+          sandboxed: bool = False) -> sqlite3.Row:
     """Check out `ref`, run the repo's start command against it, return the row.
 
     Returns as soon as the process is spawned; readiness is decided by a probe
     thread, so the UI can show "starting" rather than blocking on a server that
     takes forty seconds to compile. Raises RuntimeError with a message meant to
     be shown to the person who pressed the button.
+
+    `sandboxed` is decided by the caller from who is asking; it is never
+    downgraded here. If the sandbox cannot be built the answer is no preview,
+    not an unsandboxed one.
     """
     command = (repo["preview_cmd"] or "").strip()
     if not command:
         raise RuntimeError("this repository has no start command yet")
+    if sandboxed and not sandbox_available():
+        raise RuntimeError("this instance cannot sandbox a preview — bwrap is missing")
+
 
     git_dir = gitcmd.repo_path(repo["owner_name"], repo["name"])
     if gitcmd.is_empty(git_dir):
@@ -293,29 +413,41 @@ def start(repo: sqlite3.Row, ref: str, user_id: int, user_name: str) -> sqlite3.
     with _start_lock:
         with cursor() as conn:
             _reconcile(conn)
+            live_sql = ','.join('?' * len(LIVE))
+            # Per starter, not per repo: a preview is one person's process.
+            # Matching on repo and ref alone would hand a visitor the owner's
+            # running, unsandboxed server as "already up".
             existing = conn.execute(
-                f"""SELECT * FROM previews WHERE repo_id=? AND ref=?
-                    AND status IN ({','.join('?' * len(LIVE))})""",
-                (repo["id"], ref, *LIVE)).fetchone()
+                f"""SELECT * FROM previews WHERE repo_id=? AND ref=? AND started_by=?
+                    AND status IN ({live_sql})""",
+                (repo["id"], ref, user_id, *LIVE)).fetchone()
             # Same ref, already up: hand back the one that is running rather
             # than racing a second server onto a second port for one branch.
             if existing is not None and existing["sha"] == sha:
                 return existing
-            running = conn.execute(
-                f"SELECT COUNT(*) FROM previews WHERE status IN ({','.join('?' * len(LIVE))})",
+            mine = conn.execute(
+                f"SELECT COUNT(*) FROM previews WHERE started_by=? AND status IN ({live_sql})",
+                (user_id, *LIVE)).fetchone()[0]
+            total = conn.execute(
+                f"SELECT COUNT(*) FROM previews WHERE status IN ({live_sql})",
                 LIVE).fetchone()[0]
-            if existing is None and running >= config.PREVIEW_MAX:
+            if existing is None and mine >= config.PREVIEW_MAX:
                 raise RuntimeError(
-                    f"{running} previews are already running "
+                    f"you have {mine} previews running "
                     f"(the cap is {config.PREVIEW_MAX}) — stop one first")
+            if existing is None and total >= config.PREVIEW_MAX_TOTAL:
+                raise RuntimeError(
+                    f"{total} previews are running on this instance "
+                    f"(the ceiling is {config.PREVIEW_MAX_TOTAL}) — try again later")
             port = _allocate_port(conn)
             ts = now()
             cur = conn.execute(
                 """INSERT INTO previews (repo_id, ref, sha, port, status, worktree,
                                          log_path, started_by, started_by_name,
-                                         created_at, last_seen)
-                   VALUES (?,?,?,?,'starting','','',?,?,?,?)""",
-                (repo["id"], ref, sha, port, user_id, user_name, ts, ts))
+                                         sandboxed, created_at, last_seen)
+                   VALUES (?,?,?,?,'starting','','',?,?,?,?,?)""",
+                (repo["id"], ref, sha, port, user_id, user_name, int(sandboxed), ts, ts))
+
             preview_id = cur.lastrowid
 
         # The stale preview of an older commit on this ref is replaced, not
@@ -343,15 +475,24 @@ def start(repo: sqlite3.Row, ref: str, user_id: int, user_name: str) -> sqlite3.
             _mark_failed(preview_id, f"could not open a log file: {exc}")
             raise RuntimeError(f"could not open a log file: {exc}") from exc
 
-        log.write(f"$ {command}\n".encode())
+        log.write(f"$ {command}{'   (sandboxed)' if sandboxed else ''}\n".encode())
         try:
-            # shell=True so a repo declares what someone would actually type,
-            # and start_new_session so the whole tree can be signalled later —
-            # killing the shell alone leaves the server holding the port.
-            proc = subprocess.Popen(
-                command, cwd=str(worktree), env=preview_env(port), shell=True,
-                stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                start_new_session=True)
+            # A shell either way, so a repo declares what someone would actually
+            # type; sandboxed, that shell is inside bwrap and gitit's own argv is
+            # a list. start_new_session so the whole tree can be signalled later
+            # — killing the shell alone leaves the server holding the port.
+            if sandboxed:
+                proc = subprocess.Popen(
+                    sandbox_argv(worktree) + ["/bin/sh", "-c", command],
+                    cwd=str(worktree), env=preview_env(port, sandboxed=True),
+                    stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                    start_new_session=True)
+            else:
+                proc = subprocess.Popen(
+                    command, cwd=str(worktree), env=preview_env(port), shell=True,
+                    stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                    start_new_session=True)
+
         except OSError as exc:
             log.close()
             _teardown(git_dir, worktree)
@@ -363,8 +504,10 @@ def start(repo: sqlite3.Row, ref: str, user_id: int, user_name: str) -> sqlite3.
             log.close()
 
         with cursor() as conn:
-            conn.execute("UPDATE previews SET pid=? WHERE id=?", (proc.pid, preview_id))
+            conn.execute("UPDATE previews SET pid=?, start_time=? WHERE id=?",
+                         (proc.pid, _proc_start_time(proc.pid), preview_id))
             row = get(conn, preview_id)
+
 
     threading.Thread(target=_probe, args=(preview_id, port, proc),
                      name=f"gitit-preview-{preview_id}", daemon=True).start()
@@ -459,7 +602,22 @@ def _has_output(preview_id: int) -> bool:
         return False
 
 
+def _sandbox_complaint(preview_id: int) -> str:
+    with cursor() as conn:
+        row = get(conn, preview_id)
+    if row is None or not row["sandboxed"] or not row["log_path"]:
+        return ""
+    try:
+        with open(row["log_path"], "rb") as fh:
+            lines = fh.read(65536).splitlines()
+    except OSError:
+        return ""
+    second = lines[1].decode("utf-8", "replace") if len(lines) > 1 else ""
+    return second[:300] if second.startswith("bwrap:") else ""
+
+
 def _mark_failed(preview_id: int, detail: str) -> None:
+
     with cursor() as conn:
         conn.execute(
             """UPDATE previews SET status='failed', detail=?, stopped_at=?
@@ -481,7 +639,14 @@ def _mark_exited(preview_id: int, code: int | None) -> None:
         detail = "the command is no longer running"
     else:
         detail = f"the command failed — exit {code}"
+        # bwrap's own failures exit 1 with a `bwrap:` line, which would
+        # otherwise be reported as the repo's command failing — a confusing
+        # lie about somebody else's code.
+        complaint = _sandbox_complaint(preview_id)
+        if complaint:
+            detail = f"the sandbox could not start — {complaint}"
     with cursor() as conn:
+
         # kind only moves off 'pending': a web server that came up and later
         # exited is still a web preview, and its pane should say so.
         conn.execute(
@@ -507,7 +672,7 @@ def stop(preview_id: int, detail: str = "") -> sqlite3.Row | None:
                 """UPDATE previews SET status='stopped', stopped_at=?, detail=?
                    WHERE id=?""", (now(), detail[:1000], preview_id))
 
-    if _we_started(row["pid"], row["worktree"]):
+    if _we_started(row):
         code = _terminate(row["pid"])
         if code is not None:
             with cursor() as conn:
@@ -587,7 +752,7 @@ def _reconcile(conn: sqlite3.Connection) -> None:
     for row in rows:
         if _probe_owns(row):
             continue
-        if not _we_started(row["pid"], row["worktree"]):
+        if not _we_started(row):
             conn.execute(
                 """UPDATE previews SET status='exited', stopped_at=?,
                           detail='the command is no longer running',
@@ -604,7 +769,7 @@ def sweep() -> None:
     for row in rows:
         if _probe_owns(row):
             continue
-        if not _we_started(row["pid"], row["worktree"]):
+        if not _we_started(row):
             _mark_exited(row["id"], None)
             if row["worktree"]:
                 _teardown(_git_dir_for(row["repo_id"]), Path(row["worktree"]))

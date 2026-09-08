@@ -299,7 +299,13 @@ CREATE TABLE IF NOT EXISTS previews (
     worktree   TEXT NOT NULL DEFAULT '',
     log_path   TEXT NOT NULL DEFAULT '',
     exit_code  INTEGER,
+    -- Ran under bwrap: no repo store, no home, no other previews.
+    sandboxed  INTEGER NOT NULL DEFAULT 0,
+    -- The process's start time from /proc, which with the pid identifies it
+    -- past any recycling. Liveness is judged on this, not on where its cwd is.
+    start_time INTEGER,
     started_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+
     started_by_name TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
     ready_at   TEXT,
@@ -394,7 +400,10 @@ MIGRATIONS: tuple[tuple[str, str, str], ...] = (
     ("users", "must_change_password", "INTEGER NOT NULL DEFAULT 0"),
     ("repos", "published", "INTEGER NOT NULL DEFAULT 0"),
     ("repos", "topics", "TEXT NOT NULL DEFAULT ''"),
+    ("previews", "sandboxed", "INTEGER NOT NULL DEFAULT 0"),
+    ("previews", "start_time", "INTEGER"),
 )
+
 
 
 

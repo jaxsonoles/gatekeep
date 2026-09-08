@@ -117,6 +117,26 @@ PREVIEW_MAX_SECONDS = int(os.environ.get("GITIT_PREVIEW_MAX_SECONDS", "14400"))
 
 PREVIEW_REAP_SECONDS = float(os.environ.get("GITIT_PREVIEW_REAP", "5"))
 
+# Previews of other people's repositories run in a bubblewrap sandbox that
+# cannot see the repo store, this account's home, or other previews.
+#   auto   — your own repo runs as today; anyone else's is sandboxed
+#   always — everything is sandboxed, yours included (the setting for a team)
+#   off    — nobody previews anyone else's repo at all
+# There is no setting that runs a stranger's command unsandboxed.
+PREVIEW_SANDBOX = os.environ.get("GITIT_PREVIEW_SANDBOX", "auto")
+BWRAP_BIN = os.environ.get("GITIT_BWRAP", "bwrap")
+# Extra read-only paths inside the sandbox, `src:dst` pairs separated by commas —
+# a toolchain that lives under $HOME (uv, bun) is invisible otherwise.
+PREVIEW_SANDBOX_RO_BINDS = [
+    tuple(p.split(":", 1)) for p in
+    os.environ.get("GITIT_PREVIEW_SANDBOX_RO_BINDS", "").split(",") if ":" in p
+]
+# PREVIEW_MAX is per account once there is more than one; this is the ceiling
+# for the whole instance, so N accounts cannot exhaust the port range together.
+PREVIEW_MAX_TOTAL = int(os.environ.get("GITIT_PREVIEW_MAX_TOTAL",
+                                       str(max(PREVIEW_MAX * 4, 12))))
+
+
 # Response bodies larger than this are refused rather than buffered. The proxy
 # reads whole responses; a preview serving a DVD image should not take the
 # forge down with it.

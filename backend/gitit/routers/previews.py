@@ -41,12 +41,52 @@ class PreviewCmdBody(BaseModel):
     preview_cmd: str = Field(default="", max_length=500)
 
 
-def _repo(conn: sqlite3.Connection, owner: str, name: str, actor: Actor) -> sqlite3.Row:
+def _owned(conn: sqlite3.Connection, owner: str, name: str, actor: Actor) -> sqlite3.Row:
+    """The owner, full stop. Composing or saving the start command never
+    crosses accounts."""
     repo = load_repo(conn, owner, name)
     check_read(repo, actor)          # a private repo 404s before it 403s (rule 4)
     if actor.user_id != repo["owner_id"]:
         raise HTTPException(status_code=403, detail="not your repository")
     return repo
+
+
+def _startable(conn: sqlite3.Connection, owner: str, name: str,
+               actor: Actor) -> tuple[sqlite3.Row, bool]:
+    """Who may run this repo's command, and whether it runs sandboxed.
+
+    The owner's own repo runs as it always has. Anyone else's must be published
+    — the owner's explicit yes — and runs inside bwrap, or not at all: there is
+    no configuration under which a stranger's command runs unsandboxed. 403 not
+    404 past check_read, because a readable repo's existence is no secret.
+    """
+    repo = load_repo(conn, owner, name)
+    check_read(repo, actor)
+    if actor.user_id == repo["owner_id"]:
+        sandboxed = config.PREVIEW_SANDBOX == "always"
+    else:
+        if config.PREVIEW_SANDBOX == "off":
+            raise HTTPException(status_code=403,
+                                detail="previews of other people's repositories "
+                                       "are off on this instance")
+        if not repo["published"] or repo["is_private"]:
+            raise HTTPException(status_code=403,
+                                detail="this repository is not published for quick start")
+        sandboxed = True
+    if sandboxed and not preview.sandbox_available():
+        raise HTTPException(status_code=403,
+                            detail="this instance cannot sandbox a preview — "
+                                   "bwrap is missing or cannot build a namespace")
+    return repo, sandboxed
+
+
+def _own_row(repo: sqlite3.Row, row: sqlite3.Row | None, actor: Actor) -> sqlite3.Row:
+    """A preview belongs to whoever started it, and to the repo's owner."""
+    if (row is None or row["repo_id"] != repo["id"]
+            or (row["started_by"] != actor.user_id and actor.user_id != repo["owner_id"])):
+        raise HTTPException(status_code=404, detail="preview not found")
+    return row
+
 
 
 # --------------------------------------------------------------------------- #
@@ -64,7 +104,7 @@ def set_preview_cmd(owner: str, name: str, body: PreviewCmdBody,
     reaching it through the general PATCH would hand it to any token holding
     'repo:write'.
     """
-    repo = _repo(conn, owner, name, actor)
+    repo = _owned(conn, owner, name, actor)
     command = body.preview_cmd.strip()
     conn.execute("UPDATE repos SET preview_cmd=?, updated_at=? WHERE id=?",
                  (command, now(), repo["id"]))
@@ -91,7 +131,7 @@ def preview_suggestions(owner: str, name: str, ref: str = "",
     note over preview.suggest_commands — so a branch cannot write its own
     command line into this response.
     """
-    repo = _repo(conn, owner, name, actor)
+    repo = _owned(conn, owner, name, actor)
     ref = ref or repo["default_branch"]
     if not gitcmd.REF_RE.match(ref):
         raise HTTPException(status_code=400, detail="invalid ref")
@@ -109,13 +149,19 @@ def preview_suggestions(owner: str, name: str, ref: str = "",
 @router.get("/api/repos/{owner}/{name}/previews")
 def list_previews(owner: str, name: str, actor: Actor = Depends(require_human),
                   conn: sqlite3.Connection = Depends(get_db)):
-    repo = _repo(conn, owner, name, actor)
+    repo, sandboxed = _startable(conn, owner, name, actor)
     rows = preview.recent_for_repo(conn, repo["id"])
+    mine = actor.user_id == repo["owner_id"]
+    if not mine:
+        # A visitor sees their own previews of it, not the owner's.
+        rows = [r for r in rows if r["started_by"] == actor.user_id]
     return {
         "previews": [preview.to_json(r) for r in rows],
         "configured": bool(repo["preview_cmd"]),
         "max": config.PREVIEW_MAX,
         "idle_seconds": config.PREVIEW_IDLE_SECONDS,
+        "mine": mine,
+        "sandboxed": sandboxed,
     }
 
 
@@ -129,15 +175,16 @@ async def start_preview(owner: str, name: str, body: StartBody,
     accepts a connection. Blocking here would mean a spinner for as long as the
     app's own boot takes, and no log to watch while it does.
     """
-    repo = _repo(conn, owner, name, actor)
+    repo, sandboxed = _startable(conn, owner, name, actor)
     if not gitcmd.REF_RE.match(body.ref):
         raise HTTPException(status_code=400, detail="invalid ref")
     try:
         row = await run_in_threadpool(
-            preview.start, repo, body.ref, actor.user_id, actor.name)
+            preview.start, repo, body.ref, actor.user_id, actor.name, sandboxed)
     except RuntimeError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    audit(conn, actor, "preview.start", repo["id"], f"#{row['id']} {body.ref}")
+    audit(conn, actor, "preview.start", repo["id"],
+          f"#{row['id']} {body.ref}{' (sandboxed)' if sandboxed else ''}")
     return preview.to_json(row)
 
 
@@ -145,10 +192,8 @@ async def start_preview(owner: str, name: str, body: StartBody,
 async def stop_preview(owner: str, name: str, preview_id: int,
                        actor: Actor = Depends(require_human),
                        conn: sqlite3.Connection = Depends(get_db)):
-    repo = _repo(conn, owner, name, actor)
-    row = preview.get(conn, preview_id)
-    if row is None or row["repo_id"] != repo["id"]:
-        raise HTTPException(status_code=404, detail="preview not found")
+    repo, _ = _startable(conn, owner, name, actor)
+    row = _own_row(repo, preview.get(conn, preview_id), actor)
     stopped = await run_in_threadpool(preview.stop, preview_id, "stopped by hand")
     audit(conn, actor, "preview.stop", repo["id"], f"#{preview_id} {row['ref']}")
     return preview.to_json(stopped) if stopped else {"ok": True}
@@ -161,13 +206,13 @@ def preview_log(owner: str, name: str, preview_id: int,
                 conn: sqlite3.Connection = Depends(get_db)):
     """The tail of the start command's own output.
 
-    Owner-only like the command that produced it: a start command's stdout is
-    where a stack trace naming local paths comes out.
+    The starter's, like the process that produced it: an unsandboxed start
+    command's stdout is where a stack trace naming local paths comes out. A
+    visitor's sandboxed log can only name sandbox paths and repo content they
+    can already read.
     """
-    repo = _repo(conn, owner, name, actor)
-    row = preview.get(conn, preview_id)
-    if row is None or row["repo_id"] != repo["id"]:
-        raise HTTPException(status_code=404, detail="preview not found")
+    repo, _ = _startable(conn, owner, name, actor)
+    row = _own_row(repo, preview.get(conn, preview_id), actor)
     # For a CLI the log *is* the preview, so reading it is the equivalent of the
     # proxy traffic that keeps a web one alive. Without this the idle reaper
     # would stop the very thing you are sitting there watching.
@@ -199,11 +244,15 @@ async def proxy(preview_id: int, request: Request, path: str = "",
         (row["repo_id"],)).fetchone()
     if repo is None:
         raise HTTPException(status_code=404, detail="preview not found")
-    # A live process is not repository content. Even on a public repo the
-    # viewer has to be the signed-in owner, so making source public never
-    # publishes a server along with it.
-    if actor is None or actor.kind != "user" or actor.user_id != repo["owner_id"]:
+    # A live process is not repository content. The viewer has to be the
+    # signed-in person who started it (or the repo's owner), so making source
+    # internal never publishes a server along with it — and a visitor's
+    # preview closes the moment the repo is unpublished or made private.
+    if actor is None or actor.kind != "user":
         raise HTTPException(status_code=404, detail="preview not found")
+    if actor.user_id != repo["owner_id"]:
+        if actor.user_id != row["started_by"] or repo["is_private"] or not repo["published"]:
+            raise HTTPException(status_code=404, detail="preview not found")
     if row["status"] != "running":
         raise HTTPException(
             status_code=409,

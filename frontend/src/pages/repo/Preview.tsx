@@ -22,10 +22,30 @@ export function QuickStartButton({ repo, refName, size = '' }:
   const base = `/${repo.owner}/${repo.name}`
   const to = `${base}/preview?ref=${encodeURIComponent(refName)}`
 
+  async function go() {
+    setBusy(true)
+    try {
+      await api.post<Preview>(`/api/repos/${repo.owner}/${repo.name}/previews`,
+        { ref: refName })
+    } catch { /* the preview page shows why, and it is where we are going */ }
+    navigate(to)
+  }
+
   // The field is owner-only in the payload, so undefined means "not yours" and
   // '' means "yours, not set up yet". Offering a button that 403s is worse than
-  // not offering one.
-  if (repo.preview_cmd === undefined) return null
+  // not offering one — so a visitor gets it only when the server says a
+  // sandboxed start would work.
+  if (repo.preview_cmd === undefined) {
+    if (!repo.can_quick_start) return null
+    return (
+      <button className={`btn ${size}`.trim()} onClick={go} disabled={busy}
+        title="Runs in a sandbox: no access to the repo store, this server's home, or other previews">
+        {busy ? <Spinner /> : <Icon name="preview" size={12} />} Quick start
+        <span className="badge plain">sandboxed</span>
+      </button>
+    )
+  }
+
 
   // Not set up yet. Say so on the button — the previous version showed "Quick
   // start" here too, which is how you end up looking at a control that does
@@ -37,15 +57,6 @@ export function QuickStartButton({ repo, refName, size = '' }:
         <Icon name="preview" size={12} /> Set up preview
       </button>
     )
-  }
-
-  async function go() {
-    setBusy(true)
-    try {
-      await api.post<Preview>(`/api/repos/${repo.owner}/${repo.name}/previews`,
-        { ref: refName })
-    } catch { /* the preview page shows why, and it is where we are going */ }
-    navigate(to)
   }
 
   return (
@@ -69,12 +80,17 @@ export function PreviewPage() {
 
   const previews = list.data?.previews ?? []
   const configured = !!list.data?.configured
+  // A visitor never composes or edits the command; they only run the one the
+  // owner saved, in a sandbox.
+  const mine = list.data?.mine ?? true
+
 
   // Lifted out of the panel: the top suggestion is what Quick start runs when
   // nothing is set up, so the page needs it before the panel is even shown.
   const guess = useAsync(
-    () => configured
+    () => configured || !mine
       ? Promise.resolve(null)
+
       : api.get<PreviewSuggestions>(
           `/api/repos/${repo.owner}/${repo.name}/preview-suggestions?ref=${encodeURIComponent(ref)}`),
     [repo.owner, repo.name, ref, configured])
@@ -161,9 +177,19 @@ export function PreviewPage() {
 
       {error && <Alert>{error}</Alert>}
 
+      {!mine && (
+        <p className="tiny muted" style={{ margin: '0 0 12px' }}>
+          <Icon name="shield" size={11} /> This is {repo.owner}'s tool. Quick start
+          runs their saved command in a sandbox — it cannot see this server's
+          repositories, home directory, or other previews. It shares the network,
+          so read before you run.
+        </p>
+      )}
+
       {/* What the button is about to run, before it runs it. One press is only
           fair if the thing it will do is legible without pressing it. */}
-      {!configured && proposed && (
+      {mine && !configured && proposed && (
+
         <div className="proposed">
           <div>
             <span className="mono">{proposed.command}</span>
@@ -176,8 +202,9 @@ export function PreviewPage() {
         </div>
       )}
 
-      {!configured && (editing || !proposed)
+      {mine && !configured && (editing || !proposed)
         ? <StartCommand repo={repo} refName={ref} inputRef={commandField}
+
             autoFocus={!proposed} startOnSave={start}
             onSaved={() => { reloadRepo(); list.reload() }} />
         : focused
@@ -220,10 +247,11 @@ export function PreviewPage() {
         </div>
       )}
 
-      {configured && (
+      {mine && configured && (
         <StartCommand repo={repo} refName={ref} collapsed
           onSaved={() => { reloadRepo(); list.reload() }} />
       )}
+
     </div>
   )
 }

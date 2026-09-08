@@ -385,6 +385,47 @@ no agent token — whatever its scopes — can do it on your behalf.
 Shared means readable, not vetted. Everyone on the instance has an account, so
 you always know *who* built a tool; you still read it before you run it.
 
+### Quick-starting someone else's tool
+
+A published tool gets a **Quick start** button for everyone, and pressing it
+runs the owner's saved command — on this machine, as gitit's own user. That is
+the whole risk of the feature, so a visitor's preview runs inside a
+[bubblewrap](https://github.com/containers/bubblewrap) sandbox:
+
+- it sees the system's toolchains (`/usr`, `/etc`, …) read-only and **exactly
+  one writable directory, its own checkout** — not the repo store, not this
+  account's home (no `~/.ssh`, no `~/.claude`), not another preview;
+- it gets an empty `$HOME` on a tmpfs and an allowlisted environment — `PATH`,
+  `HOME`, locale, `PORT`, `HOST` — rather than gitit's own;
+- it has its own pid namespace, so stopping the preview stops everything it
+  started.
+
+**What it deliberately shares is the network.** gitit's proxy reaches the app
+over loopback, so the sandbox keeps the host's network namespace, and a
+sandboxed command can therefore open a connection to anything listening on
+this machine's loopback — gitit itself included. Every gitit endpoint needs a
+session or a token the sandbox does not have; whether *other* loopback
+services on the box are as careful is a question about the box. Real network
+isolation needs a userspace stack such as `pasta`, which is the next step if
+this matters where you run it.
+
+Two more things worth knowing. A checkout's `.git` is a file pointing into the
+repo store the sandbox cannot see, so a start command that shells out to `git`
+fails inside it. And the sandbox never quietly falls back: if `bwrap` is
+missing or the kernel refuses unprivileged namespaces, a visitor's Quick start
+is refused with a sentence, not run unsandboxed.
+
+`GITIT_PREVIEW_SANDBOX` is `auto` by default — your own repos run as before,
+anyone else's is sandboxed. `always` sandboxes yours too, which is the right
+setting for a team; `off` means nobody quick-starts anyone else's repo. There
+is no value that runs a stranger's command unsandboxed. A visitor's preview
+belongs to them: only they and the repo's owner can view or stop it, and it
+closes the moment the repo is unpublished or made private.
+
+Previews are capped per account (`GITIT_PREVIEW_MAX`) and per instance
+(`GITIT_PREVIEW_MAX_TOTAL`).
+
+
 
 
 gitit is multi-*account*, not multi-*tenant*: it runs as one OS user, and every
@@ -446,7 +487,12 @@ a systemd unit, or a container.
 | `GITIT_PREVIEW_DIR` | `$DATA_DIR/previews` | where preview checkouts are built |
 | `GITIT_PREVIEW_HOST` | `127.0.0.1` | what a previewed app binds |
 | `GITIT_PREVIEW_PORT_MIN` / `_MAX` | `8900` / `8949` | ports handed to previews |
-| `GITIT_PREVIEW_MAX` | `3` | previews running at once |
+| `GITIT_PREVIEW_MAX` | `3` | previews one account may run at once |
+| `GITIT_PREVIEW_MAX_TOTAL` | `max(4×MAX, 12)` | previews the whole instance may run at once |
+| `GITIT_PREVIEW_SANDBOX` | `auto` | `always` sandboxes your own too; `off` disables cross-account previews |
+| `GITIT_BWRAP` | `bwrap` | the bubblewrap binary |
+| `GITIT_PREVIEW_SANDBOX_RO_BINDS` | — | extra `src:dst` read-only paths inside the sandbox, comma-separated |
+
 | `GITIT_PREVIEW_BOOT` | `90` | seconds to wait for one to start listening |
 | `GITIT_PREVIEW_IDLE` | `1800` | seconds of no traffic before it is stopped |
 | `GITIT_PREVIEW_MAX_SECONDS` | `14400` | hard lifetime cap |
@@ -475,7 +521,7 @@ settings, and the worker is off in the shipped copy.
 cd backend && .venv/bin/python -m pytest
 ```
 
-309 tests, ~150 seconds, no network and no tokens spent — the coding-agent CLI is
+326 tests, ~180 seconds, no network and no tokens spent — the coding-agent CLI is
 replaced by a stub that speaks the same stream-json protocol, so the whole
 worker pipeline (worktree, streaming, commit, card movement, cleanup) is covered
 without calling a model.
