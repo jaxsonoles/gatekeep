@@ -83,7 +83,7 @@ export interface Repo {
   /** Owner-only: absent for anyone else, since it can name local paths. */
   verify_cmd?: string
   created_at: string; updated_at: string
-  stars: number; open_issues: number; open_pulls: number
+  stars: number; open_issues: number; open_pulls: number; card_count: number
   empty: boolean; last_commit: Commit | null
   starred?: boolean
   branches?: Branch[]; tags?: Tag[]

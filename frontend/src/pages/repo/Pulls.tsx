@@ -5,7 +5,7 @@ import { useRepo } from '../../components/RepoLayout'
 import { Alert, Avatar, Empty, Icon, Loading } from '../../components/ui'
 import { timeAgo } from '../../lib/format'
 
-const TONE: Record<string, string> = { open: 'var(--green)', merged: 'var(--merged)', closed: 'var(--text-faint)' }
+const TONE: Record<string, string> = { open: 'var(--accent)', merged: 'var(--text-faint)', closed: 'var(--text-faint)' }
 
 export function PullsPage() {
   const { repo } = useRepo()

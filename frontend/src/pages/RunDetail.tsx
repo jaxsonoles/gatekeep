@@ -57,7 +57,7 @@ export function RunDetailPage() {
       {error && <Alert>{error}</Alert>}
 
       {run.status === 'awaiting_approval' && (
-        <div className="panel" style={{ marginBottom: 18, borderColor: 'var(--amber)' }}>
+        <div className="panel flagged" style={{ marginBottom: 18 }}>
           <div className="panel-head"><Icon name="shield" size={13} /> <b>Waiting on you</b></div>
           <div className="panel-body">
             <p className="tiny muted" style={{ marginTop: 0 }}>
@@ -99,7 +99,7 @@ export function RunDetailPage() {
               {run.approved_at
                 ? fullDate(run.approved_at)
                 : run.status === 'awaiting_approval'
-                  ? <span style={{ color: 'var(--amber)' }}>pending your decision</span>
+                  ? <span style={{ color: 'var(--accent-light)' }}>pending your decision</span>
                   : <span className="faint">not required</span>}
             </dd>
             <dt>Cost</dt>

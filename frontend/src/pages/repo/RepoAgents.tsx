@@ -138,7 +138,7 @@ export function RepoAgentsPage() {
               <div key={e.id} className="ev">
                 <span className="ts">{timeAgo(e.ts).replace(' ago', '')}</span>
                 <span className="msg">
-                  <span style={{ color: e.actor_kind === 'agent' ? 'var(--amber)' : 'var(--violet)' }}>
+                  <span style={{ color: e.actor_kind === 'agent' ? 'var(--accent-light)' : 'var(--accent)' }}>
                     {e.actor_name || 'anonymous'}
                   </span>{' '}{e.action}{' '}
                   {e.detail && <span className="faint">{e.detail}</span>}

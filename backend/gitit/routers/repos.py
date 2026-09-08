@@ -69,6 +69,9 @@ def _summary(conn: sqlite3.Connection, repo: sqlite3.Row,
     pulls = conn.execute(
         "SELECT COUNT(*) FROM pulls WHERE repo_id=? AND state='open'",
         (repo["id"],)).fetchone()[0]
+    cards = conn.execute(
+        """SELECT COUNT(*) FROM cards c JOIN boards b ON b.id = c.board_id
+           WHERE b.repo_id = ?""", (repo["id"],)).fetchone()[0]
     empty = not gd.exists() or gitcmd.is_empty(gd)
     last = None
     if not empty:
@@ -76,7 +79,7 @@ def _summary(conn: sqlite3.Connection, repo: sqlite3.Row,
         last = commits[0] if commits else None
     return repo_json(repo, {
         "stars": stars, "open_issues": issues, "open_pulls": pulls,
-        "empty": empty, "last_commit": last,
+        "card_count": cards, "empty": empty, "last_commit": last,
     }, actor)
 
 
