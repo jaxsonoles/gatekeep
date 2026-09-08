@@ -1,9 +1,12 @@
 import { useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
-import { api, Run, RunEvent } from '../lib/api'
+import { api, Commit, DiffFile, DiffStats, Repo, Run, RunEvent } from '../lib/api'
 import { useAsync } from '../lib/useAsync'
 import { fullDate, timeAgo } from '../lib/format'
+import { DiffSummary, DiffView } from '../components/DiffView'
 import { Alert, Avatar, Empty, Icon, Loading, RunBadge, VerifyBadge } from '../components/ui'
+
+type Compare = { files: DiffFile[]; stats: DiffStats; commits: Commit[] }
 
 export function RunDetailPage() {
   const { runId } = useParams()
@@ -13,6 +16,24 @@ export function RunDetailPage() {
   const data = useAsync(
     () => api.get<{ run: Run; events: RunEvent[] }>(`/api/runs/${runId}`), [runId])
 
+  const run = data.data?.run
+  const slug = run?.repo_owner && run?.repo_name ? `${run.repo_owner}/${run.repo_name}` : null
+
+  // The branch is only worth diffing once the run has actually produced it.
+  const landed = !!run && run.status === 'succeeded' && !!run.branch && !!slug
+
+  const repo = useAsync(
+    () => (slug ? api.get<Repo>(`/api/repos/${slug}`) : Promise.resolve(null)), [slug])
+
+  const base = repo.data?.default_branch
+  const diff = useAsync(
+    () => (landed && base
+      ? api.get<Compare>(
+        `/api/repos/${slug}/compare?base=${encodeURIComponent(base)}` +
+        `&head=${encodeURIComponent(run!.branch)}`)
+      : Promise.resolve(null)),
+    [landed, base, run?.branch])
+
   async function act(path: string) {
     setBusy(true); setError(null)
     try { await api.post(`/api/runs/${runId}/${path}`); data.reload() }
@@ -20,7 +41,7 @@ export function RunDetailPage() {
     finally { setBusy(false) }
   }
 
-  const status = data.data?.run.status
+  const status = run?.status
   const live = !!status && ['awaiting_approval', 'queued', 'running'].includes(status)
 
   // The log was only ever "live" if you kept pressing Refresh. Poll while the
@@ -32,32 +53,64 @@ export function RunDetailPage() {
   }, [live, runId])
 
   if (data.loading && !data.data) return <Loading />
-  if (data.error || !data.data) return <Alert>{data.error ?? 'Run not found'}</Alert>
-  const { run, events } = data.data
+  if (data.error || !data.data || !run) return <Alert>{data.error ?? 'Run not found'}</Alert>
+  const { events } = data.data
+
+  // A short one-line task is fully said by the heading; only show it again
+  // verbatim when there is more to it than the heading fits.
+  const title = run.task.split('\n')[0]
+  const hasBody = run.task.includes('\n') || run.task.length > 140
 
   return (
-    <div style={{ maxWidth: 820, margin: '0 auto' }}>
-      <div className="section-head">
-        <Avatar name={run.agent_name ?? 'agent'} size="lg" agent />
+    <div className="stack" style={{ gap: 18 }}>
+      <div className="row tiny faint" style={{ gap: 8 }}>
+        {slug ? <Link to={`/${slug}`}>{slug}</Link> : <span>runs</span>}
+        <span>/</span>
+        <Link to={slug ? `/${slug}/runs` : '/runs'}>Runs</Link>
+        <span>/</span>
+        <span className="mono" style={{ color: 'var(--text)' }}>#{run.id}</span>
+      </div>
+
+      <div className="row" style={{ alignItems: 'flex-start', gap: 16 }}>
         <div className="grow">
-          <h1 className="h2">{run.task}</h1>
-          <div className="tiny faint">
-            run #{run.id} ·{' '}
-            <Link to={`/agents/${run.agent_id}`} className="mono">{run.agent_name}</Link>
-            {run.repo_owner && run.repo_name && (
-              <> · <Link to={`/${run.repo_owner}/${run.repo_name}`}>
-                {run.repo_owner}/{run.repo_name}
-              </Link></>
+          <h1 className="h1">{title}</h1>
+          <div className="row wrap tiny muted" style={{ gap: 10, marginTop: 6 }}>
+            <RunBadge status={run.status} />
+            <span>opened {timeAgo(run.created_at)}</span>
+            <span>·</span>
+            <span className="row" style={{ gap: 6 }}>
+              run by
+              <Avatar name={run.agent_name ?? 'agent'} size="sm" agent />
+              <Link to={`/agents/${run.agent_id}`}>{run.agent_name}</Link>
+              <span className="badge violet">agent</span>
+            </span>
+            {run.branch && (
+              <>
+                <span>·</span>
+                <span className="card-branch"><Icon name="branch" size={11} />{run.branch}</span>
+              </>
             )}
           </div>
         </div>
-        <RunBadge status={run.status} />
+        <div className="row" style={{ gap: 8 }}>
+          {live && run.status !== 'awaiting_approval' && (
+            <button className="btn danger" disabled={busy} onClick={() => act('deny')}>
+              <Icon name="x" size={13} /> Stop run
+            </button>
+          )}
+          {landed && (
+            <Link className="btn primary"
+              to={`/${slug}/pulls/new?head=${encodeURIComponent(run.branch)}`}>
+              <Icon name="pull" size={13} /> Open pull request
+            </Link>
+          )}
+        </div>
       </div>
 
       {error && <Alert>{error}</Alert>}
 
       {run.status === 'awaiting_approval' && (
-        <div className="panel flagged" style={{ marginBottom: 18 }}>
+        <div className="panel flagged">
           <div className="panel-head"><Icon name="shield" size={13} /> <b>Waiting on you</b></div>
           <div className="panel-body">
             <p className="tiny muted" style={{ marginTop: 0 }}>
@@ -77,92 +130,188 @@ export function RunDetailPage() {
         </div>
       )}
 
-      {live && run.status !== 'awaiting_approval' && (
-        <div className="row" style={{ marginBottom: 18 }}>
-          <button className="btn danger sm" disabled={busy} onClick={() => act('deny')}>
-            <Icon name="x" size={12} /> Stop this run
-          </button>
+      {/* What the run produced, when it produced something. Outcome first. */}
+      {landed && (
+        <div className="review-grid">
+          <div className="summary-card">
+            <div className="rail-label" style={{ color: 'var(--accent)' }}>Agent summary</div>
+            {run.summary
+              ? <div className="lede">{run.summary}</div>
+              : <div className="lede muted">This run finished without reporting a summary.</div>}
+            <div className="row tiny faint" style={{ gap: 10, marginTop: 2 }}>
+              {diff.data && <span>{diff.data.commits.length} commits</span>}
+              {run.num_turns != null && <><span>·</span><span>{run.num_turns} turns</span></>}
+              {run.duration_ms != null && (
+                <><span>·</span><span>{(run.duration_ms / 1000).toFixed(1)}s</span></>
+              )}
+            </div>
+          </div>
+
+          <div className="panel">
+            <div className="panel-head">
+              <span className="rail-label">Files touched</span>
+              <span className="grow" />
+              {diff.data && <DiffSummary stats={diff.data.stats} />}
+            </div>
+            {diff.loading && <Loading label="Comparing" />}
+            {diff.error && <div className="panel-body"><Alert>{diff.error}</Alert></div>}
+            {diff.data && (diff.data.files.length === 0
+              ? <Empty title="No changes against the default branch" />
+              : (
+                <div className="itemlist">
+                  {diff.data.files.map((f) => (
+                    <div className="itemrow" key={f.path + f.status} style={{ padding: '8px 14px' }}>
+                      <span className="rail-label" style={{ width: 34, flex: 'none' }}>
+                        {f.status.slice(0, 3)}
+                      </span>
+                      <span className="grow mono tiny truncate">{f.path}</span>
+                      <span className="diffstat tiny">
+                        <span className="add">+{f.additions}</span>{' '}
+                        <span className="del">−{f.deletions}</span>
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              ))}
+          </div>
         </div>
       )}
 
-      <div className="panel" style={{ marginBottom: 18 }}>
-        <div className="panel-head"><b>Details</b></div>
-        <div className="panel-body">
-          <dl className="kv">
-            <dt>Branch</dt>
-            <dd className="mono">{run.branch || <span className="faint">none</span>}</dd>
-            <dt>Opened</dt><dd>{fullDate(run.created_at)}</dd>
-            <dt>Started</dt><dd>{run.started_at ? fullDate(run.started_at) : <span className="faint">—</span>}</dd>
-            <dt>Finished</dt><dd>{run.finished_at ? fullDate(run.finished_at) : <span className="faint">—</span>}</dd>
-            <dt>Approved</dt>
-            <dd>
-              {run.approved_at
-                ? fullDate(run.approved_at)
-                : run.status === 'awaiting_approval'
-                  ? <span style={{ color: 'var(--accent-light)' }}>pending your decision</span>
-                  : <span className="faint">not required</span>}
-            </dd>
-            <dt>Cost</dt>
-            <dd>
-              {run.cost_usd == null
-                ? <span className="faint">not reported</span>
-                : (
-                  <span className="row mono" style={{ gap: 10 }}>
-                    <span>${run.cost_usd.toFixed(4)}</span>
-                    {run.num_turns != null && <span className="faint">{run.num_turns} turns</span>}
-                    {run.duration_ms != null && (
-                      <span className="faint">{(run.duration_ms / 1000).toFixed(1)}s</span>
-                    )}
-                    {run.input_tokens != null && (
-                      <span className="faint">
-                        {tokens(run.input_tokens)} in / {tokens(run.output_tokens ?? 0)} out
+      <div className="grid-2">
+        <div className="stack">
+          {hasBody && (
+            <div className="panel">
+              <div className="panel-head">
+                <span className="rail-label">Task · sent to the agent verbatim</span>
+              </div>
+              <div className="panel-body">
+                <p className="muted" style={{ margin: 0, whiteSpace: 'pre-wrap', maxWidth: 760 }}>
+                  {run.task}
+                </p>
+              </div>
+            </div>
+          )}
+
+          <div className="panel">
+            <div className="panel-head">
+              <span className="h2">
+                Run <span className="mono faint" style={{ fontSize: 14 }}>#{run.id}</span>
+              </span>
+              {live && (
+                <span className="row tiny" style={{ gap: 6, color: 'var(--accent)' }}>
+                  <span className="dot-ind" style={{ animation: 'pulse 1.4s ease-in-out infinite' }} />
+                  live · {events.length} events
+                </span>
+              )}
+              <span className="grow" />
+              <button className="btn ghost sm" onClick={data.reload}>Refresh</button>
+            </div>
+            {events.length === 0 ? <Empty title="No events yet" /> : (
+              <div className="runlog">
+                {events.map((e, i) => (
+                  <div key={e.id}
+                    className={`ev ${e.kind}${live && i === events.length - 1 ? ' live' : ''}`}>
+                    <span className="ts" title={fullDate(e.ts)}>
+                      {timeAgo(e.ts).replace(' ago', '')}
+                    </span>
+                    <span className="thread"><i /><span className="node" /><i /></span>
+                    <span className="body">
+                      <span className="row" style={{ gap: 8, alignItems: 'baseline' }}>
+                        <span className="kind">{e.kind}</span>
+                        <span className="msg">{e.message}</span>
                       </span>
-                    )}
-                  </span>
+                    </span>
+                  </div>
+                ))}
+                {live && (
+                  <div className="waiting">
+                    <span /><i /><span>waiting for the next event…</span>
+                  </div>
                 )}
-            </dd>
-            <dt>Verify</dt>
-            <dd>
-              {run.verify_status
-                ? (
-                  <span className="row" style={{ gap: 8 }}>
-                    <VerifyBadge status={run.verify_status} />
-                    {run.verify_status === 'skipped' && (
-                      <span className="faint tiny">no verify command on this repository</span>
-                    )}
-                    {run.verify_exit_code != null && run.verify_status !== 'passed' && (
-                      <span className="faint tiny mono">exit {run.verify_exit_code}</span>
-                    )}
-                  </span>
-                )
-                : <span className="faint">not reached</span>}
-            </dd>
-          </dl>
-          {run.summary && (
-            <>
-              <div className="rail-label" style={{ padding: '16px 0 4px' }}>Summary</div>
-              <p className="tiny muted" style={{ margin: 0 }}>{run.summary}</p>
-            </>
+              </div>
+            )}
+          </div>
+
+          {landed && diff.data && diff.data.files.length > 0 && (
+            <div>
+              <div className="section-head" style={{ marginBottom: 10 }}>
+                <span className="h2">Diff against {base}</span>
+                <DiffSummary stats={diff.data.stats} />
+              </div>
+              <DiffView files={diff.data.files} />
+            </div>
           )}
         </div>
-      </div>
 
-      <div className="panel">
-        <div className="panel-head">
-          <Icon name="activity" size={13} /> <b>Event log</b>
-          <span className="grow" />
-          <button className="btn ghost sm" onClick={data.reload}>Refresh</button>
-        </div>
-        {events.length === 0 ? <Empty title="No events yet" /> : (
-          <div className="panel-body timeline">
-            {events.map((e) => (
-              <div key={e.id} className={`ev ${e.kind}`}>
-                <span className="ts" title={fullDate(e.ts)}>{timeAgo(e.ts).replace(' ago', '')}</span>
-                <span className="msg">{e.message}</span>
-              </div>
-            ))}
+        <div className="stack" style={{ gap: 20 }}>
+          <div>
+            <div className="h2" style={{ marginBottom: 8 }}>Details</div>
+            <dl className="kv">
+              <dt>Agent</dt>
+              <dd><Link to={`/agents/${run.agent_id}`}>{run.agent_name}</Link></dd>
+              <dt>Branch</dt>
+              <dd className="mono tiny">{run.branch || <span className="faint">none</span>}</dd>
+              <dt>Permission mode</dt><dd className="mono tiny">acceptEdits</dd>
+              <dt>Opened</dt><dd>{fullDate(run.created_at)}</dd>
+              <dt>Started</dt>
+              <dd>{run.started_at ? fullDate(run.started_at) : <span className="faint">—</span>}</dd>
+              <dt>Finished</dt>
+              <dd>{run.finished_at ? fullDate(run.finished_at) : <span className="faint">—</span>}</dd>
+              <dt>Approved</dt>
+              <dd>
+                {run.approved_at
+                  ? fullDate(run.approved_at)
+                  : run.status === 'awaiting_approval'
+                    ? <span style={{ color: 'var(--accent-light)' }}>pending your decision</span>
+                    : <span className="faint">not required</span>}
+              </dd>
+              <dt>Cost</dt>
+              <dd>
+                {run.cost_usd == null
+                  ? <span className="faint">not reported</span>
+                  : (
+                    <span className="row wrap mono tiny" style={{ gap: '2px 10px' }}>
+                      <span>${run.cost_usd.toFixed(4)}</span>
+                      {run.input_tokens != null && (
+                        <span className="faint">
+                          {tokens(run.input_tokens)} in / {tokens(run.output_tokens ?? 0)} out
+                        </span>
+                      )}
+                    </span>
+                  )}
+              </dd>
+              <dt>Verify</dt>
+              <dd>
+                {run.verify_status
+                  ? (
+                    <span className="row" style={{ gap: 8 }}>
+                      <VerifyBadge status={run.verify_status} />
+                      {run.verify_status === 'skipped' && (
+                        <span className="faint tiny">no verify command on this repository</span>
+                      )}
+                      {run.verify_exit_code != null && run.verify_status !== 'passed' && (
+                        <span className="faint tiny mono">exit {run.verify_exit_code}</span>
+                      )}
+                    </span>
+                  )
+                  : <span className="faint">not reached</span>}
+              </dd>
+            </dl>
           </div>
-        )}
+
+          <div className="blast">
+            <div className="rail-label">Blast radius</div>
+            <span>
+              The agent only ever saw a disposable worktree. Only{' '}
+              <span className="mono" style={{ color: 'var(--text)' }}>
+                {run.branch || 'its own branch'}
+              </span>{' '}
+              could be written — no default-branch writes, nothing force-pushed —
+              and <span className="mono">ANTHROPIC_*</span> was stripped from the
+              environment before the CLI started.
+            </span>
+          </div>
+        </div>
       </div>
     </div>
   )

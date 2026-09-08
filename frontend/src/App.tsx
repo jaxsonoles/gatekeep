@@ -26,6 +26,8 @@ import { PullsPage } from './pages/repo/Pulls'
 import { PullDetailPage } from './pages/repo/PullDetail'
 import { NewPullPage } from './pages/repo/NewPull'
 import { RepoAgentsPage } from './pages/repo/RepoAgents'
+import { RepoRunsPage } from './pages/repo/RepoRuns'
+import { AuditPage } from './pages/repo/Audit'
 import { RepoSettingsPage } from './pages/repo/Settings'
 
 export function App() {
@@ -71,7 +73,9 @@ export function App() {
         <Route path="pulls" element={<PullsPage />} />
         <Route path="pulls/new" element={<NewPullPage />} />
         <Route path="pulls/:number" element={<PullDetailPage />} />
+        <Route path="runs" element={<RepoRunsPage />} />
         <Route path="agents" element={<RepoAgentsPage />} />
+        <Route path="audit" element={<AuditPage />} />
         <Route path="settings" element={<RepoSettingsPage />} />
       </Route>
 

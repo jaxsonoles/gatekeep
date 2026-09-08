@@ -474,9 +474,84 @@ button, input, select, textarea { font: inherit; color: inherit; }
 /* A path the run wrote and the role's write scope refused to commit. */
 .timeline .ev.policy .msg { color: var(--red); }
 
+/* ---------- run log ---------- */
+/* The event rail: a time gutter, a thread with a node per event, then the
+   message. The thread is what makes a run read as one continuous thing rather
+   than a list of unrelated lines. */
+.runlog { display: flex; flex-direction: column; }
+.runlog .ev {
+  display: grid; grid-template-columns: 62px 22px minmax(0, 1fr);
+  gap: 0 10px; padding: 0 14px;
+  border-bottom: 1px solid var(--border);
+}
+.runlog .ev:last-child { border-bottom: 0; }
+.runlog .ev:hover { background: rgba(230, 231, 234, 0.03); }
+.runlog .ts {
+  font-family: var(--mono); font-size: 11px; color: var(--text-ghost);
+  padding-top: 11px; white-space: nowrap;
+}
+.runlog .thread { display: flex; flex-direction: column; align-items: center; }
+.runlog .thread i { width: 1px; flex: 1; background: var(--border-strong); }
+.runlog .node {
+  width: 9px; height: 9px; margin: -1px 0; flex: none;
+  border: 1px solid var(--text-faint); background: var(--surface-2);
+}
+.runlog .ev.live .node { border-color: var(--accent); background: var(--accent); animation: pulse 1.4s ease-in-out infinite; }
+.runlog .body { padding: 9px 0; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.runlog .kind {
+  font-family: var(--mono); font-size: 11px; letter-spacing: .04em;
+  text-transform: uppercase; color: var(--text-faint); min-width: 46px;
+}
+.runlog .ev.commit .kind, .runlog .ev.pull .kind, .runlog .ev.verify .kind { color: var(--accent); }
+.runlog .ev.approval .kind, .runlog .ev.status .kind { color: var(--accent-light); }
+.runlog .ev.error .kind, .runlog .ev.policy .kind { color: var(--red); }
+.runlog .msg { color: var(--text-dim); white-space: pre-wrap; word-break: break-word; }
+.runlog .ev.error .msg, .runlog .ev.policy .msg { color: var(--red); }
+.runlog .waiting {
+  display: grid; grid-template-columns: 62px 22px minmax(0, 1fr);
+  gap: 0 10px; padding: 10px 14px;
+  font-size: 12px; color: var(--text-faint);
+}
+.runlog .waiting i { width: 1px; height: 14px; background: var(--border-strong); margin: 0 auto; }
+
+/* What the agent said it did. The one block on the page in the accent wash,
+   because on a finished run it is the thing you actually read. */
+.summary-card {
+  background: var(--wash); padding: 16px 18px;
+  display: flex; flex-direction: column; gap: 8px;
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+.summary-card .lede { font-size: 15px; line-height: 1.5; color: var(--text); text-wrap: pretty; }
+
+/* The scope note under a run: what it could and could not touch. */
+.blast {
+  border-top: 1px solid var(--rule); padding-top: 12px;
+  display: flex; flex-direction: column; gap: 6px;
+  font-size: 12px; color: var(--text-dim);
+}
+
+/* ---------- dense grid table ---------- */
+/* Audit rows and the like. Columns are set per use with an inline
+   grid-template-columns; everything else is shared. */
+.dtable { background: var(--surface-2); font-size: 13px; }
+.dtable .thead, .dtable .trow {
+  display: grid; gap: 14px; align-items: center; padding: 9px 14px;
+}
+.dtable .thead {
+  padding: 8px 14px; border-bottom: 1px solid var(--border);
+  font-family: var(--mono); font-size: 11px; letter-spacing: .08em;
+  text-transform: uppercase; color: var(--text-faint);
+}
+.dtable .trow { border-bottom: 1px solid var(--rule); }
+.dtable .trow:last-child { border-bottom: 0; }
+.dtable .trow:hover { background: rgba(230, 231, 234, 0.04); }
+.dtable .action { font-family: var(--mono); font-size: 12px; color: var(--accent-light); }
+
 .grid-2 { display: grid; grid-template-columns: minmax(0,1fr) 320px; gap: 28px; align-items: start; }
+/* Summary beside the file list: the two things you read before opening a diff. */
+.review-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; align-items: start; }
 @media (max-width: 900px) {
-  .grid-2 { grid-template-columns: 1fr; }
+  .grid-2, .review-grid { grid-template-columns: 1fr; }
   .repo-head-inner, .rail, .repo-layout, .page { padding-left: 16px; padding-right: 16px; }
 }
 
