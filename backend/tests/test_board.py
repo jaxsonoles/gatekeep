@@ -264,3 +264,51 @@ class TestConcurrency:
         assert all(r.status_code == 201 for r in results)
         numbers = [r.json()["number"] for r in results]
         assert len(set(numbers)) == 16
+
+
+class TestIssueOntoBoard:
+    """Filing an issue can put it straight on the board, so planning does not
+    mean retyping the issue as a card."""
+
+    def _open(self, user, repo, **extra):
+        res = user.post(f"/api/repos/{repo['full_name']}/issues",
+                        json={"title": "cache is stale", "body": "details", **extra})
+        assert res.status_code == 201, res.text
+        return res.json()
+
+    def test_plain_issue_makes_no_card(self, user, repo, board):
+        issue = self._open(user, repo)
+        assert issue["card_number"] is None
+        cards = user.get(f"/api/repos/{repo['full_name']}/board").json()["cards"]
+        assert cards == []
+
+    def test_add_to_board_lands_a_card_in_backlog(self, user, repo, board):
+        issue = self._open(user, repo, add_to_board=True)
+        assert issue["card_number"] is not None
+        cards = user.get(f"/api/repos/{repo['full_name']}/board").json()["cards"]
+        assert len(cards) == 1
+        assert cards[0]["column_id"] == col(board, "backlog")["id"]
+        assert cards[0]["title"] == "cache is stale"
+
+    def test_the_card_is_linked_back_to_the_issue(self, user, repo, board):
+        issue = self._open(user, repo, add_to_board=True)
+        card = user.get(f"/api/repos/{repo['full_name']}/board").json()["cards"][0]
+        assert card["issue_number"] == issue["number"]
+
+    def test_it_works_before_the_board_has_ever_been_read(self, user, repo):
+        """Boards are lazy, so the first issue filed against a fresh repo has to
+        create one rather than fall over."""
+        issue = self._open(user, repo, add_to_board=True)
+        assert issue["card_number"] == 1
+        board = user.get(f"/api/repos/{repo['full_name']}/board").json()
+        assert [c["role"] for c in board["columns"]][0] == "backlog"
+        assert len(board["cards"]) == 1
+
+    def test_card_numbers_do_not_collide_with_board_cards(self, user, repo, board):
+        user.post(f"/api/repos/{repo['full_name']}/board/cards",
+                  json={"title": "typed straight onto the board"})
+        issue = self._open(user, repo, add_to_board=True)
+        numbers = [c["number"] for c in
+                   user.get(f"/api/repos/{repo['full_name']}/board").json()["cards"]]
+        assert sorted(numbers) == [1, 2]
+        assert issue["card_number"] == 2

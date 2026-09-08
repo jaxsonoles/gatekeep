@@ -20,22 +20,14 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from ..access import check_read, check_write, load_repo
-from ..pipeline import (GAP, _slug, _tail_position, _task_for, column_by_role,
-                        dispatch_for_column, open_run, policy_for_agent,
+from ..pipeline import (GAP, _slug, _tail_position, _task_for, backlog_column,
+                        column_by_role, dispatch_for_column, ensure_board,
+                        insert_card, open_run, policy_for_agent,
                         reset_auto_runs, system_actor)
 from ..auth import Actor, audit, current_actor, optional_actor, require_human
 from ..db import get_db, now
 
 router = APIRouter(prefix="/api/repos/{owner}/{name}/board", tags=["board"])
-
-# (name, role, wip_limit) — the default lane set for a new board.
-DEFAULT_COLUMNS = (
-    ("Backlog", "backlog", 0),
-    ("Ready", "ready", 0),
-    ("In progress", "doing", 3),
-    ("Review", "review", 0),
-    ("Done", "done", 0),
-)
 
 ROLES = ("backlog", "ready", "doing", "review", "done", "plain")
 
@@ -88,36 +80,6 @@ class DispatchBody(BaseModel):
     agent_id: int | None = None
     branch: str = Field(default="", max_length=200)
     task: str = Field(default="", max_length=4000)
-
-
-# --------------------------------------------------------------------------- #
-# board bootstrap
-# --------------------------------------------------------------------------- #
-
-def ensure_board(conn: sqlite3.Connection, repo_id: int) -> sqlite3.Row:
-    """Boards are lazy: the first look at a repo's board creates it."""
-    row = conn.execute("SELECT * FROM boards WHERE repo_id=? ORDER BY id LIMIT 1",
-                       (repo_id,)).fetchone()
-    if row is not None:
-        return row
-    cur = conn.execute(
-        "INSERT INTO boards (repo_id, name, created_at) VALUES (?,?,?)",
-        (repo_id, "Development", now()))
-    board_id = cur.lastrowid
-    for i, (name, role, wip) in enumerate(DEFAULT_COLUMNS):
-        conn.execute(
-            """INSERT INTO board_columns (board_id, name, position, role,
-                                          wip_limit, created_at)
-               VALUES (?,?,?,?,?,?)""",
-            (board_id, name, i, role, wip, now()))
-    return conn.execute("SELECT * FROM boards WHERE id=?", (board_id,)).fetchone()
-
-
-# The card number is computed inside the INSERT rather than by a preceding
-# SELECT: the write lock is already held when the subquery runs, so two agents
-# posting cards at the same moment cannot both read the same max and collide on
-# UNIQUE (board_id, number).
-NEXT_NUMBER_SQL = "(SELECT COALESCE(MAX(number),0)+1 FROM cards WHERE board_id=?)"
 
 
 def card_json(r: sqlite3.Row) -> dict[str, Any]:
@@ -201,9 +163,7 @@ def create_card(owner: str, name: str, body: CardBody,
     if body.column_id is not None:
         col = _own_column(conn, board["id"], body.column_id)
     else:
-        col = column_by_role(conn, board["id"], "backlog") or conn.execute(
-            "SELECT * FROM board_columns WHERE board_id=? ORDER BY position LIMIT 1",
-            (board["id"],)).fetchone()
+        col = backlog_column(conn, board["id"])
         if col is None:
             raise HTTPException(status_code=400, detail="board has no columns")
 
@@ -213,23 +173,16 @@ def create_card(owner: str, name: str, body: CardBody,
         if not owns:
             raise HTTPException(status_code=400, detail="unknown agent")
 
-    cur = conn.execute(
-        f"""INSERT INTO cards (board_id, column_id, number, title, body, position,
-                               agent_id, issue_id, author_kind, author_name,
-                               created_at, updated_at)
-            VALUES (?,?,{NEXT_NUMBER_SQL},?,?,?,?,?,?,?,?,?)""",
-        (board["id"], col["id"], board["id"], body.title, body.body,
-         _tail_position(conn, col["id"]), body.agent_id, body.issue_id,
-         actor.kind, actor.name, now(), now()))
-    number = conn.execute("SELECT number FROM cards WHERE id=?",
-                          (cur.lastrowid,)).fetchone()[0]
-    audit(conn, actor, "card.create", repo["id"], f"#{number} {body.title[:120]}")
+    card = insert_card(conn, repo_id=repo["id"], board_id=board["id"],
+                       column_id=col["id"], title=body.title, body=body.body,
+                       actor=actor, agent_id=body.agent_id,
+                       issue_id=body.issue_id)
     return card_json(conn.execute(
         """SELECT c.*, a.name AS agent_name, NULL AS run_status,
                   NULL AS verify_status,
                   NULL AS issue_number, NULL AS issue_state, NULL AS pull_state
            FROM cards c LEFT JOIN agents a ON a.id = c.agent_id
-           WHERE c.id=?""", (cur.lastrowid,)).fetchone())
+           WHERE c.id=?""", (card["id"],)).fetchone())
 
 
 @router.patch("/cards/{number}")

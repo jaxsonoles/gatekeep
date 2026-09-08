@@ -13,7 +13,7 @@ import sqlite3
 from typing import Any
 
 from . import roles
-from .auth import Actor
+from .auth import Actor, audit
 from .db import now, retry_on_conflict
 
 GAP = 1024.0
@@ -34,6 +34,70 @@ def _tail_position(conn: sqlite3.Connection, column_id: int) -> float:
     last = conn.execute(
         "SELECT MAX(position) FROM cards WHERE column_id=?", (column_id,)).fetchone()[0]
     return (last or 0.0) + GAP
+
+
+# (name, role, wip_limit) — the default lane set for a new board.
+DEFAULT_COLUMNS = (
+    ("Backlog", "backlog", 0),
+    ("Ready", "ready", 0),
+    ("In progress", "doing", 3),
+    ("Review", "review", 0),
+    ("Done", "done", 0),
+)
+
+# The card number is computed inside the INSERT rather than by a preceding
+# SELECT: the write lock is already held when the subquery runs, so two agents
+# posting cards at the same moment cannot both read the same max and collide on
+# UNIQUE (board_id, number).
+NEXT_NUMBER_SQL = "(SELECT COALESCE(MAX(number),0)+1 FROM cards WHERE board_id=?)"
+
+
+def ensure_board(conn: sqlite3.Connection, repo_id: int) -> sqlite3.Row:
+    """Boards are lazy: the first look at a repo's board creates it."""
+    row = conn.execute("SELECT * FROM boards WHERE repo_id=? ORDER BY id LIMIT 1",
+                       (repo_id,)).fetchone()
+    if row is not None:
+        return row
+    cur = conn.execute(
+        "INSERT INTO boards (repo_id, name, created_at) VALUES (?,?,?)",
+        (repo_id, "Development", now()))
+    board_id = cur.lastrowid
+    for i, (name, role, wip) in enumerate(DEFAULT_COLUMNS):
+        conn.execute(
+            """INSERT INTO board_columns (board_id, name, position, role,
+                                          wip_limit, created_at)
+               VALUES (?,?,?,?,?,?)""",
+            (board_id, name, i, role, wip, now()))
+    return conn.execute("SELECT * FROM boards WHERE id=?", (board_id,)).fetchone()
+
+
+def backlog_column(conn: sqlite3.Connection, board_id: int) -> sqlite3.Row | None:
+    """Where a card lands when nobody named a column. Falls back to the leftmost
+    lane, because the backlog role is renameable and therefore removable."""
+    return column_by_role(conn, board_id, "backlog") or conn.execute(
+        "SELECT * FROM board_columns WHERE board_id=? ORDER BY position LIMIT 1",
+        (board_id,)).fetchone()
+
+
+def insert_card(conn: sqlite3.Connection, *, repo_id: int, board_id: int,
+                column_id: int, title: str, actor: Actor, body: str = "",
+                agent_id: int | None = None,
+                issue_id: int | None = None) -> sqlite3.Row:
+    """The one place a card is inserted. Opening an issue onto the board and
+    posting a card from the board itself have to allocate the number the same
+    way, so they share this rather than each carrying a copy of the subquery."""
+    ts = now()
+    cur = conn.execute(
+        f"""INSERT INTO cards (board_id, column_id, number, title, body, position,
+                               agent_id, issue_id, author_kind, author_name,
+                               created_at, updated_at)
+            VALUES (?,?,{NEXT_NUMBER_SQL},?,?,?,?,?,?,?,?,?)""",
+        (board_id, column_id, board_id, title, body,
+         _tail_position(conn, column_id), agent_id, issue_id,
+         actor.kind, actor.name, ts, ts))
+    row = conn.execute("SELECT * FROM cards WHERE id=?", (cur.lastrowid,)).fetchone()
+    audit(conn, actor, "card.create", repo_id, f"#{row['number']} {title[:120]}")
+    return row
 
 
 def _slug(text: str, limit: int = 32) -> str:

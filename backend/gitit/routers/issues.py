@@ -10,6 +10,7 @@ from ..access import (check_read, check_write, create_pull_row, git_dir,
                       load_repo, next_number)
 from ..auth import Actor, audit, current_actor, optional_actor
 from ..db import get_db, now, retry_on_conflict
+from ..pipeline import backlog_column, ensure_board, insert_card
 
 router = APIRouter(prefix="/api/repos/{owner}/{name}", tags=["issues"])
 
@@ -17,6 +18,9 @@ router = APIRouter(prefix="/api/repos/{owner}/{name}", tags=["issues"])
 class IssueBody(BaseModel):
     title: str = Field(min_length=1, max_length=250)
     body: str = Field(default="", max_length=20000)
+    # Planning the issue is a separate act from filing it, so it is opt-in and
+    # gated on board:write rather than riding along on issues:write.
+    add_to_board: bool = False
 
 
 class IssuePatch(BaseModel):
@@ -74,6 +78,8 @@ def create_issue(owner: str, name: str, body: IssueBody,
                  conn: sqlite3.Connection = Depends(get_db)):
     repo = load_repo(conn, owner, name)
     check_write(repo, actor, "issues:write")
+    if body.add_to_board:
+        check_write(repo, actor, "board:write")
     ts = now()
     number = next_number(conn, "issues", repo["id"])
     cur = conn.execute(
@@ -85,8 +91,23 @@ def create_issue(owner: str, name: str, body: IssueBody,
          actor.kind, actor.name, ts, ts),
     )
     audit(conn, actor, "issue.open", repo["id"], f"#{number} {body.title}")
-    return _row(conn.execute("SELECT * FROM issues WHERE id=?",
-                             (cur.lastrowid,)).fetchone())
+
+    card_number = None
+    if body.add_to_board:
+        board = ensure_board(conn, repo["id"])
+        col = backlog_column(conn, board["id"])
+        if col is None:
+            raise HTTPException(status_code=400, detail="board has no columns")
+        card = insert_card(conn, repo_id=repo["id"], board_id=board["id"],
+                           column_id=col["id"], title=body.title,
+                           body=body.body, actor=actor,
+                           issue_id=cur.lastrowid)
+        card_number = card["number"]
+
+    out = _row(conn.execute("SELECT * FROM issues WHERE id=?",
+                            (cur.lastrowid,)).fetchone())
+    out["card_number"] = card_number
+    return out
 
 
 @router.get("/issues/{number}")

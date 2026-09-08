@@ -117,6 +117,8 @@ export interface Issue {
   id: number; repo_id: number; number: number
   title: string; body: string; state: string
   author: Author; created_at: string; updated_at: string; closed_at: string | null
+  /** Set only on create, and only when the issue was put on the board. */
+  card_number?: number | null
 }
 
 export interface Pull extends Issue {
