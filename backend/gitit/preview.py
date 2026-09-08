@@ -212,6 +212,7 @@ def to_json(row: sqlite3.Row) -> dict[str, Any]:
         "sha": row["sha"],
         "port": row["port"],
         "status": row["status"],
+        "kind": row["kind"],
         "detail": row["detail"],
         "url": f"/preview/{row['id']}/",
         "started_by": row["started_by_name"],
@@ -388,7 +389,22 @@ def _checkout(git_dir: Path, worktree: Path, sha: str) -> None:
 
 
 def _probe(preview_id: int, port: int, proc: subprocess.Popen) -> None:
-    """Wait for the app to accept a connection, or for it to give up first."""
+    """Watch the command until it tells us what it is.
+
+    Not everything worth looking at is a web server. A build, a migration, a
+    test run, a one-shot script — those are perfectly good things to run against
+    a ref, and the first version of this called every one of them a failure
+    because it never opened a port. So the classification is observational:
+
+    * opens the port  -> ``web``, and the pane shows the app
+    * exits first     -> ``cli``, and its exit code is the verdict; the pane
+                         shows what it printed
+    * neither, but is still alive and talking -> ``cli`` and still running, a
+                         live log. A watcher is not a failure either.
+
+    Only a command that goes the whole window silent and portless is 'failed',
+    which is now a narrow claim rather than the default one.
+    """
     deadline = time.monotonic() + config.PREVIEW_BOOT_SECONDS
     while time.monotonic() < deadline:
         code = proc.poll()
@@ -400,17 +416,47 @@ def _probe(preview_id: int, port: int, proc: subprocess.Popen) -> None:
                 # Only from 'starting': a stop that landed while we were probing
                 # has already had the last word, and must not be undone here.
                 conn.execute(
-                    """UPDATE previews SET status='running', ready_at=?, last_seen=?,
-                              detail='' WHERE id=? AND status='starting'""",
+                    """UPDATE previews SET status='running', kind='web', ready_at=?,
+                              last_seen=?, detail='' WHERE id=? AND status='starting'""",
                     (now(), now(), preview_id))
             return
         time.sleep(0.25)
+
+    # Still going, never bound. If it has printed anything it is doing something
+    # — a watcher, a long build — and the honest report is "running, no web
+    # server", with its output as the thing you look at.
+    if _has_output(preview_id):
+        with cursor() as conn:
+            conn.execute(
+                """UPDATE previews SET status='running', kind='cli', ready_at=?,
+                          last_seen=?, detail='no web server — showing its output'
+                   WHERE id=? AND status='starting'""",
+                (now(), now(), preview_id))
+        return
+
     _mark_failed(
         preview_id,
-        f"the command did not accept a connection on port {port} within "
-        f"{config.PREVIEW_BOOT_SECONDS}s — check the log, and that it binds "
-        f"$PORT on {config.PREVIEW_HOST}")
+        f"nothing on port {port} and nothing printed after "
+        f"{config.PREVIEW_BOOT_SECONDS}s — if this is a web server, check it "
+        f"binds $PORT on {config.PREVIEW_HOST}")
     stop(preview_id, "")
+
+
+def _has_output(preview_id: int) -> bool:
+    """Whether the command itself has printed anything.
+
+    start() echoes the command into the log as its first line, so "has output"
+    means a second one — counting bytes would make every command look busy.
+    """
+    with cursor() as conn:
+        row = get(conn, preview_id)
+    if row is None or not row["log_path"]:
+        return False
+    try:
+        with open(row["log_path"], "rb") as fh:
+            return len(fh.read(65536).splitlines()) > 1
+    except OSError:
+        return False
 
 
 def _mark_failed(preview_id: int, detail: str) -> None:
@@ -422,12 +468,28 @@ def _mark_failed(preview_id: int, detail: str) -> None:
 
 
 def _mark_exited(preview_id: int, code: int | None) -> None:
+    """The command finished on its own.
+
+    For anything that never opened a port that is not a malfunction, it is the
+    whole point — so the wording turns on the exit code, not on the fact that it
+    stopped. "exited on its own (code 0)" beside a hidden log is what made a
+    clean CLI run look like a crash.
+    """
+    if code == 0:
+        detail = "finished — exit 0"
+    elif code is None:
+        detail = "the command is no longer running"
+    else:
+        detail = f"the command failed — exit {code}"
     with cursor() as conn:
+        # kind only moves off 'pending': a web server that came up and later
+        # exited is still a web preview, and its pane should say so.
         conn.execute(
-            """UPDATE previews SET status='exited', exit_code=?, stopped_at=?,
-                      detail=? WHERE id=? AND status IN ('starting','running')""",
-            (code, now(), f"the start command exited on its own (code {code})",
-             preview_id))
+            """UPDATE previews
+                  SET status='exited', exit_code=?, stopped_at=?, detail=?,
+                      kind=CASE WHEN kind='pending' THEN 'cli' ELSE kind END
+                WHERE id=? AND status IN ('starting','running')""",
+            (code, now(), detail, preview_id))
 
 
 # --------------------------------------------------------------------------- #
@@ -501,6 +563,20 @@ def _age(iso: str | None) -> float:
     return max(0.0, time.time() - stamp)
 
 
+def _probe_owns(row: sqlite3.Row) -> bool:
+    """Whether the probe thread is still the authority on this row.
+
+    A 'starting' row belongs to its probe until the boot window closes. The
+    reaper decides liveness from /proc, which says "gone" both for a command
+    that crashed and for one that finished a millisecond ago — so a reaper
+    sweep landing inside that window steals the verdict and records exit_code
+    NULL, losing the exit code the probe was about to read. A fast CLI (`--help`
+    and friends) loses that race almost every time.
+    """
+    return (row["status"] == "starting"
+            and _age(row["created_at"]) < config.PREVIEW_BOOT_SECONDS + 5)
+
+
 def _reconcile(conn: sqlite3.Connection) -> None:
     """Close rows whose process is gone. Cheap, so it runs before every read
     that matters — a preview whose server crashed should not still read as
@@ -509,10 +585,13 @@ def _reconcile(conn: sqlite3.Connection) -> None:
         f"SELECT * FROM previews WHERE status IN ({','.join('?' * len(LIVE))})",
         LIVE).fetchall()
     for row in rows:
+        if _probe_owns(row):
+            continue
         if not _we_started(row["pid"], row["worktree"]):
             conn.execute(
                 """UPDATE previews SET status='exited', stopped_at=?,
-                          detail='the start command is no longer running'
+                          detail='the command is no longer running',
+                          kind=CASE WHEN kind='pending' THEN 'cli' ELSE kind END
                    WHERE id=?""", (now(), row["id"]))
 
 
@@ -523,6 +602,8 @@ def sweep() -> None:
             f"SELECT * FROM previews WHERE status IN ({','.join('?' * len(LIVE))})",
             LIVE).fetchall()
     for row in rows:
+        if _probe_owns(row):
+            continue
         if not _we_started(row["pid"], row["worktree"]):
             _mark_exited(row["id"], None)
             if row["worktree"]:

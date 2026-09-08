@@ -168,6 +168,11 @@ def preview_log(owner: str, name: str, preview_id: int,
     row = preview.get(conn, preview_id)
     if row is None or row["repo_id"] != repo["id"]:
         raise HTTPException(status_code=404, detail="preview not found")
+    # For a CLI the log *is* the preview, so reading it is the equivalent of the
+    # proxy traffic that keeps a web one alive. Without this the idle reaper
+    # would stop the very thing you are sitting there watching.
+    if row["kind"] == "cli" and row["status"] in preview.LIVE:
+        preview.touch(preview_id)
     return {"preview": preview.to_json(row), "log": preview.tail_log(row, max_bytes)}
 
 
@@ -204,6 +209,11 @@ async def proxy(preview_id: int, request: Request, path: str = "",
             status_code=409,
             detail=f"this preview is {row['status']}" +
                    (f" — {row['detail']}" if row["detail"] else ""))
+    if row["kind"] != "web":
+        raise HTTPException(
+            status_code=409,
+            detail="this command never opened a port — there is no page to "
+                   "show, only its output")
 
     body = await request.body()
     try:

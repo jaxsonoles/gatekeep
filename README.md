@@ -289,11 +289,31 @@ package name. Nothing is copied out of the repository, least of all the README's
 own "how to run" block: composing shell out of text a branch author wrote, one
 click from Save, is the one thing this must not do.
 
-The app is then served at `/preview/<id>/` on gitit's own address, embedded in
-the page and openable in a tab. Absolute paths work: a request for `/style.css`
-or `/api/stations` from inside a preview is routed back to the app by its
-referrer, so a framework that assumes it owns the root does not have to be told
-otherwise.
+Press **Quick start** and it runs. If the repo has no command yet, the button
+uses the one it just proposed — shown on screen above the button — so setting a
+repo up and running it are the same press rather than fill, save, then start.
+
+### Web or not
+
+Plenty of things worth running against a ref never open a port: a build, a test
+run, a one-shot script. gitit works out which it got by watching:
+
+| what it does | what you get |
+|---|---|
+| opens the port | the app, embedded in the page and openable in a tab |
+| exits first | **its output**, full height, and its exit code as the verdict |
+| neither, but keeps printing | its output, live — a watcher is not a failure |
+| silent and portless | the only case still called a failure |
+
+A command that exits 0 says **finished**, not "exited", and its output is the
+view rather than something behind a toggle. The first version of this called
+everything that did not open a port a broken web server, which made a perfectly
+good CLI run look like a crash.
+
+For a web app the page is served at `/preview/<id>/` on gitit's own address.
+Absolute paths work: a request for `/style.css` or `/api/stations` from inside a
+preview is routed back to the app by its referrer, so a framework that assumes
+it owns the root does not have to be told otherwise.
 
 ### What keeps this safe
 
@@ -413,7 +433,7 @@ settings, and the worker is off in the shipped copy.
 cd backend && .venv/bin/python -m pytest
 ```
 
-253 tests, ~90 seconds, no network and no tokens spent — the coding-agent CLI is
+262 tests, ~135 seconds, no network and no tokens spent — the coding-agent CLI is
 replaced by a stub that speaks the same stream-json protocol, so the whole
 worker pipeline (worktree, streaming, commit, card movement, cleanup) is covered
 without calling a model.
