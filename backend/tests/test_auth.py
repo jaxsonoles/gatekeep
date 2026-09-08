@@ -269,3 +269,41 @@ class TestVerifyCommandIsOwnerOnlyOnTheWayOut:
         approved = user.post(f"/api/runs/{run['id']}/approve").json()
         assert approved["status"] == "queued"
         assert approved["approved_by"] is not None
+
+
+class TestIssueOntoBoardScope:
+    """Opening an issue onto the board is two writes, so it needs both scopes.
+    issues:write must not become a way to reach the board (rule 3)."""
+
+    def _post(self, user, repo, headers, add):
+        return user.post(f"/api/repos/{repo['full_name']}/issues",
+                         json={"title": "from an agent", "add_to_board": add},
+                         headers=headers)
+
+    def test_issues_write_alone_cannot_reach_the_board(
+            self, user, repo, agent_token, as_agent):
+        headers = as_agent(agent_token(["repo:read", "issues:write"]))
+        assert self._post(user, repo, headers, True).status_code == 403
+
+    def test_the_refusal_files_no_issue_either(
+            self, user, repo, agent_token, as_agent):
+        """The scope check runs before the INSERT, so a refused request must not
+        leave a half-done issue with no card behind it."""
+        headers = as_agent(agent_token(["repo:read", "issues:write"]))
+        self._post(user, repo, headers, True)
+        listed = user.get(f"/api/repos/{repo['full_name']}/issues").json()
+        assert listed["issues"] == []
+
+    def test_issues_write_alone_still_files_a_plain_issue(
+            self, user, repo, agent_token, as_agent):
+        headers = as_agent(agent_token(["repo:read", "issues:write"]))
+        res = self._post(user, repo, headers, False)
+        assert res.status_code == 201
+        assert res.json()["card_number"] is None
+
+    def test_both_scopes_together_land_the_card(
+            self, user, repo, agent_token, as_agent):
+        headers = as_agent(agent_token(["repo:read", "issues:write", "board:write"]))
+        res = self._post(user, repo, headers, True)
+        assert res.status_code == 201
+        assert res.json()["card_number"] == 1
