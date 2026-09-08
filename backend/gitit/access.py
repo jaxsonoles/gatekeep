@@ -9,6 +9,7 @@ from fastapi import HTTPException
 
 from . import gitcmd
 from .auth import Actor
+from .db import now
 
 
 def load_repo(conn: sqlite3.Connection, owner: str, name: str) -> sqlite3.Row:
@@ -78,6 +79,30 @@ def repo_json(repo: sqlite3.Row, extra: dict[str, Any] | None = None,
     if extra:
         data.update(extra)
     return data
+
+
+def create_pull_row(conn: sqlite3.Connection, repo: sqlite3.Row, actor: Actor,
+                    title: str, body: str, head: str, base: str) -> sqlite3.Row:
+    """Insert one pull. Shared by the router and the worker so an agent-opened
+    pull is the same object as a hand-opened one, numbered the same way.
+
+    Callers wrap this in @retry_on_conflict: the number comes from MAX+1 over
+    two tables, so two writers racing can pick the same one (rule 8).
+    """
+    from .auth import audit
+    ts = now()
+    number = next_number(conn, "pulls", repo["id"])
+    conn.execute(
+        """INSERT INTO pulls (repo_id, number, title, body, state, head_branch,
+                              base_branch, author_id, author_kind, author_name,
+                              created_at, updated_at)
+           VALUES (?,?,?,?, 'open', ?,?,?,?,?,?,?)""",
+        (repo["id"], number, title, body, head, base,
+         actor.user_id if actor.kind == "user" else None, actor.kind, actor.name,
+         ts, ts))
+    audit(conn, actor, "pull.open", repo["id"], f"#{number} {head} -> {base}")
+    return conn.execute("SELECT * FROM pulls WHERE repo_id=? AND number=?",
+                        (repo["id"], number)).fetchone()
 
 
 def next_number(conn: sqlite3.Connection, table: str, repo_id: int) -> int:

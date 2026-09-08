@@ -81,6 +81,7 @@ class AutomationBody(BaseModel):
     agent_id: int | None = None
     auto_dispatch: bool = False
     on_success_column_id: int | None = None
+    open_pull: bool = False
 
 
 class DispatchBody(BaseModel):
@@ -130,11 +131,14 @@ def _load_card(conn: sqlite3.Connection, board_id: int, number: int) -> sqlite3.
     row = conn.execute(
         """SELECT c.*, a.name AS agent_name, r.status AS run_status,
                   r.verify_status AS verify_status,
-                  i.number AS issue_number, i.state AS issue_state
+                  i.number AS issue_number, i.state AS issue_state, p.state AS pull_state
            FROM cards c
            LEFT JOIN agents a     ON a.id = c.agent_id
            LEFT JOIN agent_runs r ON r.id = c.run_id
            LEFT JOIN issues i     ON i.id = c.issue_id
+           LEFT JOIN boards bo    ON bo.id = c.board_id
+           LEFT JOIN pulls p      ON p.repo_id = bo.repo_id
+                                 AND p.number = c.pull_number
            WHERE c.board_id=? AND c.number=?""", (board_id, number)).fetchone()
     if row is None:
         raise HTTPException(status_code=404, detail="card not found")
@@ -165,11 +169,14 @@ def get_board(owner: str, name: str, actor: Actor | None = Depends(optional_acto
     cards = conn.execute(
         """SELECT c.*, a.name AS agent_name, r.status AS run_status,
                   r.verify_status AS verify_status,
-                  i.number AS issue_number, i.state AS issue_state
+                  i.number AS issue_number, i.state AS issue_state, p.state AS pull_state
            FROM cards c
            LEFT JOIN agents a     ON a.id = c.agent_id
            LEFT JOIN agent_runs r ON r.id = c.run_id
            LEFT JOIN issues i     ON i.id = c.issue_id
+           LEFT JOIN boards bo    ON bo.id = c.board_id
+           LEFT JOIN pulls p      ON p.repo_id = bo.repo_id
+                                 AND p.number = c.pull_number
            WHERE c.board_id=? ORDER BY c.position, c.id""",
         (board["id"],)).fetchall()
     return {
@@ -220,7 +227,7 @@ def create_card(owner: str, name: str, body: CardBody,
     return card_json(conn.execute(
         """SELECT c.*, a.name AS agent_name, NULL AS run_status,
                   NULL AS verify_status,
-                  NULL AS issue_number, NULL AS issue_state
+                  NULL AS issue_number, NULL AS issue_state, NULL AS pull_state
            FROM cards c LEFT JOIN agents a ON a.id = c.agent_id
            WHERE c.id=?""", (cur.lastrowid,)).fetchone())
 
@@ -426,12 +433,13 @@ def set_column_automation(owner: str, name: str, column_id: int,
 
     conn.execute(
         """UPDATE board_columns SET agent_id=?, auto_dispatch=?,
-                  on_success_column_id=? WHERE id=?""",
+                  on_success_column_id=?, open_pull=? WHERE id=?""",
         (body.agent_id, int(body.auto_dispatch), body.on_success_column_id,
-         column_id))
+         int(body.open_pull), column_id))
     audit(conn, actor, "column.automation", repo["id"],
           f"{column['name']}: {'on' if body.auto_dispatch else 'off'}"
-          + (f", agent #{body.agent_id}" if body.agent_id else ""))
+          + (f", agent #{body.agent_id}" if body.agent_id else "")
+          + (", opens a pull" if body.open_pull else ""))
     return dict(conn.execute("SELECT * FROM board_columns WHERE id=?",
                              (column_id,)).fetchone())
 

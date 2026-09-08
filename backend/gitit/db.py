@@ -336,6 +336,7 @@ MIGRATIONS: tuple[tuple[str, str, str], ...] = (
     ("board_columns", "on_success_column_id",
      "INTEGER REFERENCES board_columns(id) ON DELETE SET NULL"),
     ("cards", "auto_runs", "INTEGER NOT NULL DEFAULT 0"),
+    ("board_columns", "open_pull", "INTEGER NOT NULL DEFAULT 0"),
 )
 
 

@@ -6,7 +6,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from .. import gitcmd
-from ..access import (check_read, check_write, git_dir, load_repo, next_number)
+from ..access import (check_read, check_write, create_pull_row, git_dir,
+                      load_repo, next_number)
 from ..auth import Actor, audit, current_actor, optional_actor
 from ..db import get_db, now, retry_on_conflict
 
@@ -188,7 +189,7 @@ def create_pull(owner: str, name: str, body: PullBody,
                 actor: Actor = Depends(current_actor),
                 conn: sqlite3.Connection = Depends(get_db)):
     repo = load_repo(conn, owner, name)
-    check_write(repo, actor)
+    check_write(repo, actor, "pulls:write")
     gd = git_dir(repo)
     base = body.base_branch or repo["default_branch"]
     for ref in (body.head_branch, base):
@@ -199,21 +200,8 @@ def create_pull(owner: str, name: str, body: PullBody,
     if body.head_branch == base:
         raise HTTPException(status_code=400,
                             detail="head and base are the same branch")
-    ts = now()
-    number = next_number(conn, "pulls", repo["id"])
-    cur = conn.execute(
-        """INSERT INTO pulls (repo_id, number, title, body, state, head_branch,
-                              base_branch, author_id, author_kind, author_name,
-                              created_at, updated_at)
-           VALUES (?,?,?,?, 'open', ?,?,?,?,?,?,?)""",
-        (repo["id"], number, body.title, body.body, body.head_branch, base,
-         actor.user_id if actor.kind == "user" else None, actor.kind, actor.name,
-         ts, ts),
-    )
-    audit(conn, actor, "pull.open", repo["id"],
-          f"#{number} {body.head_branch} -> {base}")
-    return _row(conn.execute("SELECT * FROM pulls WHERE id=?",
-                             (cur.lastrowid,)).fetchone())
+    return _row(create_pull_row(conn, repo, actor, body.title, body.body,
+                                body.head_branch, base))
 
 
 @router.get("/pulls/{number}")

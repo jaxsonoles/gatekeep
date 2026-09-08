@@ -14,7 +14,7 @@ from typing import Any
 
 from . import roles
 from .auth import Actor
-from .db import now
+from .db import now, retry_on_conflict
 
 GAP = 1024.0
 
@@ -230,3 +230,71 @@ def dispatch_for_column(conn: sqlite3.Connection, repo: sqlite3.Row,
     audit(conn, actor, "card.autodispatch", repo["id"],
           f"#{card['number']} -> run #{run['id']} ({column['name']})")
     return run
+
+
+@retry_on_conflict
+def open_pull_for_card(conn: sqlite3.Connection, repo: sqlite3.Row,
+                       card: sqlite3.Row, run: sqlite3.Row) -> sqlite3.Row | None:
+    """Put the card's branch in front of a human as a pull request.
+
+    Returns the pull, or None when there is nothing to open one for. Re-running
+    a stage updates the existing pull rather than opening a second: a card has
+    one branch, so it has one pull, however many agents touched it.
+
+    Authored by the agent, not by `system_actor` — which is the opposite call to
+    the one dispatch makes, for a different question. Dispatch asks *who decided
+    this run should happen*, and the answer is nobody, right now. A pull asks
+    *whose work is this*, and the answer is the agent that wrote the branch.
+
+    @retry_on_conflict because the number comes from MAX+1 over two tables and
+    the worker is not the only writer (rule 8).
+    """
+    from . import gitcmd
+    from .access import create_pull_row
+    from .auth import audit
+
+    actor = Actor(kind="agent", id=run["agent_id"],
+                  name=run["agent_name"] or "agent", user_id=repo["owner_id"])
+    branch = card["branch"]
+    base = repo["default_branch"]
+    if not branch or branch == base:
+        return None
+    git_dir = gitcmd.repo_path(repo["owner_name"], repo["name"])
+    if gitcmd.commits_ahead(git_dir, base, branch) < 1:
+        return None                    # nothing to review
+
+    body = pull_body(card, run)
+    if card["pull_number"]:
+        existing = conn.execute(
+            "SELECT * FROM pulls WHERE repo_id=? AND number=?",
+            (repo["id"], card["pull_number"])).fetchone()
+        if existing is not None and existing["state"] == "open":
+            conn.execute("UPDATE pulls SET body=?, updated_at=? WHERE id=?",
+                         (body, now(), existing["id"]))
+            audit(conn, actor, "pull.update", repo["id"],
+                  f"#{existing['number']} refreshed from run #{run['id']}")
+            return existing
+
+    pull = create_pull_row(conn, repo, actor, card["title"], body, branch, base)
+    conn.execute("UPDATE cards SET pull_number=?, updated_at=? WHERE id=?",
+                 (pull["number"], now(), card["id"]))
+    return pull
+
+
+def pull_body(card: sqlite3.Row, run: sqlite3.Row) -> str:
+    """What the human reads first. The agent's own summary, not a template."""
+    lines = [f"Card #{card['number']}.", ""]
+    if card["body"]:
+        lines += [card["body"].strip(), ""]
+    if run["summary"]:
+        lines += ["---", "", f"**{run['agent_name'] or 'The agent'}** reported:", "",
+                  run["summary"].strip(), ""]
+    detail = [f"branch `{card['branch']}`", f"run #{run['id']}"]
+    if run["verify_status"] == "passed":
+        detail.append("the repository's check passed")
+    elif run["verify_status"] in ("failed", "timeout", "error"):
+        detail.append(f"the repository's check reported `{run['verify_status']}`")
+    if run["cost_usd"] is not None:
+        detail.append(f"${run['cost_usd']:.4f}")
+    lines.append("From " + ", ".join(detail) + ".")
+    return "\n".join(lines)

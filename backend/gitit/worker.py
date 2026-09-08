@@ -636,6 +636,7 @@ def advance_card(run_id: int, card_id: int | None, branch: str) -> None:
         if not board_automates(conn, card["board_id"]):
             land_card(run_id, card_id, branch, "review")
             return
+        pull = None
 
         column = conn.execute("SELECT * FROM board_columns WHERE id=?",
                               (card["column_id"],)).fetchone()
@@ -654,9 +655,22 @@ def advance_card(run_id: int, card_id: int | None, branch: str) -> None:
                WHERE b.id=?""", (card["board_id"],)).fetchone()
         if repo is None:
             return
-        run = pipeline.dispatch_for_column(
-            conn, repo, card, target, pipeline.system_actor(repo["owner_id"]))
+        actor = pipeline.system_actor(repo["owner_id"])
 
+        if target["open_pull"]:
+            finished = conn.execute(
+                """SELECT r.*, a.name AS agent_name FROM agent_runs r
+                   JOIN agents a ON a.id = r.agent_id WHERE r.id=?""",
+                (run_id,)).fetchone()
+            pull = pipeline.open_pull_for_card(conn, repo, card, finished)
+            card = conn.execute("SELECT * FROM cards WHERE id=?",
+                                (card_id,)).fetchone()
+
+        run = pipeline.dispatch_for_column(conn, repo, card, target, actor)
+
+    if pull is not None:
+        log_event(run_id, "pull",
+                  f"opened pull #{pull['number']} for {branch}")
     if run is not None:
         log_event(run_id, "system",
                   f"handed on to '{target['name']}' as run #{run['id']}")

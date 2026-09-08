@@ -22,8 +22,11 @@ from .db import get_db, now
 SESSION_COOKIE = "gitit_session"
 TOKEN_PREFIX = "gitit"
 
+# Opening a pull is its own capability, not a side effect of being able to push.
+# An agent that may write a branch is not thereby an agent that may put work in
+# front of a human as ready (rule 3).
 ALL_SCOPES = ("repo:read", "repo:write", "issues:write", "runs:write",
-              "board:write")
+              "board:write", "pulls:write")
 
 
 # --------------------------------------------------------------------------- #

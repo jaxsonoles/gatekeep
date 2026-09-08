@@ -106,6 +106,11 @@ export function BoardPage() {
                 {!!col.auto_dispatch && (
                   <span className="badge cyan tiny" title="Automated">auto</span>
                 )}
+                {!!col.open_pull && (
+                  <span className="badge violet tiny" title="Opens a pull request">
+                    <Icon name="pull" size={10} />
+                  </span>
+                )}
                 <span className="grow" />
                 <button className="icon-btn" title="Column settings"
                   onClick={() => setEditing(editing === col.id ? null : col.id)}>
@@ -185,6 +190,7 @@ function ColumnSettings({ column, columns, agents, base, cardCount, onDone }: {
   const [agentId, setAgentId] = useState(column.agent_id ?? 0)
   const [auto, setAuto] = useState(!!column.auto_dispatch)
   const [then, setThen] = useState(column.on_success_column_id ?? 0)
+  const [pull, setPull] = useState(!!column.open_pull)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -199,6 +205,7 @@ function ColumnSettings({ column, columns, agents, base, cardCount, onDone }: {
         agent_id: agentId || null,
         auto_dispatch: auto,
         on_success_column_id: then || null,
+        open_pull: pull,
       })
       onDone()
     } catch (e: any) { setError(e.message ?? 'Could not save'); setBusy(false) }
@@ -261,6 +268,13 @@ function ColumnSettings({ column, columns, agents, base, cardCount, onDone }: {
           Whoever moves the card — you or the previous stage. A column with this
           off is where the chain waits for you.
         </p>
+        <label className="checkline tiny">
+          <input type="checkbox" checked={pull} onChange={(e) => setPull(e.target.checked)} />
+          <span><b>Open a pull request on arrival</b> — <span className="muted">
+            usually the column where the chain stops, so what waits for you is a
+            diff rather than a branch name.
+          </span></span>
+        </label>
       </div>
 
       <div className="row" style={{ gap: 8 }}>
@@ -347,7 +361,12 @@ function CardTile({ card, repo, agents, base, onDragStart, onChange }: {
           the one you want to open. Not denied or cancelled though — card.branch
           is stamped at dispatch, before the branch exists, so those would link
           to a ref that was never created. */}
-      {card.branch && LANDED.includes(card.run_status ?? '') && (
+      {card.pull_number ? (
+        <Link className="card-branch mono tiny" to={`/${repo}/pulls/${card.pull_number}`}>
+          <Icon name="pull" size={11} /> #{card.pull_number}
+          {card.pull_state && card.pull_state !== 'open' && ` · ${card.pull_state}`}
+        </Link>
+      ) : card.branch && LANDED.includes(card.run_status ?? '') && (
         <Link className="card-branch mono tiny"
           to={`/${repo}/commits?ref=${encodeURIComponent(card.branch)}`}>
           <Icon name="branch" size={11} /> {card.branch}

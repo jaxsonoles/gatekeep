@@ -190,6 +190,26 @@ class TestHumanOnlyControls:
                            headers=as_agent(token)).status_code == 403
 
 
+class TestPullScope:
+    def test_pushing_does_not_imply_opening_a_pull(
+            self, user, repo, agent_token, as_agent):
+        """They were one permission. An agent that may write a branch is not
+        thereby one that may put work in front of a human as ready (rule 3)."""
+        token = agent_token(["repo:read", "repo:write"])
+        res = user.post(f"/api/repos/{repo['full_name']}/pulls",
+                        json={"title": "mine", "head_branch": "x"},
+                        headers=as_agent(token))
+        assert res.status_code == 403
+        assert "pulls:write" in res.json()["detail"]
+
+    def test_the_scope_grants_it(self, user, repo, agent_token, as_agent):
+        token = agent_token(["repo:read", "pulls:write"])
+        res = user.post(f"/api/repos/{repo['full_name']}/pulls",
+                        json={"title": "mine", "head_branch": "nope"},
+                        headers=as_agent(token))
+        assert res.status_code == 400, "past the scope check, refused on the branch"
+
+
 class TestRolesStayInsideTheirOwner:
     def test_a_role_cannot_be_attached_across_owners(self, user, client):
         """Roles are per-user, so an id from someone else must 404 rather than

@@ -107,6 +107,7 @@ SHA-256 hash. Each token carries:
 | `issues:write` | open and comment on issues and PRs |
 | `board:write` | create, move, and edit cards |
 | `runs:write` | open runs, claim cards, post run events |
+| `pulls:write` | open, close and merge pull requests |
 
 A token can also be **pinned to a single repo**, in which case it is refused
 everywhere else.
@@ -177,6 +178,12 @@ what triggers a column.
 Stages hand work along on the card's branch: the spec agent commits
 `docs/specs/card-12.md`, and the plan agent finds it in its worktree rather than
 re-deriving it. A card's branch belongs to the card, not to one run.
+
+A column can also **open a pull request** when a card arrives. Set it on the
+column the chain stops at, and what waits for you is a diff rather than a branch
+name — titled after the card, authored by the agent that wrote the branch, with
+that agent's own summary in the body. One card has one branch, so it has one
+pull: a re-run updates it rather than opening another.
 
 **Off by default, and it stays that way until a human says otherwise.**
 Switching automation on is a human-only endpoint — deliberately not part of the
@@ -336,7 +343,7 @@ settings, and the worker is off in the shipped copy.
 cd backend && .venv/bin/python -m pytest
 ```
 
-187 tests, ~33 seconds, no network and no tokens spent — the coding-agent CLI is
+197 tests, ~35 seconds, no network and no tokens spent — the coding-agent CLI is
 replaced by a stub that speaks the same stream-json protocol, so the whole
 worker pipeline (worktree, streaming, commit, card movement, cleanup) is covered
 without calling a model.

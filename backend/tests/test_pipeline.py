@@ -377,3 +377,104 @@ class TestCommitSubject:
             ["git", "--git-dir", str(git_dir), "log", "-1", "--format=%s",
              run["branch"]], capture_output=True, text=True, check=True).stdout.strip()
         assert subject == "Add a retry helper"
+
+
+def open_pull_on(user, repo, column, agent=None, auto=False):
+    body = {"agent_id": agent["id"] if agent else None,
+            "auto_dispatch": auto, "open_pull": True}
+    res = user.put(
+        f"/api/repos/{repo['full_name']}/board/columns/{column['id']}/automation",
+        json=body)
+    assert res.status_code == 200, res.text
+
+
+class TestAgentsOpenTheirOwnPulls:
+    """`cards.pull_number` was in the schema from the first release and never
+    written. This is what writes it."""
+
+    def _chain(self, user, repo, agent):
+        """Ready --auto--> In progress, which opens a pull and stops."""
+        automate(user, repo, col_named(user, repo, "Ready"), agent,
+                 then=col_named(user, repo, "In progress")["id"])
+        open_pull_on(user, repo, col_named(user, repo, "In progress"))
+        return f"/api/repos/{repo['full_name']}/board"
+
+    def _start(self, user, repo, agent, title="Add an export button"):
+        base = self._chain(user, repo, agent)
+        card = user.post(f"{base}/cards", json={"title": title}).json()
+        user.post(f"{base}/cards/{card['number']}/move",
+                  json={"column_id": col_named(user, repo, "Ready")["id"], "index": 0})
+        drain()
+        return base, card
+
+    def test_a_finished_card_arrives_with_a_pull(self, user, repo, agent, stub_cli):
+        base, card = self._start(user, repo, agent)
+        pulls = user.get(f"/api/repos/{repo['full_name']}/pulls").json()["pulls"]
+        assert len(pulls) == 1
+        pull = pulls[0]
+        assert pull["title"] == "Add an export button"
+        assert pull["head_branch"].startswith("agent/card-")
+        assert pull["base_branch"] == repo["default_branch"]
+
+    def test_the_card_points_at_its_pull(self, user, repo, agent, stub_cli):
+        base, card = self._start(user, repo, agent)
+        board = user.get(base).json()
+        tile = next(c for c in board["cards"] if c["number"] == card["number"])
+        assert tile["pull_number"] is not None
+        assert tile["pull_state"] == "open"
+
+    def test_the_pull_is_attributed_to_the_agent(self, user, repo, agent, stub_cli):
+        self._start(user, repo, agent)
+        pull = user.get(f"/api/repos/{repo['full_name']}/pulls").json()["pulls"][0]
+        assert pull["author"]["kind"] == "agent"
+        assert pull["author"]["name"] == agent["name"]
+
+    def test_the_body_carries_the_agents_own_summary(self, user, repo, agent, stub_cli):
+        """What a human reads first should be what the agent actually said, not
+        a template restating the card back at them."""
+        self._start(user, repo, agent)
+        detail = user.get(f"/api/repos/{repo['full_name']}/pulls/1").json()["pull"]
+        assert "ok" in detail["body"]
+        assert "run #" in detail["body"]
+
+    def test_no_pull_when_the_branch_has_no_commits(
+            self, user, repo, agent, tmp_path, monkeypatch):
+        """An agent that changed nothing has nothing to review."""
+        script = tmp_path / "idle-agent"
+        script.write_text("#!/usr/bin/env bash\n"
+                          "echo '{\"type\":\"result\",\"result\":\"nothing to do\"}'\n")
+        script.chmod(script.stat().st_mode | stat.S_IEXEC)
+        monkeypatch.setattr(config, "AGENT_CLI", str(script))
+        self._start(user, repo, agent)
+        assert user.get(f"/api/repos/{repo['full_name']}/pulls").json()["pulls"] == []
+
+    def test_a_second_run_updates_the_pull_instead_of_opening_another(
+            self, user, repo, agent, stub_cli):
+        """One card, one branch, one pull — however many agents touched it."""
+        base, card = self._start(user, repo, agent)
+        user.post(f"{base}/cards/{card['number']}/move",
+                  json={"column_id": col_named(user, repo, "Ready")["id"], "index": 0})
+        drain()
+        pulls = user.get(f"/api/repos/{repo['full_name']}/pulls").json()["pulls"]
+        assert len(pulls) == 1, "a re-run opened a second pull"
+
+    def test_the_default_branch_is_still_untouched(self, user, repo, agent, stub_cli):
+        """Rule 6, extended to the pull path: opening one must not merge it."""
+        import subprocess
+        git_dir = config.REPOS_DIR / repo["owner"] / f"{repo['name']}.git"
+        head = lambda: subprocess.run(
+            ["git", "--git-dir", str(git_dir), "rev-parse", repo["default_branch"]],
+            capture_output=True, text=True, check=True).stdout.strip()
+        before = head()
+        self._start(user, repo, agent)
+        assert head() == before
+
+    def test_a_column_without_the_flag_opens_nothing(
+            self, user, repo, agent, stub_cli):
+        base = f"/api/repos/{repo['full_name']}/board"
+        automate(user, repo, col_named(user, repo, "Ready"), agent)
+        card = user.post(f"{base}/cards", json={"title": "quiet"}).json()
+        user.post(f"{base}/cards/{card['number']}/move",
+                  json={"column_id": col_named(user, repo, "Ready")["id"], "index": 0})
+        drain()
+        assert user.get(f"/api/repos/{repo['full_name']}/pulls").json()["pulls"] == []

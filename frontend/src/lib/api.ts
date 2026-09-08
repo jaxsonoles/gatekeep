@@ -210,6 +210,8 @@ export interface BoardColumn {
   auto_dispatch: number
   /** Where a successful run sends the card. Null means the next column along. */
   on_success_column_id: number | null
+  /** Open a pull for the card's branch when it arrives here. */
+  open_pull: number
 }
 
 export interface Card {
@@ -226,6 +228,7 @@ export interface Card {
   /** Runs automation has handed this card, capped server-side. Reset whenever
    *  a person moves it. */
   auto_runs: number
+  pull_state: string | null
 }
 
 export interface BoardData {

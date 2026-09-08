@@ -11,6 +11,7 @@ const SCOPES: { id: string; label: string; hint: string }[] = [
   { id: 'issues:write', label: 'Issues', hint: 'Open, comment on, and close issues' },
   { id: 'runs:write', label: 'Runs', hint: 'Open runs and report progress' },
   { id: 'board:write', label: 'Board', hint: 'Create, move and dispatch cards' },
+  { id: 'pulls:write', label: 'Pull requests', hint: 'Open and merge pull requests' },
 ]
 
 export function AgentDetailPage() {

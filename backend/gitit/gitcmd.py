@@ -285,6 +285,19 @@ def last_commits_for(
     return out
 
 
+def commits_ahead(git_dir: Path, base: str, head: str) -> int:
+    """How many commits `head` has that `base` does not.
+
+    Zero means there is nothing to review, which is the difference between a
+    branch worth opening a pull for and one the agent never wrote to.
+    """
+    try:
+        out = run(git_dir, "rev-list", "--count", f"{base}..{head}")
+    except GitError:
+        return 0
+    return int(out.strip() or 0)
+
+
 def commit(git_dir: Path, sha: str) -> dict[str, Any]:
     commits = _parse_log(run(git_dir, "log", "-1", f"--format={_LOG_FMT}", sha))
     if not commits:
