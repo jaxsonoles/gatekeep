@@ -57,6 +57,11 @@ VERIFY_TIMEOUT_SECONDS = int(os.environ.get("GITIT_VERIFY_TIMEOUT", "600"))
 # not a reason to reach for bypassPermissions.
 PERMISSION_MODE = os.environ.get("GITIT_PERMISSION_MODE", "acceptEdits")
 
+# Ceiling on what one run may spend, when its role does not set its own. The CLI
+# enforces this itself via --max-budget-usd, which is why it is a real bound and
+# not just a number on a report.
+RUN_MAX_BUDGET_USD = float(os.environ.get("GITIT_RUN_MAX_BUDGET", "5.0"))
+
 # Identity stamped on commits the worker makes on an agent's behalf.
 AGENT_GIT_NAME = os.environ.get("GITIT_AGENT_GIT_NAME", "gitit agent")
 AGENT_GIT_EMAIL = os.environ.get("GITIT_AGENT_GIT_EMAIL", "agent@gitit.local")

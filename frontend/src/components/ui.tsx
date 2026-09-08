@@ -112,6 +112,7 @@ const PATHS: Record<string, ReactNode> = {
   check: <path d="m3 8.5 3.2 3.2L13 5" />,
   x: <path d="m4 4 8 8M12 4l-8 8" />,
   chevron: <path d="m6 4 4 4-4 4" />,
+  role: <><path d="M8 1.8 13 3.6v4.2c0 3.2-2.1 5.6-5 6.4-2.9-.8-5-3.2-5-6.4V3.6z" /><path d="M6 8h4M8 6v4" /></>,
 }
 
 export function Icon({ name, size = 16 }: { name: keyof typeof PATHS | string; size?: number }) {
@@ -122,4 +123,13 @@ export function Icon({ name, size = 16 }: { name: keyof typeof PATHS | string; s
       {PATHS[name] ?? null}
     </svg>
   )
+}
+
+
+/** What a role's runs may leave behind. Colour tracks reach, not preference:
+ *  grey writes nothing, violet writes prose, amber writes source. */
+export function ScopeBadge({ scope }: { scope: 'none' | 'docs' | 'code' }) {
+  const label = scope === 'none' ? 'writes nothing'
+    : scope === 'docs' ? 'docs only' : 'writes code'
+  return <span className={`badge scope-${scope}`}>{label}</span>
 }

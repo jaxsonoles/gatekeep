@@ -98,6 +98,40 @@ CREATE TABLE IF NOT EXISTS pulls (
 
 -- ---- agent-native tables -------------------------------------------------
 
+CREATE TABLE IF NOT EXISTS agent_roles (
+    id               INTEGER PRIMARY KEY,
+    owner_id         INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    slug             TEXT NOT NULL,
+    name             TEXT NOT NULL,
+    description      TEXT NOT NULL DEFAULT '',
+    -- Reaches the CLI as --append-system-prompt-file. Human-authored only: it
+    -- is never composed from card, issue or repository content.
+    system_prompt    TEXT NOT NULL DEFAULT '',
+    model            TEXT NOT NULL DEFAULT '',
+    effort           TEXT NOT NULL DEFAULT '',
+    -- Three different things, and mixing them up widens an agent while looking
+    -- like it narrows it. tools -> --tools, the hard allowlist of what exists.
+    -- allowed_tools -> --allowedTools, which GRANTS auto-approval.
+    -- disallowed_tools -> --disallowedTools, the deny. All comma-separated.
+    tools            TEXT NOT NULL DEFAULT '',
+    allowed_tools    TEXT NOT NULL DEFAULT '',
+    disallowed_tools TEXT NOT NULL DEFAULT '',
+    max_budget_usd   REAL NOT NULL DEFAULT 0,     -- 0 = the config default
+    max_turns        INTEGER NOT NULL DEFAULT 0,  -- 0 = uncapped
+    timeout_seconds  INTEGER NOT NULL DEFAULT 0,  -- 0 = the config default
+    restricted       INTEGER NOT NULL DEFAULT 0,
+    -- none | docs | code. Enforced by the worker at `git add`, because the CLI
+    -- has no way to confine a file tool to a path.
+    write_scope      TEXT NOT NULL DEFAULT 'none',
+    builtin          INTEGER NOT NULL DEFAULT 0,
+    -- Hash of the shipped markdown this was seeded from. A human edit clears
+    -- it, which is how an edited built-in survives the next boot's re-seed.
+    source_sha       TEXT NOT NULL DEFAULT '',
+    created_at       TEXT NOT NULL,
+    updated_at       TEXT NOT NULL,
+    UNIQUE (owner_id, slug)
+);
+
 CREATE TABLE IF NOT EXISTS agents (
     id          INTEGER PRIMARY KEY,
     owner_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -105,6 +139,7 @@ CREATE TABLE IF NOT EXISTS agents (
     description TEXT NOT NULL DEFAULT '',
     provider    TEXT NOT NULL DEFAULT 'claude-code',
     model       TEXT NOT NULL DEFAULT '',
+    role_id     INTEGER REFERENCES agent_roles(id) ON DELETE SET NULL,
     status      TEXT NOT NULL DEFAULT 'idle',
     created_at  TEXT NOT NULL,
     UNIQUE (owner_id, name)
@@ -139,7 +174,13 @@ CREATE TABLE IF NOT EXISTS agent_runs (
     -- '' not reached | skipped | passed | failed | timeout | error (the worker
     -- broke, which is not the same as the repo's check returning a verdict)
     verify_status TEXT NOT NULL DEFAULT '',
-    verify_exit_code INTEGER
+    verify_exit_code INTEGER,
+    role_id     INTEGER REFERENCES agent_roles(id) ON DELETE SET NULL,
+    -- The resolved policy, snapshotted as JSON when the run was opened. Never
+    -- filtered or joined on, so it stays one opaque column: what matters later
+    -- is what this run was allowed to do, not what the role says today.
+    -- '' means a run opened before roles existed; the worker treats it as none.
+    run_policy  TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS run_events (
@@ -270,6 +311,9 @@ MIGRATIONS: tuple[tuple[str, str, str], ...] = (
     ("repos", "verify_cmd", "TEXT NOT NULL DEFAULT ''"),
     ("agent_runs", "verify_status", "TEXT NOT NULL DEFAULT ''"),
     ("agent_runs", "verify_exit_code", "INTEGER"),
+    ("agents", "role_id", "INTEGER REFERENCES agent_roles(id) ON DELETE SET NULL"),
+    ("agent_runs", "role_id", "INTEGER REFERENCES agent_roles(id) ON DELETE SET NULL"),
+    ("agent_runs", "run_policy", "TEXT NOT NULL DEFAULT ''"),
 )
 
 

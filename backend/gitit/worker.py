@@ -35,7 +35,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from . import config, gitcmd
+from . import config, gitcmd, roles
 from .db import cursor, now
 
 TERMINAL = ("succeeded", "failed", "denied", "cancelled")
@@ -167,28 +167,67 @@ def agent_env() -> dict[str, str]:
     return env
 
 
-def build_command(task: str, model: str) -> list[str]:
+def build_command(task: str, policy: dict[str, Any],
+                  prompt_file: Path | None = None) -> list[str]:
+    """The exact command line a run executes.
+
+    Three flags are unconditional and matter more than they look. Without them a
+    run inherits whatever this machine has configured globally: every MCP server
+    the user has connected, every enabled plugin, every skill on disk. That is
+    tens of thousands of tokens on *every request in the loop*, and — the part
+    that is not about money — it hands a card-driven agent live tools for the
+    user's mail and files. The worktree is the blast radius for the filesystem;
+    these are what make it the blast radius for everything else.
+    """
     cmd = [config.AGENT_CLI, "-p", task,
            "--output-format", "stream-json", "--verbose",
-           "--permission-mode", config.PERMISSION_MODE]
-    if model:
-        cmd += ["--model", model]
+           "--permission-mode", config.PERMISSION_MODE,
+           "--strict-mcp-config",              # no connected accounts
+           "--setting-sources", "project",     # no user plugins
+           "--disable-slash-commands"]         # no user skills
+    if policy.get("model"):
+        cmd += ["--model", policy["model"]]
+    if policy.get("effort"):
+        cmd += ["--effort", policy["effort"]]
+    if prompt_file is not None and policy.get("system_prompt"):
+        # A file, not argv: instructions run to hundreds of lines and argv has a
+        # limit that would truncate them without saying so.
+        cmd += ["--append-system-prompt-file", str(prompt_file)]
+    # Each entry is its own argv element because a permission rule such as
+    # `Bash(git diff:*)` contains a space that a joined string would split.
+    for flag, key in (("--tools", "tools"),
+                      ("--allowedTools", "allowed_tools"),
+                      ("--disallowedTools", "disallowed_tools")):
+        values = policy.get(key) or []
+        if values:
+            cmd += [flag, *values]
+    if policy.get("max_budget_usd"):
+        cmd += ["--max-budget-usd", str(policy["max_budget_usd"])]
+    if policy.get("restricted"):
+        cmd += ["--restricted"]
     return cmd
 
 
-def run_cli(run_id: int, worktree: Path, task: str, model: str) -> tuple[int, str]:
+def run_cli(run_id: int, worktree: Path, task: str,
+            policy: dict[str, Any], prompt_file: Path | None = None) -> tuple[int, str]:
     """Drive the CLI, streaming its output into run_events. Returns (code, summary)."""
-    cmd = build_command(task, model)
-    log_event(run_id, "system", f"$ {config.AGENT_CLI} -p … "
-                                f"--permission-mode {config.PERMISSION_MODE}"
-                                + (f" --model {model}" if model else ""))
+    cmd = build_command(task, policy, prompt_file)
+    bits = [f"--permission-mode {config.PERMISSION_MODE}"]
+    if policy.get("slug"):
+        bits.append(f"--role {policy['slug']}")
+    if policy.get("model"):
+        bits.append(f"--model {policy['model']}")
+    if policy.get("max_budget_usd"):
+        bits.append(f"--max-budget-usd {policy['max_budget_usd']}")
+    log_event(run_id, "system", f"$ {config.AGENT_CLI} -p … " + " ".join(bits))
     proc = subprocess.Popen(
         cmd, cwd=str(worktree), env=agent_env(),
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         errors="replace", bufsize=1)
 
     summary = ""
-    deadline = time.time() + config.RUN_TIMEOUT_SECONDS
+    timeout = policy.get("timeout_seconds") or config.RUN_TIMEOUT_SECONDS
+    deadline = time.time() + timeout
     try:
         for line in proc.stdout or []:
             line = line.strip()
@@ -202,8 +241,7 @@ def run_cli(run_id: int, worktree: Path, task: str, model: str) -> tuple[int, st
                 summary = text
             if time.time() > deadline:
                 proc.kill()
-                log_event(run_id, "error",
-                          f"timed out after {config.RUN_TIMEOUT_SECONDS}s")
+                log_event(run_id, "error", f"timed out after {timeout}s")
                 return 124, summary or "timed out"
         code = proc.wait(timeout=60)
     except Exception as exc:                      # noqa: BLE001 - reported to the run
@@ -301,17 +339,69 @@ def run_verify(run_id: int, worktree: Path, command: str) -> tuple[str, int | No
     return "failed", code
 
 
-def commit_worktree(run_id: int, worktree: Path, branch: str, task: str) -> str | None:
-    """Commit whatever the agent changed. Returns the sha, or None if it was a no-op."""
-    dirty = subprocess.run(["git", "status", "--porcelain"], cwd=str(worktree),
-                           capture_output=True, text=True, check=False).stdout.strip()
-    if not dirty:
+def dirty_paths(worktree: Path) -> list[str]:
+    """Every path the run touched, including both halves of a rename.
+
+    `-z` because a filename may contain a newline, which the porcelain format
+    would otherwise quote and this would then have to unquote. `-uall` because
+    the default collapses a new directory to `docs/`, and a write scope that
+    only ever sees `docs/` cannot tell `docs/specs/card-1.md` from anything
+    else the run dropped in there.
+    """
+    out = subprocess.run(["git", "status", "--porcelain", "-z", "-uall"],
+                         cwd=str(worktree),
+                         capture_output=True, text=True, check=False).stdout
+    fields = [f for f in out.split("\0") if f]
+    paths: list[str] = []
+    expect_origin = False
+    for field in fields:
+        if expect_origin:
+            # The old name of a rename, emitted as a bare field after its entry.
+            paths.append(field)
+            expect_origin = False
+            continue
+        status, _, path = field[:2], field[2:3], field[3:]
+        if path:
+            paths.append(path)
+        expect_origin = "R" in status or "C" in status
+    return paths
+
+
+def commit_worktree(run_id: int, worktree: Path, branch: str, task: str,
+                    write_scope: str = "code") -> str | None:
+    """Commit what the run was allowed to leave. Returns the sha, or None.
+
+    This is where a role's write scope stops being a request and becomes a fact.
+    The CLI cannot confine a file tool to a directory, so a spec agent that
+    decides to implement the feature really does write the source file — and
+    then it is never staged, and the branch a human reviews contains only the
+    specification. Discards are logged rather than dropped silently, because a
+    run whose work vanished with no explanation is worse than the bug this
+    prevents.
+    """
+    paths = dirty_paths(worktree)
+    if not paths:
         log_event(run_id, "system", "no file changes — nothing to commit")
         return None
 
+    keep, drop = roles.partition_paths(paths, write_scope)
+    if drop:
+        shown = ", ".join(sorted(drop)[:20])
+        more = f" (+{len(drop) - 20} more)" if len(drop) > 20 else ""
+        log_event(run_id, "policy",
+                  f"write scope '{write_scope}' discarded {len(drop)} path(s): "
+                  f"{shown}{more}")
+    if not keep:
+        log_event(run_id, "system",
+                  "nothing left to commit once the write scope was applied")
+        return None
+
     subject = task.strip().splitlines()[0][:72]
-    subprocess.run(["git", "add", "-A"], cwd=str(worktree), check=True,
-                   capture_output=True)
+    # Staged from stdin, NUL-separated: a long change set would otherwise blow
+    # past ARG_MAX, and an odd filename would need quoting.
+    subprocess.run(["git", "add", "--pathspec-from-file=-", "--pathspec-file-nul", "--"],
+                   cwd=str(worktree), check=True, capture_output=True,
+                   input="\0".join(keep).encode())
     commit = subprocess.run(
         ["git", "-c", f"user.name={config.AGENT_GIT_NAME}",
          "-c", f"user.email={config.AGENT_GIT_EMAIL}",
@@ -322,8 +412,8 @@ def commit_worktree(run_id: int, worktree: Path, branch: str, task: str) -> str 
         return None
     sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(worktree),
                          capture_output=True, text=True, check=True).stdout.strip()
-    changed = len([ln for ln in dirty.splitlines() if ln.strip()])
-    log_event(run_id, "commit", f"committed {sha[:7]} on {branch} ({changed} files)")
+    log_event(run_id, "commit",
+              f"committed {sha[:7]} on {branch} ({len(keep)} files)")
     return sha
 
 
@@ -431,10 +521,19 @@ def _execute(run: sqlite3.Row) -> None:
         conn.execute("UPDATE agent_runs SET worktree=? WHERE id=?",
                      (str(worktree), run_id))
 
+    policy = roles.policy_for_run(run)
+    prompt_file: Path | None = None
+    if policy.get("system_prompt"):
+        # Beside the worktree, never inside it: the run must not be able to read
+        # or rewrite its own instructions.
+        prompt_file = config.WORK_DIR / f"run-{run_id}.system-prompt"
+        prompt_file.write_text(policy["system_prompt"], encoding="utf-8")
+
     code: int | None = None      # the CLI's, so the handler can report it if known
     try:
-        code, summary = run_cli(run_id, worktree, run["task"], run["agent_model"] or "")
-        sha = commit_worktree(run_id, worktree, branch, run["task"])
+        code, summary = run_cli(run_id, worktree, run["task"], policy, prompt_file)
+        sha = commit_worktree(run_id, worktree, branch, run["task"],
+                              policy.get("write_scope", "code"))
 
         if code != 0:
             # The work never happened, so there is nothing to verify and the card
@@ -479,6 +578,8 @@ def _execute(run: sqlite3.Row) -> None:
         _finish(run_id, "failed", f"worker error: {exc}", code, "error")
         land_card(run_id, run["card_id"], branch, "hold")
     finally:
+        if prompt_file is not None:
+            prompt_file.unlink(missing_ok=True)
         subprocess.run(["git", "--git-dir", str(git_dir), "worktree", "remove",
                         "--force", str(worktree)],
                        capture_output=True, check=False)

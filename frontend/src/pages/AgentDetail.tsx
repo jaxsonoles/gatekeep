@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { api, Agent, AgentToken, Repo, Run } from '../lib/api'
+import { api, Agent, AgentRole, AgentToken, Repo, Run } from '../lib/api'
 import { useAsync } from '../lib/useAsync'
 import { fullDate, timeAgo } from '../lib/format'
 import { Alert, Avatar, CopyField, Empty, Icon, Loading, RunBadge, Spinner } from '../components/ui'
@@ -10,6 +10,7 @@ const SCOPES: { id: string; label: string; hint: string }[] = [
   { id: 'repo:write', label: 'Push code', hint: 'Push branches over HTTP' },
   { id: 'issues:write', label: 'Issues', hint: 'Open, comment on, and close issues' },
   { id: 'runs:write', label: 'Runs', hint: 'Open runs and report progress' },
+  { id: 'board:write', label: 'Board', hint: 'Create, move and dispatch cards' },
 ]
 
 export function AgentDetailPage() {
@@ -19,6 +20,7 @@ export function AgentDetailPage() {
     () => api.get<{ agent: Agent; tokens: AgentToken[]; runs: Run[] }>(`/api/agents/${agentId}`),
     [agentId])
   const repos = useAsync(() => api.get<{ repos: Repo[] }>('/api/repos'), [])
+  const roles = useAsync(() => api.get<{ roles: AgentRole[] }>('/api/roles'), [])
   const [minted, setMinted] = useState<{ token: string; scopes: string[] } | null>(null)
   const [error, setError] = useState<string | null>(null)
 
@@ -44,6 +46,8 @@ export function AgentDetailPage() {
         {agent.model && <span className="badge violet mono">{agent.model}</span>}
         <button className="btn danger sm" onClick={remove}>Delete</button>
       </div>
+
+      <RolePicker agent={agent} roles={roles.data?.roles ?? []} onSaved={data.reload} />
 
       {error && <Alert>{error}</Alert>}
 
@@ -224,6 +228,53 @@ function TokenSection({ agentId, tokens, repos, onMinted, onRevoked }: {
           ))}
         </div>
       )}
+    </div>
+  )
+}
+
+
+/** The role decides what this agent's runs are told to do and what they may
+ *  leave behind, so it sits at the top of the page rather than in a settings
+ *  drawer. */
+function RolePicker({ agent, roles, onSaved }: {
+  agent: Agent; roles: AgentRole[]; onSaved: () => void
+}) {
+  const [error, setError] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const current = roles.find((r) => r.id === agent.role_id)
+
+  async function pick(value: string) {
+    setBusy(true); setError(null)
+    try {
+      await api.patch(`/api/agents/${agent.id}`,
+        { role_id: value ? Number(value) : null })
+      onSaved()
+    } catch (e: any) { setError(e.message ?? 'Could not set the role') }
+    setBusy(false)
+  }
+
+  return (
+    <div className="panel" style={{ marginBottom: 18 }}>
+      <div className="panel-head"><Icon name="role" size={13} /> <b>Role</b></div>
+      <div className="panel-body">
+        {error && <Alert>{error}</Alert>}
+        <div className="row" style={{ gap: 12, alignItems: 'center' }}>
+          <select className="input grow" value={agent.role_id ?? ''} disabled={busy}
+            onChange={(e) => pick(e.target.value)}>
+            <option value="">No role — unbounded, and told nothing about its job</option>
+            {roles.map((r) => (
+              <option key={r.id} value={r.id}>{r.name} — {r.write_scope}</option>
+            ))}
+          </select>
+          {busy && <Spinner />}
+          {current && <Link className="btn sm" to={`/roles/${current.id}`}>Edit</Link>}
+        </div>
+        <p className="hint" style={{ marginTop: 8 }}>
+          {current
+            ? current.description
+            : 'Without a role this agent gets no instructions, no budget and may commit anything.'}
+        </p>
+      </div>
     </div>
   )
 }

@@ -13,17 +13,20 @@ import time
 
 import pytest
 
-from gitit import config, worker
+from gitit import config, roles, worker
 from gitit.db import cursor
 
 
 @pytest.fixture(autouse=True)
-def quiet_queue():
+def quiet_queue(client):
     """Start every worker test from an empty queue.
 
     Other suites dispatch cards and leave the resulting runs queued, and
     `claim_next` deliberately takes the oldest run in the database — so without
     this the worker tests would pick up someone else's work.
+
+    Depends on `client` so the app's lifespan has created the schema: without it
+    this file only passes when some earlier file happened to run first.
     """
     with cursor() as conn:
         conn.execute(
@@ -96,14 +99,61 @@ class TestEnvironment:
 
 class TestCommandBuilding:
     def test_defaults(self):
-        cmd = worker.build_command("do a thing", "")
+        cmd = worker.build_command("do a thing", roles.resolve_policy(None))
         assert cmd[:4] == [config.AGENT_CLI, "-p", "do a thing", "--output-format"]
         assert "--permission-mode" in cmd
         assert "--model" not in cmd
 
     def test_model_is_passed_through_when_the_agent_has_one(self):
-        cmd = worker.build_command("t", "claude-opus-5")
+        cmd = worker.build_command("t", roles.resolve_policy(None, "claude-opus-5"))
         assert cmd[cmd.index("--model") + 1] == "claude-opus-5"
+
+    def test_the_host_environment_is_never_inherited(self):
+        """Without these three, a run loads every MCP server, plugin and skill
+        configured on this machine — which is both the token bill and a path to
+        the user's connected accounts."""
+        cmd = worker.build_command("t", roles.resolve_policy(None))
+        assert "--strict-mcp-config" in cmd
+        assert cmd[cmd.index("--setting-sources") + 1] == "project"
+        assert "--disable-slash-commands" in cmd
+
+    def test_permissions_are_never_bypassed(self):
+        """Rule 7. The worktree being disposable is not a reason to loosen it."""
+        cmd = worker.build_command("t", roles.resolve_policy(None))
+        assert cmd[cmd.index("--permission-mode") + 1] == "acceptEdits"
+        assert not any("bypass" in part.lower() for part in cmd)
+        assert not any("dangerously" in part.lower() for part in cmd)
+
+    def test_a_role_policy_reaches_the_command_line(self, tmp_path):
+        prompt = tmp_path / "sp"
+        prompt.write_text("you write specs")
+        policy = dict(roles.resolve_policy(None), **{
+            "slug": "spec", "system_prompt": "you write specs", "model": "sonnet",
+            "effort": "medium", "tools": ["Read", "Write"],
+            "disallowed_tools": ["Bash", "Task"], "max_budget_usd": 1.0,
+            "restricted": True,
+        })
+        cmd = worker.build_command("t", policy, prompt)
+        assert cmd[cmd.index("--append-system-prompt-file") + 1] == str(prompt)
+        assert cmd[cmd.index("--model") + 1] == "sonnet"
+        assert cmd[cmd.index("--effort") + 1] == "medium"
+        assert cmd[cmd.index("--max-budget-usd") + 1] == "1.0"
+        assert "--restricted" in cmd
+        # Each tool is its own argv element, so a rule containing a space
+        # survives intact.
+        assert cmd[cmd.index("--tools") + 1:cmd.index("--tools") + 3] == ["Read", "Write"]
+        i = cmd.index("--disallowedTools")
+        assert cmd[i + 1:i + 3] == ["Bash", "Task"]
+
+    def test_a_tool_rule_containing_a_space_is_one_argument(self):
+        policy = dict(roles.resolve_policy(None),
+                      allowed_tools=["Bash(git diff:*)", "Bash(git log:*)"])
+        cmd = worker.build_command("t", policy)
+        assert "Bash(git diff:*)" in cmd
+
+    def test_task_is_always_denied(self):
+        """A subagent spawn multiplies spend invisibly and escapes the budget."""
+        assert "Task" in roles.resolve_policy(None)["disallowed_tools"]
 
 
 @pytest.fixture()

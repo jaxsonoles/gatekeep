@@ -16,6 +16,7 @@ export function TopBar() {
       <nav>
         <NavLink to="/" end>Repositories</NavLink>
         <NavLink to="/agents">Agents</NavLink>
+        <NavLink to="/roles">Roles</NavLink>
         <NavLink to="/runs">Runs</NavLink>
       </nav>
       <span className="spacer" />

@@ -126,7 +126,30 @@ export interface Pull extends Issue {
 export interface Agent {
   id: number; owner_id: number; name: string; description: string
   provider: string; model: string; status: string; created_at: string
+  role_id: number | null
   runs?: number; pending?: number; tokens?: number
+}
+
+/** What a run may leave behind. Enforced by the worker when it stages the
+ *  commit, not by the CLI — so it holds even when the agent ignores it. */
+export type WriteScope = 'none' | 'docs' | 'code'
+
+export interface AgentRole {
+  id: number; slug: string; name: string; description: string
+  system_prompt: string; model: string; effort: string
+  /** The hard allowlist of tools that exist for this role. */
+  tools: string
+  /** GRANTS auto-approval — it widens, it does not restrict. */
+  allowed_tools: string
+  /** The deny list. This is the one that narrows. */
+  disallowed_tools: string
+  max_budget_usd: number; max_turns: number; timeout_seconds: number
+  restricted: number; write_scope: WriteScope
+  builtin: number
+  /** A shipped role a human has edited, so re-seeding leaves it alone. */
+  edited: boolean
+  created_at: string; updated_at: string
+  agent_count?: number
 }
 
 export interface AgentToken {
@@ -143,6 +166,9 @@ export interface Run {
   agent_name?: string; repo_name?: string | null; repo_owner?: string | null
   verify_status: VerifyStatus
   verify_exit_code: number | null
+  role_id: number | null
+  /** The policy this run was executed under, snapshotted as JSON at dispatch. */
+  run_policy: string
 }
 
 /** '' means verify was never reached: an old run, one still going, or a CLI

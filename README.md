@@ -58,8 +58,9 @@ Open <http://127.0.0.1:8811> and sign in as `local` / `gitit`.
 
 ### The loop
 
-1. **Add cards** to Backlog. The title is the ask; the body is context the agent
-   receives verbatim — files to touch, constraints, what "done" means.
+1. **Add cards** to Backlog. The title is the ask; the body is the context the
+   agent gets — files to touch, constraints, what "done" means. It reaches the
+   agent fenced and labelled as data, not as instructions.
 2. **Assign an agent** to a card and drag it toward Ready.
 3. **Dispatch it.** That opens a run. The worker picks it up within a few
    seconds.
@@ -74,8 +75,27 @@ A failed run hands the card back to Ready rather than stranding it in progress.
 
 ## Agents
 
-An agent is an account you hand to a coding tool. It has a name, an optional
-model, its own avatar, and credentials that are *narrower than yours*.
+An agent is an account you hand to a coding tool. It has a name, a **role**, an
+optional model, its own avatar, and credentials that are *narrower than yours*.
+
+### Roles
+
+A role is what an agent is *for*. gitit ships eight — `triage`, `research`,
+`spec`, `plan`, `implement`, `test`, `review`, `docs` — and you can edit any of
+them or write your own. A role carries three things:
+
+- **Instructions**, appended to the agent's system prompt. Always written by a
+  human: nothing from a card, an issue or a repository is ever composed into it.
+- **Limits** — model, effort, tool list, spend ceiling, timeout. A `spec` run is
+  sonnet with a $1 cap; `implement` is the one that gets a real budget.
+- **A write scope** — `none`, `docs`, or `code`. This is the one that binds.
+  gitit applies it when it stages the commit, not by asking the agent nicely, so
+  a spec agent that decides to implement the feature anyway still lands a branch
+  containing only its specification. Discarded paths are logged on the run.
+
+Creating or editing a role is human-only, for the same reason minting a token
+is: a role decides what an agent may do, so an agent that could write one would
+be widening its own authority.
 
 **Tokens** are minted by a human, shown exactly once, and stored only as a
 SHA-256 hash. Each token carries:
@@ -146,10 +166,10 @@ When on, it polls for queued runs and, one at a time:
 
 1. builds a git worktree under `data/work/run-<id>/`, branched off the repo's
    default branch;
-2. runs `claude -p "<task>" --output-format stream-json --permission-mode acceptEdits`
-   with the worktree as its working directory;
+2. runs the coding-agent CLI with the worktree as its working directory, under
+   the role's policy — its instructions, model, tool list and budget;
 3. streams each tool call into the run log;
-4. commits whatever changed onto the run's branch;
+4. commits what the role's write scope allows onto the run's branch;
 5. moves the card to Review and deletes the worktree.
 
 ### What keeps this safe
@@ -165,7 +185,14 @@ When on, it polls for queued runs and, one at a time:
 - **`acceptEdits`, not `bypassPermissions`.** The agent writes files without
   prompting but still can't reach the genuinely dangerous tools. The worktree
   being disposable is not a reason to loosen this.
-- **A hard timeout** (`GITIT_RUN_TIMEOUT`, default 30 min) kills a stuck run.
+- **A hard timeout** (`GITIT_RUN_TIMEOUT`, default 30 min) kills a stuck run, and
+  a per-run spend ceiling (`GITIT_RUN_MAX_BUDGET`, or the role's own) is enforced
+  by the CLI itself.
+- **Nothing global comes along.** Every run is started with
+  `--strict-mcp-config`, `--setting-sources project` and
+  `--disable-slash-commands`, so it sees none of the MCP servers, plugins or
+  skills configured on the host. That is most of the token bill on a long run,
+  and it is the reason a card body cannot steer an agent into your mail.
 
 Swap the CLI with `GITIT_AGENT_CLI` if you drive something else; anything that
 speaks `-p` plus stream-json on stdout will work.
@@ -233,6 +260,7 @@ a systemd unit, or a container.
 | `GITIT_WORKER_POLL` | `3` | seconds between queue checks |
 | `GITIT_AGENT_CLI` | `claude` | the coding-agent binary |
 | `GITIT_PERMISSION_MODE` | `acceptEdits` | passed to the CLI |
+| `GITIT_RUN_MAX_BUDGET` | `5.0` | USD ceiling for a run whose role sets none |
 | `GITIT_RUN_TIMEOUT` | `1800` | seconds before a run is killed |
 | `GITIT_WORK_DIR` | `$DATA_DIR/work` | where run worktrees are built |
 | `GITIT_MAX_BLOB_BYTES` | `2097152` | largest file rendered in the browser |
@@ -260,7 +288,7 @@ settings, and the worker is off in the shipped copy.
 cd backend && .venv/bin/python -m pytest
 ```
 
-86 tests, ~6 seconds, no network and no tokens spent — the coding-agent CLI is
+162 tests, ~12 seconds, no network and no tokens spent — the coding-agent CLI is
 replaced by a stub that speaks the same stream-json protocol, so the whole
 worker pipeline (worktree, streaming, commit, card movement, cleanup) is covered
 without calling a model.
@@ -282,12 +310,15 @@ backend/gitit/
   access.py       repo lookup and the read/write rules
   gitcmd.py       a thin wrapper around the git CLI
   worker.py       run execution — worktree, CLI, commit, cleanup
+  roles.py        the role library, and the write scope the worker enforces
+  roles/*.md      the shipped roles: spec, plan, implement, review, …
   routers/
     auth.py       login, logout, me
     repos.py      repos, tree, blobs, commits, diffs
     issues.py     issues and pull requests
     boards.py     kanban — columns, cards, dispatch, claim
     agents.py     agents, tokens, runs, audit
+    roles.py      the role library (every write is human-only)
     git_http.py   git smart-HTTP so you can clone and push
 frontend/src/
   pages/repo/Board.tsx    the kanban board

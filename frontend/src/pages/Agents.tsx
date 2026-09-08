@@ -1,6 +1,6 @@
 import { FormEvent, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { api, Agent } from '../lib/api'
+import { api, Agent, AgentRole } from '../lib/api'
 import { useAsync } from '../lib/useAsync'
 import { timeAgo } from '../lib/format'
 import { Alert, Avatar, Empty, Icon, Loading, Spinner } from '../components/ui'
@@ -75,6 +75,8 @@ function NewAgentForm({ onDone }: { onDone: () => void }) {
   const [description, setDescription] = useState('')
   const [provider, setProvider] = useState('claude-code')
   const [model, setModel] = useState('')
+  const [roleId, setRoleId] = useState('')
+  const roles = useAsync(() => api.get<{ roles: AgentRole[] }>('/api/roles'), [])
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
 
@@ -82,7 +84,8 @@ function NewAgentForm({ onDone }: { onDone: () => void }) {
     e.preventDefault()
     setBusy(true); setError(null)
     try {
-      await api.post('/api/agents', { name, description, provider, model })
+      await api.post('/api/agents',
+        { name, description, provider, model, role_id: roleId ? Number(roleId) : null })
       onDone()
     } catch (err: any) {
       setError(err.message ?? 'Could not create the agent')
@@ -106,6 +109,20 @@ function NewAgentForm({ onDone }: { onDone: () => void }) {
           <input id="ad" className="input" value={description}
             placeholder="Keeps README and docs current"
             onChange={(e) => setDescription(e.target.value)} />
+        </div>
+        <div className="field">
+          <label htmlFor="ar">Role</label>
+          <select id="ar" className="input" value={roleId}
+            onChange={(e) => setRoleId(e.target.value)}>
+            <option value="">No role</option>
+            {(roles.data?.roles ?? []).map((r) => (
+              <option key={r.id} value={r.id}>{r.name} — {r.write_scope}</option>
+            ))}
+          </select>
+          <span className="hint">
+            What this agent is for. It decides the instructions, the model, the
+            budget, and what the run is allowed to commit.
+          </span>
         </div>
         <div className="row" style={{ gap: 12, alignItems: 'flex-end' }}>
           <div className="field grow" style={{ marginBottom: 0 }}>

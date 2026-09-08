@@ -9,12 +9,12 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import config
+from . import config, roles as rolelib
 from .auth import hash_password
 from .db import cursor, init_db, now
 from .gitcmd import GitError
 from .worker import Worker
-from .routers import agents, auth, boards, git_http, issues, repos
+from .routers import agents, auth, boards, git_http, issues, repos, roles
 
 FRONTEND_DIST = config.ROOT / "frontend" / "dist"
 
@@ -36,11 +36,21 @@ def bootstrap_user() -> None:
               f"(password from GITIT_PASSWORD, default 'gitit')")
 
 
+def seed_roles() -> None:
+    """Install the shipped role library. Idempotent, and after bootstrap_user()
+    because roles are owned by a user and init_db() runs before one exists."""
+    with cursor() as conn:
+        touched = rolelib.seed_roles(conn)
+    if touched:
+        print(f"[gitit] seeded {touched} agent role(s)")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     config.ensure_dirs()
     init_db()
     bootstrap_user()
+    seed_roles()
     print(f"[gitit] data dir: {config.DATA_DIR}")
 
     worker = Worker() if config.WORKER_ENABLED else None
@@ -81,6 +91,7 @@ app.include_router(repos.router)
 app.include_router(issues.router)
 app.include_router(boards.router)
 app.include_router(agents.router)
+app.include_router(roles.router)
 app.include_router(git_http.router)
 
 

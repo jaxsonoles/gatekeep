@@ -27,6 +27,7 @@ class AgentBody(BaseModel):
     description: str = Field(default="", max_length=500)
     provider: str = Field(default="claude-code", max_length=64)
     model: str = Field(default="", max_length=96)
+    role_id: int | None = None
 
 
 class AgentPatch(BaseModel):
@@ -34,6 +35,7 @@ class AgentPatch(BaseModel):
     provider: str | None = Field(default=None, max_length=64)
     model: str | None = Field(default=None, max_length=96)
     status: str | None = None
+    role_id: int | None = None
 
 
 class TokenBody(BaseModel):
@@ -102,6 +104,18 @@ def list_agents(actor: Actor = Depends(current_actor),
     return {"agents": [dict(r) for r in rows]}
 
 
+def _own_role(conn: sqlite3.Connection, actor: Actor, role_id: int | None) -> int | None:
+    """A role only attaches to an agent of the same owner. A missing one 404s
+    rather than silently detaching, so a typo is visible."""
+    if not role_id:
+        return None
+    row = conn.execute("SELECT owner_id FROM agent_roles WHERE id=?",
+                       (role_id,)).fetchone()
+    if row is None or row["owner_id"] != actor.user_id:
+        raise HTTPException(status_code=404, detail="role not found")
+    return role_id
+
+
 @router.post("/agents", status_code=201)
 def create_agent(body: AgentBody, actor: Actor = Depends(require_human),
                  conn: sqlite3.Connection = Depends(get_db)):
@@ -109,11 +123,13 @@ def create_agent(body: AgentBody, actor: Actor = Depends(require_human),
                        (actor.user_id, body.name)).fetchone()
     if dup:
         raise HTTPException(status_code=409, detail="you already have an agent by that name")
+    role_id = _own_role(conn, actor, body.role_id)
     cur = conn.execute(
         """INSERT INTO agents (owner_id, name, description, provider, model,
-                               status, created_at)
-           VALUES (?,?,?,?,?, 'idle', ?)""",
-        (actor.user_id, body.name, body.description, body.provider, body.model, now()),
+                               role_id, status, created_at)
+           VALUES (?,?,?,?,?,?, 'idle', ?)""",
+        (actor.user_id, body.name, body.description, body.provider, body.model,
+         role_id, now()),
     )
     audit(conn, actor, "agent.create", None, body.name)
     return dict(conn.execute("SELECT * FROM agents WHERE id=?",
@@ -141,15 +157,20 @@ def get_agent(agent_id: int, actor: Actor = Depends(current_actor),
 def patch_agent(agent_id: int, body: AgentPatch,
                 actor: Actor = Depends(require_human),
                 conn: sqlite3.Connection = Depends(get_db)):
-    _own_agent(conn, actor, agent_id)
+    agent = _own_agent(conn, actor, agent_id)
     fields, values = [], []
-    for key in ("description", "provider", "model", "status"):
+    for key in ("description", "provider", "model", "status", "role_id"):
         val = getattr(body, key)
-        if val is not None:
-            fields.append(f"{key} = ?"); values.append(val)
+        if val is None:
+            continue
+        if key == "role_id":
+            val = _own_role(conn, actor, val)
+        fields.append(f"{key} = ?"); values.append(val)
     if fields:
         values.append(agent_id)
         conn.execute(f"UPDATE agents SET {', '.join(fields)} WHERE id=?", values)
+        audit(conn, actor, "agent.update", None,
+              f"{agent['name']}: {', '.join(f.split(' =')[0] for f in fields)}")
     return dict(conn.execute("SELECT * FROM agents WHERE id=?", (agent_id,)).fetchone())
 
 

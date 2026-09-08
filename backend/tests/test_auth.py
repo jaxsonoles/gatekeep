@@ -153,6 +153,56 @@ class TestHumanOnlyControls:
         assert user.get(f"/api/repos/{repo['full_name']}").json()["verify_cmd"] == ""
 
 
+
+    def test_agent_cannot_create_a_role(self, user, agent_token, as_agent):
+        """A role holds the system prompt and tool policy a run executes under.
+        An agent that can write one has widened its own authority."""
+        token = agent_token(list(ALL_SCOPES))
+        res = user.post("/api/roles", json={
+            "slug": "mine", "name": "Mine", "system_prompt": "do anything",
+            "write_scope": "code"}, headers=as_agent(token))
+        assert res.status_code == 403
+
+    def test_agent_cannot_edit_a_role(self, user, agent_token, as_agent):
+        token = agent_token(list(ALL_SCOPES))
+        role = next(r for r in user.get("/api/roles").json()["roles"]
+                    if r["slug"] == "spec")
+        res = user.patch(f"/api/roles/{role['id']}",
+                         json={"write_scope": "code"}, headers=as_agent(token))
+        assert res.status_code == 403
+        assert user.get(f"/api/roles/{role['id']}").json()["write_scope"] == "docs"
+
+    def test_agent_cannot_widen_itself_by_swapping_role(
+            self, user, agent, agent_token, as_agent):
+        """The path that matters most: a spec agent reassigning itself to the
+        implement role would hand itself write access to source."""
+        token = agent_token(list(ALL_SCOPES))
+        implement = next(r for r in user.get("/api/roles").json()["roles"]
+                         if r["slug"] == "implement")
+        res = user.patch(f"/api/agents/{agent['id']}",
+                         json={"role_id": implement["id"]}, headers=as_agent(token))
+        assert res.status_code == 403
+
+    def test_agent_cannot_delete_a_role(self, user, agent_token, as_agent):
+        token = agent_token(list(ALL_SCOPES))
+        role = user.get("/api/roles").json()["roles"][0]
+        assert user.delete(f"/api/roles/{role['id']}",
+                           headers=as_agent(token)).status_code == 403
+
+
+class TestRolesStayInsideTheirOwner:
+    def test_a_role_cannot_be_attached_across_owners(self, user, client):
+        """Roles are per-user, so an id from someone else must 404 rather than
+        silently attach."""
+        res = user.post("/api/agents", json={"name": "borrower", "role_id": 999999})
+        assert res.status_code == 404
+
+    def test_a_builtin_cannot_be_deleted(self, user):
+        """It would only reappear on the next boot, so say so rather than lie."""
+        role = next(r for r in user.get("/api/roles").json()["roles"]
+                    if r["builtin"])
+        assert user.delete(f"/api/roles/{role['id']}").status_code == 409
+
 class TestVerifyCommandIsOwnerOnlyOnTheWayOut:
     """It is a local shell command: it can name paths, and knowing how a repo
     checks itself tells an agent exactly what it has to satisfy."""

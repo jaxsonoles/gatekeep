@@ -9,6 +9,8 @@ import { DashboardPage } from './pages/Dashboard'
 import { NewRepoPage } from './pages/NewRepo'
 import { AgentsPage } from './pages/Agents'
 import { AgentDetailPage } from './pages/AgentDetail'
+import { RolesPage } from './pages/Roles'
+import { RoleDetailPage } from './pages/RoleDetail'
 import { RunsPage } from './pages/Runs'
 import { RunDetailPage } from './pages/RunDetail'
 import { BoardPage } from './pages/repo/Board'
@@ -48,6 +50,8 @@ export function App() {
         <Route path="new" element={<NewRepoPage />} />
         <Route path="agents" element={<AgentsPage />} />
         <Route path="agents/:agentId" element={<AgentDetailPage />} />
+        <Route path="roles" element={<RolesPage />} />
+        <Route path="roles/:roleId" element={<RoleDetailPage />} />
         <Route path="runs" element={<RunsPage />} />
         <Route path="runs/:runId" element={<RunDetailPage />} />
       </Route>
