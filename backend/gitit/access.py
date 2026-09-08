@@ -56,8 +56,9 @@ def check_write(repo: sqlite3.Row, actor: Actor, scope: str = "repo:write") -> N
 
 def repo_json(repo: sqlite3.Row, extra: dict[str, Any] | None = None,
               actor: Actor | None = None) -> dict[str, Any]:
-    """Serialize a repo. `verify_cmd` is owner-only — it is a local shell command
-    and can name paths that a reader of a public repo has no business seeing."""
+    """Serialize a repo. `verify_cmd` and `preview_cmd` are owner-only — they are
+    local shell commands and can name paths that a reader of a public repo has
+    no business seeing."""
     data = {
         "id": repo["id"],
         "name": repo["name"],
@@ -76,6 +77,7 @@ def repo_json(repo: sqlite3.Row, extra: dict[str, Any] | None = None,
     if (actor is not None and actor.kind == "user"
             and actor.user_id == repo["owner_id"]):
         data["verify_cmd"] = repo["verify_cmd"]
+        data["preview_cmd"] = repo["preview_cmd"]
     if extra:
         data.update(extra)
     return data

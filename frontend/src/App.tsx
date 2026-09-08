@@ -19,6 +19,7 @@ import { BlobPage } from './pages/repo/Blob'
 import { CommitsPage } from './pages/repo/Commits'
 import { CommitPage } from './pages/repo/Commit'
 import { BranchesPage } from './pages/repo/Branches'
+import { PreviewPage } from './pages/repo/Preview'
 import { IssuesPage } from './pages/repo/Issues'
 import { IssueDetailPage } from './pages/repo/IssueDetail'
 import { NewIssuePage } from './pages/repo/NewIssue'
@@ -66,6 +67,7 @@ export function App() {
         <Route path="commits/*" element={<CommitsPage />} />
         <Route path="commit/:sha" element={<CommitPage />} />
         <Route path="branches" element={<BranchesPage />} />
+        <Route path="preview" element={<PreviewPage />} />
         <Route path="board" element={<BoardPage />} />
         <Route path="issues" element={<IssuesPage />} />
         <Route path="issues/new" element={<NewIssuePage />} />

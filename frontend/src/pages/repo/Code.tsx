@@ -5,6 +5,7 @@ import { useRepo } from '../../components/RepoLayout'
 import { RefPicker } from '../../components/RefPicker'
 import { Markdown } from '../../components/Markdown'
 import { Alert, Avatar, CopyField, Empty, Icon, Loading } from '../../components/ui'
+import { QuickStartButton } from './Preview'
 import { timeAgo } from '../../lib/format'
 
 export function CodePage() {
@@ -56,6 +57,7 @@ export function CodePage() {
             )
           })}
         </nav>
+        <QuickStartButton repo={repo} refName={ref} />
         <Link className="btn" to={`${base}/commits${refQuery}`}>
           <Icon name="commit" size={13} /> History
         </Link>

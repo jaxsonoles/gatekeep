@@ -76,6 +76,46 @@ AGENT_GIT_NAME = os.environ.get("GITIT_AGENT_GIT_NAME", "gitit agent")
 AGENT_GIT_EMAIL = os.environ.get("GITIT_AGENT_GIT_EMAIL", "agent@gitit.local")
 
 
+# --------------------------------------------------------------------------- #
+# preview — runs a branch's own start command so you can look at the app
+# --------------------------------------------------------------------------- #
+
+# Disposable detached worktrees, one per preview. Never committed to.
+PREVIEW_DIR = Path(os.environ.get("GITIT_PREVIEW_DIR", DATA_DIR / "previews")).resolve()
+
+# Loopback by default even when gitit itself is bound wider. The previewed app
+# has no authentication of its own; the only way in is meant to be gitit's
+# proxy, which checks who you are first.
+PREVIEW_HOST = os.environ.get("GITIT_PREVIEW_HOST", "127.0.0.1")
+
+# Ports handed to previewed apps. A range rather than port 0 so a firewall rule
+# or a `ss -ltn` has something predictable to talk about.
+PREVIEW_PORT_MIN = int(os.environ.get("GITIT_PREVIEW_PORT_MIN", "8900"))
+PREVIEW_PORT_MAX = int(os.environ.get("GITIT_PREVIEW_PORT_MAX", "8949"))
+
+# Concurrency cap. Each preview is a checkout plus a live server process, and
+# the common mistake is starting one per branch and forgetting.
+PREVIEW_MAX = int(os.environ.get("GITIT_PREVIEW_MAX", "3"))
+
+# How long to wait for the app to accept a connection before calling it failed.
+PREVIEW_BOOT_SECONDS = int(os.environ.get("GITIT_PREVIEW_BOOT", "90"))
+
+# Reaped after this long with no request through the proxy. A preview is a
+# thing you looked at, not a thing you deployed.
+PREVIEW_IDLE_SECONDS = int(os.environ.get("GITIT_PREVIEW_IDLE", "1800"))
+
+# Hard ceiling regardless of traffic, so a page left open all night still stops.
+PREVIEW_MAX_SECONDS = int(os.environ.get("GITIT_PREVIEW_MAX_SECONDS", "14400"))
+
+PREVIEW_REAP_SECONDS = float(os.environ.get("GITIT_PREVIEW_REAP", "5"))
+
+# Response bodies larger than this are refused rather than buffered. The proxy
+# reads whole responses; a preview serving a DVD image should not take the
+# forge down with it.
+PREVIEW_MAX_BODY_BYTES = int(
+    os.environ.get("GITIT_PREVIEW_MAX_BODY", str(32 * 1024 * 1024)))
+
+
 def host_is_loopback(host: str | None = None) -> bool:
     """0.0.0.0 is not loopback. It is every interface — the LAN, the tailnet,
     and anything the router forwards — which is the case the guard exists for."""
@@ -91,4 +131,5 @@ def host_is_loopback(host: str | None = None) -> bool:
 def ensure_dirs() -> None:
     REPOS_DIR.mkdir(parents=True, exist_ok=True)
     WORK_DIR.mkdir(parents=True, exist_ok=True)
+    PREVIEW_DIR.mkdir(parents=True, exist_ok=True)
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)

@@ -3,6 +3,7 @@ import { api, Branch, Tag } from '../../lib/api'
 import { useAsync } from '../../lib/useAsync'
 import { useRepo } from '../../components/RepoLayout'
 import { Alert, Empty, Icon, Loading } from '../../components/ui'
+import { QuickStartButton } from './Preview'
 import { timeAgo } from '../../lib/format'
 
 export function BranchesPage() {
@@ -36,6 +37,7 @@ export function BranchesPage() {
                   <div className="meta truncate">{b.subject} · updated {timeAgo(b.date)}</div>
                 </div>
                 <Link className="badge plain mono" to={`${base}/commit/${b.sha}`}>{b.sha.slice(0, 7)}</Link>
+                <QuickStartButton repo={repo} refName={b.name} size="sm" />
                 {!b.is_default && (
                   <Link className="btn sm"
                     to={`${base}/pulls/new?head=${encodeURIComponent(b.name)}`}>

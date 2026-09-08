@@ -10,12 +10,13 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import config, roles as rolelib
+from . import config, preview, roles as rolelib
 from .auth import hash_password, verify_password
 from .db import cursor, init_db, now
 from .gitcmd import GitError
 from .worker import Worker
-from .routers import agents, auth, boards, git_http, issues, repos, roles
+from .routers import (agents, auth, boards, git_http, issues, previews, repos,
+                      roles)
 
 FRONTEND_DIST = config.ROOT / "frontend" / "dist"
 
@@ -83,11 +84,17 @@ async def lifespan(app: FastAPI):
         worker.start()
     else:
         print("[gitit] worker off — set GITIT_WORKER=1 to execute agent runs")
+
+    # Unconditional, unlike the worker: a preview is something a person started,
+    # so it has to be cleaned up even on a forge that never executes runs.
+    reaper = preview.Reaper()
+    reaper.start()
     try:
         yield
     finally:
         if worker:
             worker.stop()
+        reaper.stop()
 
 
 app = FastAPI(title="gitit", version="0.1.0", lifespan=lifespan)
@@ -118,6 +125,10 @@ app.include_router(boards.router)
 app.include_router(agents.router)
 app.include_router(roles.router)
 app.include_router(git_http.router)
+# Before the SPA catch-all below, or /preview/{id}/… would be served index.html.
+app.include_router(previews.router)
+
+previews.attach_preview_referer(app)
 
 
 @app.get("/api/health")

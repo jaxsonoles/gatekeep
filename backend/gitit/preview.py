@@ -1,0 +1,666 @@
+"""Runs a ref's own start command so a person can look at the application.
+
+A preview is the read-only sibling of a run. Same disposable-worktree shape,
+opposite intent: a run exists to produce a commit, a preview exists to produce
+a URL and is thrown away having changed nothing.
+
+Three properties are load-bearing:
+
+* **The checkout is detached and never committed to.** ``git worktree add
+  --detach`` means there is no branch for the preview to move, so the ref you
+  clicked is exactly the ref you are looking at, before and after.
+* **The app binds loopback, and gitit is the only way in.** The previewed
+  application has no authentication of its own. It is reached through
+  ``/preview/{id}/`` on gitit's own origin, which resolves the actor and
+  applies the repository's read rules first.
+* **Nothing outlives being looked at.** Previews are reaped on idle, on a hard
+  lifetime cap, when their process exits, and on restart. A forge that quietly
+  accumulates listening servers is a worse problem than one that makes you
+  press the button again.
+"""
+from __future__ import annotations
+
+import calendar
+import os
+import re
+import shutil
+import signal
+import socket
+import sqlite3
+import subprocess
+import threading
+import time
+from http.client import HTTPConnection, HTTPException
+from pathlib import Path
+from typing import Any
+
+from . import config, gitcmd
+from .db import cursor, now
+from .worker import BANNED_ENV
+
+LIVE = ("starting", "running")
+
+# Set by the proxy, not by us. Kept short so a stuck upstream cannot pile up
+# request threads faster than it answers them.
+PROXY_TIMEOUT_SECONDS = 60
+
+# Standard hop-by-hop set, plus the two the transport layer owns on each side.
+# `transfer-encoding` matters most: http.client de-chunks for us, so forwarding
+# the header would describe a body that is no longer chunked.
+HOP_BY_HOP = frozenset({
+    "connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
+    "te", "trailers", "transfer-encoding", "upgrade", "content-length", "host",
+})
+
+# Dropped from the response so the app can be shown in the preview pane. The
+# proxy is same-site and owner-only either way, so this protects nobody it used
+# to protect — it only stops a framework's default from blanking the panel. An
+# app that also sends `frame-ancestors` in its CSP still will, which is why the
+# UI keeps "Open in a new tab" beside the pane.
+STRIP_FROM_RESPONSE = frozenset({"x-frame-options"})
+
+# One preview starts at a time. Port allocation reads the table and then writes
+# to it, and two clicks land in two request threads.
+_start_lock = threading.Lock()
+
+
+# --------------------------------------------------------------------------- #
+# paths and processes
+# --------------------------------------------------------------------------- #
+
+def _under_preview_dir(path: Path) -> bool:
+    """Whether a path is one we built. Guards every removal, for the same
+    reason gitcmd.delete_repo guards its own (rule 10)."""
+    try:
+        resolved = path.resolve()
+    except OSError:
+        return False
+    return config.PREVIEW_DIR.resolve() in resolved.parents
+
+
+def _we_started(pid: int | None, worktree: str) -> bool:
+    """Whether `pid` is still the process we spawned.
+
+    PIDs are recycled, and a preview row can outlive its process by a restart.
+    Killing on a stored number alone would eventually kill something else, so
+    the check is whether the process is still sitting in the worktree we made
+    for it — which nothing on this machine does by accident.
+    """
+    if not pid or not worktree:
+        return False
+    try:
+        return os.readlink(f"/proc/{pid}/cwd") == str(Path(worktree).resolve())
+    except OSError:
+        return False
+
+
+def _terminate(pid: int) -> int | None:
+    """SIGTERM the process group, then SIGKILL what is left.
+
+    The group, not the process: the command runs under a shell, so signalling
+    the pid alone reaches the shell and orphans the server it started.
+    """
+    try:
+        os.killpg(pid, signal.SIGTERM)
+    except OSError:
+        return None
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        try:
+            os.killpg(pid, 0)
+        except OSError:
+            break
+        time.sleep(0.1)
+    else:
+        try:
+            os.killpg(pid, signal.SIGKILL)
+        except OSError:
+            pass
+    try:
+        _, status = os.waitpid(pid, os.WNOHANG)
+        return os.waitstatus_to_exitcode(status)
+    except (ChildProcessError, OSError):
+        return None
+
+
+# --------------------------------------------------------------------------- #
+# ports
+# --------------------------------------------------------------------------- #
+
+def _port_free(port: int) -> bool:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        try:
+            sock.bind((config.PREVIEW_HOST, port))
+        except OSError:
+            return False
+    return True
+
+
+def _allocate_port(conn: sqlite3.Connection) -> int:
+    taken = {r["port"] for r in conn.execute(
+        f"SELECT port FROM previews WHERE status IN ({','.join('?' * len(LIVE))})",
+        LIVE)}
+    for port in range(config.PREVIEW_PORT_MIN, config.PREVIEW_PORT_MAX + 1):
+        if port not in taken and _port_free(port):
+            return port
+    raise RuntimeError(
+        f"no free port in {config.PREVIEW_PORT_MIN}-{config.PREVIEW_PORT_MAX}")
+
+
+def _accepting(port: int) -> bool:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.settimeout(0.5)
+        return sock.connect_ex((config.PREVIEW_HOST, port)) == 0
+
+
+# --------------------------------------------------------------------------- #
+# environment
+# --------------------------------------------------------------------------- #
+
+def preview_env(port: int) -> dict[str, str]:
+    """What the start command sees.
+
+    ``ANTHROPIC_*`` is stripped for the same reason the worker strips it: a
+    preview command is arbitrary and may well shell out to a coding agent, and
+    subscription auth is the only auth gitit ever uses (rule 5).
+
+    PORT and HOST are the two variables essentially every dev server already
+    reads. A repo whose framework wants a different name spells that out in its
+    own start command — ``vite --port $PORT`` — rather than us guessing.
+    """
+    env = {k: v for k, v in os.environ.items() if k not in BANNED_ENV}
+    env["PORT"] = str(port)
+    env["HOST"] = config.PREVIEW_HOST
+    env["GITIT_PREVIEW_PORT"] = str(port)
+    env["GITIT_PREVIEW_HOST"] = config.PREVIEW_HOST
+    return env
+
+
+# --------------------------------------------------------------------------- #
+# rows
+# --------------------------------------------------------------------------- #
+
+def to_json(row: sqlite3.Row) -> dict[str, Any]:
+    """Serialize a preview. The command is never in here — it is owner-only on
+    the repo, and a preview is readable by anyone who can read the repo."""
+    return {
+        "id": row["id"],
+        "repo_id": row["repo_id"],
+        "ref": row["ref"],
+        "sha": row["sha"],
+        "port": row["port"],
+        "status": row["status"],
+        "detail": row["detail"],
+        "url": f"/preview/{row['id']}/",
+        "started_by": row["started_by_name"],
+        "created_at": row["created_at"],
+        "ready_at": row["ready_at"],
+        "last_seen": row["last_seen"],
+        "stopped_at": row["stopped_at"],
+        "exit_code": row["exit_code"],
+    }
+
+
+def get(conn: sqlite3.Connection, preview_id: int) -> sqlite3.Row | None:
+    return conn.execute("SELECT * FROM previews WHERE id=?", (preview_id,)).fetchone()
+
+
+def live_for_repo(conn: sqlite3.Connection, repo_id: int) -> list[sqlite3.Row]:
+    return conn.execute(
+        f"""SELECT * FROM previews WHERE repo_id=?
+            AND status IN ({','.join('?' * len(LIVE))}) ORDER BY id DESC""",
+        (repo_id, *LIVE)).fetchall()
+
+
+def recent_for_repo(conn: sqlite3.Connection, repo_id: int,
+                    limit: int = 10) -> list[sqlite3.Row]:
+    return conn.execute(
+        "SELECT * FROM previews WHERE repo_id=? ORDER BY id DESC LIMIT ?",
+        (repo_id, limit)).fetchall()
+
+
+def touch(preview_id: int) -> None:
+    """Called by the proxy on every forwarded request. This is the whole idle
+    clock: API polling deliberately does not bump it, or having the page open
+    would keep a preview alive forever without anyone looking at the app."""
+    with cursor() as conn:
+        conn.execute("UPDATE previews SET last_seen=? WHERE id=?", (now(), preview_id))
+
+
+def tail_log(row: sqlite3.Row, max_bytes: int = 16000) -> str:
+    path = Path(row["log_path"] or "")
+    if not path.is_file():
+        return ""
+    try:
+        with path.open("rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            size = fh.tell()
+            fh.seek(max(0, size - max_bytes))
+            data = fh.read()
+    except OSError as exc:
+        return f"(could not read the log: {exc})"
+    text = data.decode("utf-8", "replace")
+    return text if size <= max_bytes else text.split("\n", 1)[-1]
+
+
+# --------------------------------------------------------------------------- #
+# starting
+# --------------------------------------------------------------------------- #
+
+def start(repo: sqlite3.Row, ref: str, user_id: int, user_name: str) -> sqlite3.Row:
+    """Check out `ref`, run the repo's start command against it, return the row.
+
+    Returns as soon as the process is spawned; readiness is decided by a probe
+    thread, so the UI can show "starting" rather than blocking on a server that
+    takes forty seconds to compile. Raises RuntimeError with a message meant to
+    be shown to the person who pressed the button.
+    """
+    command = (repo["preview_cmd"] or "").strip()
+    if not command:
+        raise RuntimeError("this repository has no start command yet")
+
+    git_dir = gitcmd.repo_path(repo["owner_name"], repo["name"])
+    if gitcmd.is_empty(git_dir):
+        raise RuntimeError("there is nothing to preview — the repository is empty")
+    try:
+        sha = gitcmd.resolve(git_dir, ref)
+    except gitcmd.GitError as exc:
+        raise RuntimeError(f"no such ref: {ref}") from exc
+
+    with _start_lock:
+        with cursor() as conn:
+            _reconcile(conn)
+            existing = conn.execute(
+                f"""SELECT * FROM previews WHERE repo_id=? AND ref=?
+                    AND status IN ({','.join('?' * len(LIVE))})""",
+                (repo["id"], ref, *LIVE)).fetchone()
+            # Same ref, already up: hand back the one that is running rather
+            # than racing a second server onto a second port for one branch.
+            if existing is not None and existing["sha"] == sha:
+                return existing
+            running = conn.execute(
+                f"SELECT COUNT(*) FROM previews WHERE status IN ({','.join('?' * len(LIVE))})",
+                LIVE).fetchone()[0]
+            if existing is None and running >= config.PREVIEW_MAX:
+                raise RuntimeError(
+                    f"{running} previews are already running "
+                    f"(the cap is {config.PREVIEW_MAX}) — stop one first")
+            port = _allocate_port(conn)
+            ts = now()
+            cur = conn.execute(
+                """INSERT INTO previews (repo_id, ref, sha, port, status, worktree,
+                                         log_path, started_by, started_by_name,
+                                         created_at, last_seen)
+                   VALUES (?,?,?,?,'starting','','',?,?,?,?)""",
+                (repo["id"], ref, sha, port, user_id, user_name, ts, ts))
+            preview_id = cur.lastrowid
+
+        # The stale preview of an older commit on this ref is replaced, not
+        # stacked on: clicking Start on a branch you just pushed to should give
+        # you the branch, not the last time you looked at it.
+        if existing is not None:
+            stop(existing["id"], f"superseded by preview #{preview_id}")
+
+        worktree = config.PREVIEW_DIR / f"preview-{preview_id}"
+        log_path = config.PREVIEW_DIR / f"preview-{preview_id}.log"
+        try:
+            _checkout(git_dir, worktree, sha)
+        except RuntimeError as exc:
+            _mark_failed(preview_id, str(exc))
+            raise
+
+        with cursor() as conn:
+            conn.execute("UPDATE previews SET worktree=?, log_path=? WHERE id=?",
+                         (str(worktree), str(log_path), preview_id))
+
+        try:
+            log = log_path.open("wb", buffering=0)
+        except OSError as exc:
+            _teardown(git_dir, worktree)
+            _mark_failed(preview_id, f"could not open a log file: {exc}")
+            raise RuntimeError(f"could not open a log file: {exc}") from exc
+
+        log.write(f"$ {command}\n".encode())
+        try:
+            # shell=True so a repo declares what someone would actually type,
+            # and start_new_session so the whole tree can be signalled later —
+            # killing the shell alone leaves the server holding the port.
+            proc = subprocess.Popen(
+                command, cwd=str(worktree), env=preview_env(port), shell=True,
+                stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                start_new_session=True)
+        except OSError as exc:
+            log.close()
+            _teardown(git_dir, worktree)
+            _mark_failed(preview_id, f"could not start the command: {exc}")
+            raise RuntimeError(f"could not start the command: {exc}") from exc
+        finally:
+            # The child holds its own descriptor; ours would only keep the file
+            # open for as long as the request thread lives.
+            log.close()
+
+        with cursor() as conn:
+            conn.execute("UPDATE previews SET pid=? WHERE id=?", (proc.pid, preview_id))
+            row = get(conn, preview_id)
+
+    threading.Thread(target=_probe, args=(preview_id, port, proc),
+                     name=f"gitit-preview-{preview_id}", daemon=True).start()
+    return row
+
+
+def _checkout(git_dir: Path, worktree: Path, sha: str) -> None:
+    """A detached worktree at `sha`. Detached on purpose: a preview must not be
+    able to move the ref it is previewing (rule 6's reasoning, one step over)."""
+    if worktree.exists() and _under_preview_dir(worktree):
+        shutil.rmtree(worktree, ignore_errors=True)
+    try:
+        subprocess.run(
+            ["git", "--git-dir", str(git_dir), "worktree", "add", "--detach",
+             "--force", str(worktree), sha],
+            capture_output=True, text=True, check=True)
+    except subprocess.CalledProcessError as exc:
+        raise RuntimeError(
+            f"could not check the ref out: {exc.stderr.strip()[:300]}") from exc
+    except OSError as exc:
+        raise RuntimeError(f"could not check the ref out: {exc}") from exc
+
+
+def _probe(preview_id: int, port: int, proc: subprocess.Popen) -> None:
+    """Wait for the app to accept a connection, or for it to give up first."""
+    deadline = time.monotonic() + config.PREVIEW_BOOT_SECONDS
+    while time.monotonic() < deadline:
+        code = proc.poll()
+        if code is not None:
+            _mark_exited(preview_id, code)
+            return
+        if _accepting(port):
+            with cursor() as conn:
+                # Only from 'starting': a stop that landed while we were probing
+                # has already had the last word, and must not be undone here.
+                conn.execute(
+                    """UPDATE previews SET status='running', ready_at=?, last_seen=?,
+                              detail='' WHERE id=? AND status='starting'""",
+                    (now(), now(), preview_id))
+            return
+        time.sleep(0.25)
+    _mark_failed(
+        preview_id,
+        f"the command did not accept a connection on port {port} within "
+        f"{config.PREVIEW_BOOT_SECONDS}s — check the log, and that it binds "
+        f"$PORT on {config.PREVIEW_HOST}")
+    stop(preview_id, "")
+
+
+def _mark_failed(preview_id: int, detail: str) -> None:
+    with cursor() as conn:
+        conn.execute(
+            """UPDATE previews SET status='failed', detail=?, stopped_at=?
+               WHERE id=? AND status IN ('starting','running')""",
+            (detail[:1000], now(), preview_id))
+
+
+def _mark_exited(preview_id: int, code: int | None) -> None:
+    with cursor() as conn:
+        conn.execute(
+            """UPDATE previews SET status='exited', exit_code=?, stopped_at=?,
+                      detail=? WHERE id=? AND status IN ('starting','running')""",
+            (code, now(), f"the start command exited on its own (code {code})",
+             preview_id))
+
+
+# --------------------------------------------------------------------------- #
+# stopping
+# --------------------------------------------------------------------------- #
+
+def stop(preview_id: int, detail: str = "") -> sqlite3.Row | None:
+    """Kill the process, remove the worktree, close the row. Idempotent."""
+    with cursor() as conn:
+        row = get(conn, preview_id)
+        if row is None:
+            return None
+        if row["status"] in LIVE:
+            conn.execute(
+                """UPDATE previews SET status='stopped', stopped_at=?, detail=?
+                   WHERE id=?""", (now(), detail[:1000], preview_id))
+
+    if _we_started(row["pid"], row["worktree"]):
+        code = _terminate(row["pid"])
+        if code is not None:
+            with cursor() as conn:
+                conn.execute("UPDATE previews SET exit_code=? WHERE id=?",
+                             (code, preview_id))
+
+    if row["worktree"]:
+        repo = _repo_for(row["repo_id"])
+        git_dir = (gitcmd.repo_path(repo["owner_name"], repo["name"])
+                   if repo is not None else None)
+        _teardown(git_dir, Path(row["worktree"]))
+
+    with cursor() as conn:
+        return get(conn, preview_id)
+
+
+def _repo_for(repo_id: int) -> sqlite3.Row | None:
+    with cursor() as conn:
+        return conn.execute(
+            """SELECT r.*, u.username AS owner_name FROM repos r
+               JOIN users u ON u.id = r.owner_id WHERE r.id=?""", (repo_id,)).fetchone()
+
+
+def _teardown(git_dir: Path | None, worktree: Path) -> None:
+    if git_dir is not None and git_dir.exists():
+        subprocess.run(
+            ["git", "--git-dir", str(git_dir), "worktree", "remove", "--force",
+             str(worktree)], capture_output=True, check=False)
+    if _under_preview_dir(worktree):
+        shutil.rmtree(worktree, ignore_errors=True)
+    if git_dir is not None and git_dir.exists():
+        subprocess.run(["git", "--git-dir", str(git_dir), "worktree", "prune"],
+                       capture_output=True, check=False)
+
+
+# --------------------------------------------------------------------------- #
+# reaping
+# --------------------------------------------------------------------------- #
+
+def _age(iso: str | None) -> float:
+    """Seconds since an ISO timestamp, or 0 for one we cannot read.
+
+    timegm, not mktime: db.now() writes UTC, and mktime would read it as local
+    time — which is right for exactly one machine and silently off by hours on
+    every other one.
+    """
+    if not iso:
+        return 0.0
+    try:
+        stamp = calendar.timegm(time.strptime(iso, "%Y-%m-%dT%H:%M:%SZ"))
+    except ValueError:
+        return 0.0
+    return max(0.0, time.time() - stamp)
+
+
+def _reconcile(conn: sqlite3.Connection) -> None:
+    """Close rows whose process is gone. Cheap, so it runs before every read
+    that matters — a preview whose server crashed should not still read as
+    running just because nobody has polled since."""
+    rows = conn.execute(
+        f"SELECT * FROM previews WHERE status IN ({','.join('?' * len(LIVE))})",
+        LIVE).fetchall()
+    for row in rows:
+        if not _we_started(row["pid"], row["worktree"]):
+            conn.execute(
+                """UPDATE previews SET status='exited', stopped_at=?,
+                          detail='the start command is no longer running'
+                   WHERE id=?""", (now(), row["id"]))
+
+
+def sweep() -> None:
+    """One pass of the reaper: dead processes, idle previews, expired ones."""
+    with cursor() as conn:
+        rows = conn.execute(
+            f"SELECT * FROM previews WHERE status IN ({','.join('?' * len(LIVE))})",
+            LIVE).fetchall()
+    for row in rows:
+        if not _we_started(row["pid"], row["worktree"]):
+            _mark_exited(row["id"], None)
+            if row["worktree"]:
+                _teardown(_git_dir_for(row["repo_id"]), Path(row["worktree"]))
+            continue
+        if _age(row["created_at"]) > config.PREVIEW_MAX_SECONDS:
+            stop(row["id"], f"stopped after {config.PREVIEW_MAX_SECONDS // 3600}h")
+        elif (row["status"] == "running"
+              and _age(row["last_seen"]) > config.PREVIEW_IDLE_SECONDS):
+            stop(row["id"],
+                 f"stopped after {config.PREVIEW_IDLE_SECONDS // 60} minutes idle")
+
+
+def _git_dir_for(repo_id: int) -> Path | None:
+    repo = _repo_for(repo_id)
+    if repo is None:
+        return None
+    try:
+        return gitcmd.repo_path(repo["owner_name"], repo["name"])
+    except gitcmd.GitError:
+        return None
+
+
+def reap_orphans() -> int:
+    """Stop everything at startup.
+
+    ``start_new_session`` means a preview survives gitit exiting, so a restart
+    would otherwise leave servers holding ports with no row able to reach them.
+    Only safe here, and only because gitit runs one process: nothing can have
+    started a preview yet.
+    """
+    with cursor() as conn:
+        rows = conn.execute(
+            f"SELECT id FROM previews WHERE status IN ({','.join('?' * len(LIVE))})",
+            LIVE).fetchall()
+    for row in rows:
+        stop(row["id"], "gitit restarted")
+    # Worktrees whose row is already gone — a deleted repo cascades the rows
+    # away without ever reaching the disk.
+    for path in config.PREVIEW_DIR.glob("preview-*"):
+        if path.is_dir() and not any(path.iterdir()):
+            shutil.rmtree(path, ignore_errors=True)
+    if rows:
+        print(f"[gitit] stopped {len(rows)} preview(s) left by a restart")
+    return len(rows)
+
+
+class Reaper:
+    """A daemon thread that stops previews nobody is looking at any more.
+
+    Runs whether or not the worker does: a preview is something a person
+    started, so it must be cleaned up even on a forge that never executes runs.
+    """
+
+    def __init__(self) -> None:
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> None:
+        if self._thread is not None:
+            return
+        reap_orphans()
+        self._thread = threading.Thread(target=self._loop, name="gitit-preview-reaper",
+                                        daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        with cursor() as conn:
+            ids = [r["id"] for r in conn.execute(
+                f"SELECT id FROM previews WHERE status IN ({','.join('?' * len(LIVE))})",
+                LIVE).fetchall()]
+        for preview_id in ids:
+            stop(preview_id, "gitit shut down")
+
+    def _loop(self) -> None:
+        while not self._stop.is_set():
+            try:
+                sweep()
+            except Exception as exc:              # noqa: BLE001 - keep the loop alive
+                print(f"[gitit] preview reaper error: {exc}")
+            self._stop.wait(config.PREVIEW_REAP_SECONDS)
+
+
+# --------------------------------------------------------------------------- #
+# proxying
+# --------------------------------------------------------------------------- #
+
+_LOCATION_ABS = re.compile(r"^https?://(?:localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0)"
+                           r"(?::\d+)?(?=/|$)", re.I)
+
+
+def rewrite_location(value: str, preview_id: int) -> str:
+    """Keep a redirect inside the proxy.
+
+    An app that answers ``302 Location: /login`` means its own ``/login``, which
+    on gitit's origin is a page that does not exist. Root-relative and
+    loopback-absolute targets are pulled back under the preview prefix;
+    anything genuinely elsewhere is left alone.
+    """
+    stripped = _LOCATION_ABS.sub("", value, count=1)
+    if stripped.startswith("/") and not stripped.startswith(f"/preview/{preview_id}/"):
+        return f"/preview/{preview_id}{stripped}"
+    return value
+
+
+def _scrub_cookie(header: str) -> str:
+    """Drop gitit's own session cookie on the way through.
+
+    The previewed app is code off a branch, and it is about to be handed the
+    browser's cookies for gitit's origin. It already runs as this user, so this
+    is not a privilege boundary — but a preview has no business reading the
+    session that authorised it, and the app's own cookies still get through.
+    """
+    from .auth import SESSION_COOKIE
+    kept = [c for c in header.split(";")
+            if c.strip().split("=", 1)[0] != SESSION_COOKIE]
+    return ";".join(kept).strip()
+
+
+class ProxyError(RuntimeError):
+    pass
+
+
+def forward(row: sqlite3.Row, method: str, path: str, query: str,
+            headers: list[tuple[str, str]], body: bytes) -> tuple[int, list[tuple[str, str]], bytes]:
+    """One request to the previewed app. Blocking; callers run it off the loop.
+
+    Whole responses are buffered rather than streamed. A dev preview serves
+    pages and assets, and buffering is what lets the response headers be
+    rewritten before anything reaches the browser.
+    """
+    target = path if path.startswith("/") else f"/{path}"
+    if query:
+        target = f"{target}?{query}"
+
+    out = [(k, _scrub_cookie(v) if k.lower() == "cookie" else v)
+           for k, v in headers if k.lower() not in HOP_BY_HOP]
+    out = [(k, v) for k, v in out if v != ""]
+    out.append(("host", f"{config.PREVIEW_HOST}:{row['port']}"))
+    # Tells an app behind the proxy where its links actually live. Frameworks
+    # that honour these produce working URLs without knowing about gitit.
+    out.append(("x-forwarded-prefix", f"/preview/{row['id']}"))
+    out.append(("x-forwarded-proto", "http"))
+
+    conn = HTTPConnection(config.PREVIEW_HOST, row["port"],
+                          timeout=PROXY_TIMEOUT_SECONDS)
+    try:
+        conn.request(method, target, body=body or None, headers=dict(out))
+        resp = conn.getresponse()
+        payload = resp.read(config.PREVIEW_MAX_BODY_BYTES + 1)
+        if len(payload) > config.PREVIEW_MAX_BODY_BYTES:
+            raise ProxyError("the preview sent a response larger than the proxy limit")
+        kept = [(k, v) for k, v in resp.getheaders()
+                if k.lower() not in HOP_BY_HOP
+                and k.lower() not in STRIP_FROM_RESPONSE]
+        kept = [(k, rewrite_location(v, row["id"]) if k.lower() == "location" else v)
+                for k, v in kept]
+        return resp.status, kept, payload
+    except (OSError, HTTPException) as exc:
+        raise ProxyError(f"the preview did not answer: {exc}") from exc
+    finally:
+        conn.close()

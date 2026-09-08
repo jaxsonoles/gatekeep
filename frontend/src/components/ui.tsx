@@ -93,6 +93,7 @@ const PATHS: Record<string, ReactNode> = {
   pull: <><circle cx="4.5" cy="4" r="1.8" /><circle cx="4.5" cy="12" r="1.8" /><circle cx="11.5" cy="12" r="1.8" /><path d="M4.5 5.8v4.4M11.5 10.2V7a2 2 0 0 0-2-2H7" /></>,
   agent: <><rect x="2.5" y="5.5" width="11" height="8" rx="2.5" /><path d="M8 2.5v3M5.5 9.5h.01M10.5 9.5h.01" /></>,
   run: <path d="M4.5 3 13 8l-8.5 5z" />,
+  preview: <><rect x="1.8" y="3" width="12.4" height="10" rx="1.6" /><path d="M1.8 6.2h12.4M3.9 4.6h.01M5.9 4.6h.01" /></>,
   board: <><rect x="2" y="3" width="3.6" height="10" rx="1" /><rect x="6.2" y="3" width="3.6" height="7" rx="1" /><rect x="10.4" y="3" width="3.6" height="5" rx="1" /></>,
   settings: <><circle cx="8" cy="8" r="2.2" /><path d="M8 1.6v1.8M8 12.6v1.8M14.4 8h-1.8M3.4 8H1.6M12.5 3.5l-1.3 1.3M4.8 11.2l-1.3 1.3M12.5 12.5l-1.3-1.3M4.8 4.8 3.5 3.5" /></>,
   branch: <><circle cx="4.5" cy="3.5" r="1.8" /><circle cx="4.5" cy="12.5" r="1.8" /><circle cx="11.5" cy="6" r="1.8" /><path d="M4.5 5.3v5.4M11.5 7.8c0 2.4-2 2.9-4.2 3.2" /></>,

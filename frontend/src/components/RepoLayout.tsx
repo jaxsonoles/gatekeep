@@ -98,6 +98,7 @@ export function RepoLayout() {
             <Icon name="board" /> Board
             <span className="count">{data.card_count ?? 0}</span>
           </NavLink>
+          <NavLink to={withRef(`${base}/preview`)}><Icon name="preview" /> Preview</NavLink>
           <NavLink to={`${base}/runs`}><Icon name="run" /> Runs</NavLink>
           <NavLink to={`${base}/agents`}><Icon name="agent" /> Agents</NavLink>
           <NavLink to={`${base}/audit`}><Icon name="shield" /> Audit</NavLink>
