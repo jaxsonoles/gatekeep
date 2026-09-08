@@ -25,6 +25,7 @@ export function BoardPage() {
   const [error, setError] = useState<string | null>(null)
   const [dragging, setDragging] = useState<Card | null>(null)
   const [over, setOver] = useState<number | null>(null)
+  const [editing, setEditing] = useState<number | null>(null)
 
   const data = board.data
   const live = useMemo(
@@ -77,6 +78,8 @@ export function BoardPage() {
         {live && <span className="badge cyan"><Spinner /> run in flight</span>}
       </div>
 
+      <PipelineSummary columns={data.columns} agents={agents.data?.agents ?? []} />
+
       {error && <Alert>{error}</Alert>}
 
       <div className="board">
@@ -100,9 +103,29 @@ export function BoardPage() {
                     / {col.wip_limit}
                   </span>
                 )}
+                {!!col.auto_dispatch && (
+                  <span className="badge cyan tiny" title="Automated">auto</span>
+                )}
+                <span className="grow" />
+                <button className="icon-btn" title="Column settings"
+                  onClick={() => setEditing(editing === col.id ? null : col.id)}>
+                  <Icon name="settings" size={13} />
+                </button>
               </header>
-              {ROLE_HINT[col.role] && (
+              {editing === col.id && (
+                <ColumnSettings
+                  column={col} columns={data.columns} base={base}
+                  agents={agents.data?.agents ?? []} cardCount={cards.length}
+                  onDone={() => { setEditing(null); board.reload() }} />
+              )}
+              {!col.auto_dispatch && ROLE_HINT[col.role] && (
                 <div className="board-col-hint">{ROLE_HINT[col.role]}</div>
+              )}
+              {!!col.auto_dispatch && (
+                <div className="board-col-hint auto">
+                  Runs {agents.data?.agents.find((a) => a.id === col.agent_id)?.name
+                        ?? 'an agent'} on arrival
+                </div>
               )}
 
               <div className="board-col-body">
@@ -119,8 +142,169 @@ export function BoardPage() {
             </section>
           )
         })}
+        <NewColumn base={base} onDone={board.reload} />
       </div>
     </div>
+  )
+}
+
+
+/** The board's automation in one line. This is the whole feature's story, and
+ *  it is the fastest way to see that a gate is where you meant it to be. */
+function PipelineSummary({ columns, agents }: {
+  columns: BoardColumn[]; agents: Agent[]
+}) {
+  const automated = columns.filter((c) => c.auto_dispatch).length
+  if (!automated) return null
+  const name = (id: number | null) => agents.find((a) => a.id === id)?.name
+  return (
+    <div className="pipeline-summary">
+      {columns.map((c, i) => (
+        <span key={c.id}>
+          {i > 0 && <span className="faint"> → </span>}
+          <span className={c.auto_dispatch ? 'auto' : 'manual'}
+            title={c.auto_dispatch ? `runs ${name(c.agent_id) ?? 'an agent'}`
+                                   : 'waits for you'}>
+            {c.name}
+          </span>
+        </span>
+      ))}
+      <span className="faint"> · {automated} automated</span>
+    </div>
+  )
+}
+
+
+function ColumnSettings({ column, columns, agents, base, cardCount, onDone }: {
+  column: BoardColumn; columns: BoardColumn[]; agents: Agent[]
+  base: string; cardCount: number; onDone: () => void
+}) {
+  const [name, setName] = useState(column.name)
+  const [role, setRole] = useState(column.role)
+  const [wip, setWip] = useState(column.wip_limit)
+  const [agentId, setAgentId] = useState(column.agent_id ?? 0)
+  const [auto, setAuto] = useState(!!column.auto_dispatch)
+  const [then, setThen] = useState(column.on_success_column_id ?? 0)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  async function save() {
+    setBusy(true); setError(null)
+    try {
+      await api.patch(`${base}/columns/${column.id}`,
+        { name, role, wip_limit: wip })
+      // Automation is a separate, human-only endpoint on purpose: the general
+      // column PATCH only needs 'board:write', which agent tokens hold.
+      await api.put(`${base}/columns/${column.id}/automation`, {
+        agent_id: agentId || null,
+        auto_dispatch: auto,
+        on_success_column_id: then || null,
+      })
+      onDone()
+    } catch (e: any) { setError(e.message ?? 'Could not save'); setBusy(false) }
+  }
+
+  async function remove() {
+    if (!confirm(`Delete the “${column.name}” column?`)) return
+    setBusy(true); setError(null)
+    try { await api.del(`${base}/columns/${column.id}`); onDone() }
+    catch (e: any) { setError(e.message ?? 'Could not delete'); setBusy(false) }
+  }
+
+  return (
+    <div className="col-settings">
+      {error && <Alert>{error}</Alert>}
+      <label className="tiny">Name
+        <input className="input sm" value={name} onChange={(e) => setName(e.target.value)} />
+      </label>
+      <div className="row" style={{ gap: 8 }}>
+        <label className="tiny grow">Role
+          <select className="input sm" value={role}
+            onChange={(e) => setRole(e.target.value as BoardColumn['role'])}>
+            {['backlog', 'ready', 'doing', 'review', 'done', 'plain'].map((r) => (
+              <option key={r} value={r}>{r}</option>
+            ))}
+          </select>
+        </label>
+        <label className="tiny" style={{ width: 78 }}>WIP
+          <input className="input sm" type="number" min={0} value={wip}
+            onChange={(e) => setWip(Number(e.target.value))} />
+        </label>
+      </div>
+
+      <div className="col-settings-auto">
+        <label className="checkline tiny">
+          <input type="checkbox" checked={auto} onChange={(e) => setAuto(e.target.checked)} />
+          <span><b>Run an agent when a card arrives here</b></span>
+        </label>
+        <label className="tiny">Agent
+          <select className="input sm" value={agentId}
+            onChange={(e) => setAgentId(Number(e.target.value))}>
+            <option value={0}>none</option>
+            {agents.map((a) => (
+              <option key={a.id} value={a.id}>
+                {a.name}{a.role_name ? ` (${a.role_name})` : ''}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="tiny">Then move to
+          <select className="input sm" value={then}
+            onChange={(e) => setThen(Number(e.target.value))}>
+            <option value={0}>the next column</option>
+            {columns.filter((c) => c.id !== column.id).map((c) => (
+              <option key={c.id} value={c.id}>{c.name}</option>
+            ))}
+          </select>
+        </label>
+        <p className="hint tiny">
+          Whoever moves the card — you or the previous stage. A column with this
+          off is where the chain waits for you.
+        </p>
+      </div>
+
+      <div className="row" style={{ gap: 8 }}>
+        <button className="btn primary sm" disabled={busy} onClick={save}>
+          {busy ? <Spinner /> : 'Save'}
+        </button>
+        <span className="grow" />
+        <button className="btn danger sm" disabled={busy || cardCount > 0}
+          title={cardCount > 0 ? 'Move its cards out first' : 'Delete this column'}
+          onClick={remove}>Delete</button>
+      </div>
+    </div>
+  )
+}
+
+
+function NewColumn({ base, onDone }: { base: string; onDone: () => void }) {
+  const [open, setOpen] = useState(false)
+  const [name, setName] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  async function add(e: FormEvent) {
+    e.preventDefault()
+    setBusy(true)
+    try { await api.post(`${base}/columns`, { name, role: 'plain' }); setName(''); setOpen(false); onDone() }
+    finally { setBusy(false) }
+  }
+
+  if (!open) {
+    return (
+      <button className="board-col add" onClick={() => setOpen(true)}>
+        <Icon name="plus" size={14} /> Column
+      </button>
+    )
+  }
+  return (
+    <form className="board-col" onSubmit={add}>
+      <input className="input sm" autoFocus value={name} placeholder="Spec"
+        onChange={(e) => setName(e.target.value)} />
+      <div className="row" style={{ gap: 8, marginTop: 8 }}>
+        <button className="btn primary sm" disabled={busy || !name}>Add</button>
+        <button type="button" className="btn sm" onClick={() => setOpen(false)}>Cancel</button>
+      </div>
+    </form>
   )
 }
 
@@ -140,7 +324,7 @@ function CardTile({ card, repo, agents, base, onDragStart, onChange }: {
         <span className="grow card-title" onClick={() => setOpen(!open)}>{card.title}</span>
       </div>
 
-      {(card.agent_name || card.run_status || card.branch) && (
+      {(card.agent_name || card.run_status || card.branch || card.auto_runs > 0) && (
         <div className="row wrap card-meta">
           {card.agent_name && (
             <span className="row" style={{ gap: 5 }}>
@@ -150,6 +334,12 @@ function CardTile({ card, repo, agents, base, onDragStart, onChange }: {
           )}
           {card.run_status && <RunBadge status={card.run_status} />}
           <VerifyBadge status={card.verify_status} />
+          {card.auto_runs > 0 && (
+            <span className="tiny card-autoruns"
+              title="Runs the pipeline has handed this card. Move it yourself to reset.">
+              ↻ {card.auto_runs}
+            </span>
+          )}
         </div>
       )}
 

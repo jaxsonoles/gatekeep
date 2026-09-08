@@ -37,7 +37,7 @@ from collections import deque
 from pathlib import Path
 from typing import Any
 
-from . import config, gitcmd, roles
+from . import config, gitcmd, pipeline, roles
 from .db import cursor, now
 
 TERMINAL = ("succeeded", "failed", "denied", "cancelled")
@@ -509,7 +509,7 @@ def dirty_paths(worktree: Path) -> list[str]:
     return paths
 
 
-def commit_worktree(run_id: int, worktree: Path, branch: str, task: str,
+def commit_worktree(run_id: int, worktree: Path, branch: str, subject: str,
                     write_scope: str = "code") -> str | None:
     """Commit what the run was allowed to leave. Returns the sha, or None.
 
@@ -538,7 +538,7 @@ def commit_worktree(run_id: int, worktree: Path, branch: str, task: str,
                   "nothing left to commit once the write scope was applied")
         return None
 
-    subject = task.strip().splitlines()[0][:72]
+    subject = (subject.strip().splitlines() or ["agent run"])[0][:72]
     # Staged from stdin, NUL-separated: a long change set would otherwise blow
     # past ARG_MAX, and an odd filename would need quoting.
     subprocess.run(["git", "add", "--pathspec-from-file=-", "--pathspec-file-nul", "--"],
@@ -588,6 +588,82 @@ def land_card(run_id: int, card_id: int | None, branch: str, outcome: str) -> No
         conn.execute(
             "UPDATE cards SET column_id=?, position=?, branch=?, updated_at=? WHERE id=?",
             (col["id"], tail + 1024.0, branch, now(), card_id))
+
+
+def commit_subject(run: sqlite3.Row) -> str:
+    """The card's title, which is what a reader of `git log` wants to see."""
+    if run["card_id"]:
+        with cursor() as conn:
+            card = conn.execute("SELECT title FROM cards WHERE id=?",
+                                (run["card_id"],)).fetchone()
+        if card and card["title"].strip():
+            return card["title"].strip()
+    first = (run["task"] or "").strip().splitlines()
+    return first[0] if first else "agent run"
+
+
+def branch_exists(git_dir: Path, branch: str) -> bool:
+    return subprocess.run(
+        ["git", "--git-dir", str(git_dir), "show-ref", "--verify", "--quiet",
+         f"refs/heads/{branch}"], capture_output=True).returncode == 0
+
+
+def board_automates(conn: sqlite3.Connection, board_id: int) -> bool:
+    return conn.execute(
+        "SELECT 1 FROM board_columns WHERE board_id=? AND auto_dispatch=1 LIMIT 1",
+        (board_id,)).fetchone() is not None
+
+
+def advance_card(run_id: int, card_id: int | None, branch: str) -> None:
+    """Land a successful run's card, and start the next stage if there is one.
+
+    On a board with no automation this is exactly `land_card(..., "review")` —
+    the same column, the same result — so turning the feature off is not a
+    different code path pretending to be the old one.
+
+    Where automation is configured the card walks the board instead: to its
+    column's declared successor, or the next one along. A column with the
+    switch off is where the walk stops and a person takes over, which is how the
+    gate before an expensive stage is expressed — as a column, not a special
+    case.
+    """
+    if not card_id:
+        return
+    with cursor() as conn:
+        card = conn.execute("SELECT * FROM cards WHERE id=?", (card_id,)).fetchone()
+        if card is None:
+            return
+        if not board_automates(conn, card["board_id"]):
+            land_card(run_id, card_id, branch, "review")
+            return
+
+        column = conn.execute("SELECT * FROM board_columns WHERE id=?",
+                              (card["column_id"],)).fetchone()
+        target = pipeline.next_column(conn, column) if column is not None else None
+        if target is None:
+            # The end of the board. Nothing after this but a person.
+            land_card(run_id, card_id, branch, "review")
+            return
+
+        pipeline.move_to(conn, card_id, target, branch)
+        card = conn.execute("SELECT * FROM cards WHERE id=?", (card_id,)).fetchone()
+        repo = conn.execute(
+            """SELECT r.*, u.username AS owner_name FROM repos r
+               JOIN boards b ON b.repo_id = r.id
+               JOIN users u ON u.id = r.owner_id
+               WHERE b.id=?""", (card["board_id"],)).fetchone()
+        if repo is None:
+            return
+        run = pipeline.dispatch_for_column(
+            conn, repo, card, target, pipeline.system_actor(repo["owner_id"]))
+
+    if run is not None:
+        log_event(run_id, "system",
+                  f"handed on to '{target['name']}' as run #{run['id']}")
+    elif target["auto_dispatch"]:
+        log_event(run_id, "system",
+                  f"moved to '{target['name']}' — automation did not fire "
+                  f"(no agent, or the card hit its auto-run limit)")
 
 
 def _force_fail(run_id: int, summary: str) -> None:
@@ -640,7 +716,13 @@ def _execute(run: sqlite3.Row) -> None:
         return
 
     git_dir = gitcmd.repo_path(repo["owner_name"], repo["name"])
-    base = repo["default_branch"]
+    # Start from the card's own branch when it already has one. `-B` resets the
+    # branch to whatever it is given, so passing the default branch here would
+    # throw away everything an earlier stage committed — the spec the plan agent
+    # is supposed to read, and the plan the implement agent is supposed to
+    # follow. A card's branch belongs to the card, not to one run.
+    resumed = branch_exists(git_dir, branch)
+    base = branch if resumed else repo["default_branch"]
 
     try:
         if worktree.exists():
@@ -649,7 +731,10 @@ def _execute(run: sqlite3.Row) -> None:
             ["git", "--git-dir", str(git_dir), "worktree", "add", "--force",
              "-B", branch, str(worktree), base],
             capture_output=True, text=True, check=True)
-        log_event(run_id, "system", f"worktree ready on {branch} (from {base})")
+        log_event(run_id, "system",
+                  f"worktree ready on {branch} "
+                  + (f"(continuing from {branch})" if resumed
+                     else f"(from {repo['default_branch']})"))
     except subprocess.CalledProcessError as exc:
         _finish(run_id, "failed",
                 f"could not create a worktree: {exc.stderr.strip()[:400]}", None)
@@ -664,6 +749,10 @@ def _execute(run: sqlite3.Row) -> None:
                      (str(worktree), run_id))
 
     policy = roles.policy_for_run(run)
+    # What the commit is called. The prompt now opens with a "# Ticket" heading,
+    # so its first line stopped being a usable subject the moment that envelope
+    # arrived.
+    subject = commit_subject(run)
     prompt_file: Path | None = None
     if policy.get("system_prompt"):
         # Beside the worktree, never inside it: the run must not be able to read
@@ -680,14 +769,14 @@ def _execute(run: sqlite3.Row) -> None:
         if code == EXIT_CANCELLED:
             # A person pressed Stop. Nothing about that is a failure, and the
             # partial work is committed so it can be looked at.
-            commit_worktree(run_id, worktree, branch, run["task"],
+            commit_worktree(run_id, worktree, branch, subject,
                             policy.get("write_scope", "code"))
             _finish(run_id, "cancelled", summary or "stopped", code, "skipped",
                     stats=stats)
             land_card(run_id, run["card_id"], branch, "hold")
             return
 
-        sha = commit_worktree(run_id, worktree, branch, run["task"],
+        sha = commit_worktree(run_id, worktree, branch, subject,
                               policy.get("write_scope", "code"))
 
         if code in (EXIT_TIMEOUT, EXIT_TURNS):
@@ -712,21 +801,21 @@ def _execute(run: sqlite3.Row) -> None:
             _finish(run_id, "succeeded",
                     summary or "Agent finished without changing any files.",
                     code, "skipped", stats=stats)
-            land_card(run_id, run["card_id"], branch, "review")
+            advance_card(run_id, run["card_id"], branch)
             return
         if not verify_cmd:
             # No gate on this repo. Review still means "the agent stopped here",
             # and verify_status records that honestly rather than implying a pass.
             _finish(run_id, "succeeded", summary or f"Pushed {branch}.",
                     code, "skipped", stats=stats)
-            land_card(run_id, run["card_id"], branch, "review")
+            advance_card(run_id, run["card_id"], branch)
             return
 
         vstatus, vcode = run_verify(run_id, worktree, verify_cmd)
         if vstatus == "passed":
             _finish(run_id, "succeeded", summary or f"Pushed {branch}.",
                     code, vstatus, vcode, stats)
-            land_card(run_id, run["card_id"], branch, "review")
+            advance_card(run_id, run["card_id"], branch)
         else:
             note = ("verify timed out" if vstatus == "timeout"
                     else "the verify command could not run" if vstatus == "error"

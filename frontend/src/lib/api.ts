@@ -205,6 +205,11 @@ export type ColumnRole = 'backlog' | 'ready' | 'doing' | 'review' | 'done' | 'pl
 export interface BoardColumn {
   id: number; board_id: number; name: string
   position: number; role: ColumnRole; wip_limit: number; created_at: string
+  /** The agent a card arriving here is handed to, when auto_dispatch is on. */
+  agent_id: number | null
+  auto_dispatch: number
+  /** Where a successful run sends the card. Null means the next column along. */
+  on_success_column_id: number | null
 }
 
 export interface Card {
@@ -218,6 +223,9 @@ export interface Card {
   verify_status: VerifyStatus | null
   issue_number: number | null
   issue_state: string | null
+  /** Runs automation has handed this card, capped server-side. Reset whenever
+   *  a person moves it. */
+  auto_runs: number
 }
 
 export interface BoardData {

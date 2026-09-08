@@ -157,6 +157,50 @@ git clone http://agent:$TOKEN@127.0.0.1:8811/git/local/myrepo.git
 
 ---
 
+## Pipelines
+
+A column can run an agent by itself. Give it one, switch **auto-dispatch** on,
+and any card arriving there opens a run — whether the previous stage moved it or
+you dragged it. On success the card goes to the column's successor and that
+column's automation fires in turn.
+
+```
+Backlog → Spec* → Plan* → Approved → Implement* → Review* → Done
+                          ^^^^^^^^
+                          no automation: the chain stops and waits for you
+```
+
+The gate before an expensive stage is not a special case. It is a column with
+the switch off. Dragging a card past it *is* the approval, because arrival is
+what triggers a column.
+
+Stages hand work along on the card's branch: the spec agent commits
+`docs/specs/card-12.md`, and the plan agent finds it in its worktree rather than
+re-deriving it. A card's branch belongs to the card, not to one run.
+
+**Off by default, and it stays that way until a human says otherwise.**
+Switching automation on is a human-only endpoint — deliberately not part of the
+general column PATCH, which needs only `board:write`, a scope agents hold. An
+agent that could set this could point a column at an implementing agent and
+grant itself an unattended loop.
+
+What bounds it:
+
+- Automation is off on every column of a new board.
+- A card may be handed on `GITIT_MAX_AUTO_RUNS` times (6) before the chain stops
+  and says so in the audit log. Moving the card yourself resets the count.
+- A run only advances a card if the repo's verify command passed or was not set.
+  A failure holds the card where it is rather than handing a broken tree on.
+- The role's write scope still applies at every stage.
+
+Runs the pipeline opens are attributed to gitit itself, not to you and not to
+the previous agent. Nobody clicked anything, so claiming a person did would be
+false; attributing it to the agent would park it at the approval gate and stall
+every chain. The authority is real but it was granted earlier, when a human
+turned the column on — and that is in the audit log with their name on it.
+
+---
+
 ## The worker
 
 **Off by default.** Set `GITIT_WORKER=1` to turn it on. A fresh checkout should
@@ -264,6 +308,7 @@ a systemd unit, or a container.
 | `GITIT_AGENT_CLI` | `claude` | the coding-agent binary |
 | `GITIT_PERMISSION_MODE` | `acceptEdits` | passed to the CLI |
 | `GITIT_RUN_MAX_BUDGET` | `5.0` | USD ceiling for a run whose role sets none |
+| `GITIT_MAX_AUTO_RUNS` | `6` | automated runs one card may get before stopping |
 | `GITIT_RUN_TIMEOUT` | `1800` | seconds before a run is killed |
 | `GITIT_WORK_DIR` | `$DATA_DIR/work` | where run worktrees are built |
 | `GITIT_MAX_BLOB_BYTES` | `2097152` | largest file rendered in the browser |
@@ -291,7 +336,7 @@ settings, and the worker is off in the shipped copy.
 cd backend && .venv/bin/python -m pytest
 ```
 
-169 tests, ~30 seconds, no network and no tokens spent — the coding-agent CLI is
+187 tests, ~33 seconds, no network and no tokens spent — the coding-agent CLI is
 replaced by a stub that speaks the same stream-json protocol, so the whole
 worker pipeline (worktree, streaming, commit, card movement, cleanup) is covered
 without calling a model.
@@ -313,6 +358,7 @@ backend/gitit/
   access.py       repo lookup and the read/write rules
   gitcmd.py       a thin wrapper around the git CLI
   worker.py       run execution — worktree, CLI, commit, cleanup
+  pipeline.py     board mechanics the worker needs too — prompts, runs, handoff
   roles.py        the role library, and the write scope the worker enforces
   roles/*.md      the shipped roles: spec, plan, implement, review, …
   routers/

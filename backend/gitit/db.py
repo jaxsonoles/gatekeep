@@ -252,6 +252,10 @@ CREATE TABLE IF NOT EXISTS cards (
     branch      TEXT NOT NULL DEFAULT '',
     author_kind TEXT NOT NULL DEFAULT 'user',
     author_name TEXT NOT NULL DEFAULT '',
+    -- Runs this card has been handed by automation rather than by a person.
+    -- Capped, and reset whenever a human touches the card: the cap is what
+    -- stops a misconfigured board from looping a card forever.
+    auto_runs   INTEGER NOT NULL DEFAULT 0,
     created_at  TEXT NOT NULL,
     updated_at  TEXT NOT NULL,
     UNIQUE (board_id, number)
@@ -327,6 +331,11 @@ MIGRATIONS: tuple[tuple[str, str, str], ...] = (
     ("agent_runs", "input_tokens", "INTEGER"),
     ("agent_runs", "output_tokens", "INTEGER"),
     ("agent_runs", "duration_ms", "INTEGER"),
+    ("board_columns", "agent_id", "INTEGER REFERENCES agents(id) ON DELETE SET NULL"),
+    ("board_columns", "auto_dispatch", "INTEGER NOT NULL DEFAULT 0"),
+    ("board_columns", "on_success_column_id",
+     "INTEGER REFERENCES board_columns(id) ON DELETE SET NULL"),
+    ("cards", "auto_runs", "INTEGER NOT NULL DEFAULT 0"),
 )
 
 
