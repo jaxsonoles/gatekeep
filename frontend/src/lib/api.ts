@@ -207,10 +207,16 @@ export interface AuditEvent {
  *  (it never came up) and from 'stopped' (somebody pressed the button). */
 export type PreviewStatus = 'starting' | 'running' | 'stopped' | 'failed' | 'exited'
 
+/** Decided by watching the command, not by asking. 'cli' covers everything that
+ *  never opens a port — a build, a test run, a one-shot script — which is a
+ *  perfectly good thing to run against a ref and is not a broken web server. */
+export type PreviewKind = 'pending' | 'web' | 'cli'
+
 export interface Preview {
   id: number; repo_id: number
   ref: string; sha: string; port: number
   status: PreviewStatus
+  kind: PreviewKind
   /** Why it is in that state, when there is anything to say. */
   detail: string
   /** Where to point a tab or a frame. Proxied, so it is on gitit's own host. */

@@ -771,3 +771,17 @@ button, input, select, textarea { font: inherit; color: inherit; }
 }
 .suggestion:hover { background: var(--hover); border-color: var(--border-strong); }
 .suggestion .mono { color: var(--accent-light); }
+
+/* The command Quick start is about to run, shown before it runs it. */
+.proposed {
+  display: flex; align-items: flex-start; gap: 12px;
+  padding: 10px 12px; background: var(--surface-2);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+.proposed .mono { color: var(--accent-light); }
+
+/* A preview with no page: its output is the view, not a disclosure. */
+.preview-log.primary { border-top: 0; padding: 0; }
+.preview-log.primary .log-box {
+  margin: 0; max-height: min(70vh, 760px); min-height: 300px;
+}

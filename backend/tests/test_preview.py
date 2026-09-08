@@ -15,6 +15,7 @@ import time
 import pytest
 
 from gitit import config, preview
+from gitit.db import cursor
 
 # Serves the checked-out worktree. $PORT comes from the environment gitit sets,
 # which is also what a real repo's command is expected to read.
@@ -282,20 +283,28 @@ def test_the_concurrency_cap_holds(user, previewable, monkeypatch):
 # failure is reported, not swallowed
 # --------------------------------------------------------------------------- #
 
-def test_a_command_that_never_binds_fails_with_its_log(user, repo, monkeypatch):
+def test_a_command_that_prints_and_stays_up_is_a_cli_not_a_failure(user, repo,
+                                                                   monkeypatch):
+    """This test used to assert the opposite, and the opposite was the bug.
+
+    Anything that did not open a port was called a failed web server, so a tool
+    that ran perfectly well read as broken until you went looking for its log.
+    What it is now is a running CLI whose output is the thing on screen.
+    """
     monkeypatch.setattr(config, "PREVIEW_BOOT_SECONDS", 2)
     user.put(f"/api/repos/{repo['owner']}/{repo['name']}/preview-cmd",
-             json={"preview_cmd": "echo 'nope, not a server' >&2; sleep 30"})
+             json={"preview_cmd": "echo 'not a server, just working' >&2; sleep 30"})
     started = start(user, repo)
     try:
         row = wait_running(user, repo, started["id"], timeout=20)
-        assert row["status"] == "failed", row
-        assert "did not accept a connection" in row["detail"]
+        assert row["status"] == "running", row
+        assert row["kind"] == "cli"
+        assert "did not accept a connection" not in row["detail"]
 
         log = user.get(
             f"/api/repos/{repo['owner']}/{repo['name']}/previews/{started['id']}/log")
         assert log.status_code == 200
-        assert "nope, not a server" in log.json()["log"]
+        assert "not a server, just working" in log.json()["log"]
     finally:
         stop(user, repo, started["id"])
 
@@ -503,3 +512,150 @@ def test_it_reports_the_port_a_preview_would_get(user, repo):
     assert config.PREVIEW_PORT_MIN <= body["next_port"] <= config.PREVIEW_PORT_MAX
     assert body["free_ports"] > 0
     assert body["preview_host"] == config.PREVIEW_HOST
+
+
+# --------------------------------------------------------------------------- #
+# not everything worth looking at is a web server
+# --------------------------------------------------------------------------- #
+
+def run_cmd(user, repo, command, timeout=25):
+    """Set a start command, run it, and wait for it to settle."""
+    res = user.put(f"/api/repos/{repo['owner']}/{repo['name']}/preview-cmd",
+                   json={"preview_cmd": command})
+    assert res.status_code == 200, res.text
+    started = start(user, repo)
+    return started, wait_running(user, repo, started["id"], timeout=timeout)
+
+
+def test_a_cli_that_exits_zero_is_finished_not_failed(user, repo):
+    """The bug this whole classification exists for.
+
+    A tool that prints and exits has done its job. Reporting it as a web server
+    that would not start — amber, next to a collapsed log — made a clean run
+    look like a crash.
+    """
+    started, row = run_cmd(user, repo, "echo 'built 3 targets'; exit 0")
+    assert row["kind"] == "cli"
+    assert row["status"] == "exited"
+    assert row["exit_code"] == 0
+    assert row["detail"] == "finished — exit 0"
+    # The old wording, and the one that caused this. Neither may come back.
+    assert "did not accept a connection" not in row["detail"]
+    assert "failed" not in row["detail"]
+
+    log = user.get(f"/api/repos/{repo['owner']}/{repo['name']}"
+                   f"/previews/{started['id']}/log").json()["log"]
+    assert "built 3 targets" in log
+
+
+def test_a_cli_that_fails_says_so_with_its_code(user, repo):
+    _, row = run_cmd(user, repo, "echo '2 tests failed' >&2; exit 2")
+    assert row["kind"] == "cli"
+    assert row["exit_code"] == 2
+    assert row["detail"] == "the command failed — exit 2"
+
+
+def test_a_long_running_cli_is_running_not_failed(user, repo, monkeypatch):
+    """A watcher never binds and never exits. It is not a broken web server."""
+    monkeypatch.setattr(config, "PREVIEW_BOOT_SECONDS", 2)
+    started, row = run_cmd(user, repo, "echo watching; sleep 30", timeout=20)
+    try:
+        assert row["kind"] == "cli"
+        assert row["status"] == "running"
+        assert "no web server" in row["detail"]
+    finally:
+        stop(user, repo, started["id"])
+
+
+def test_a_silent_portless_command_is_still_a_failure(user, repo, monkeypatch):
+    """The narrow case that is genuinely wrong: no port, no output, no exit.
+    'failed' has to keep meaning something."""
+    monkeypatch.setattr(config, "PREVIEW_BOOT_SECONDS", 2)
+    started, row = run_cmd(user, repo, "sleep 30", timeout=20)
+    try:
+        assert row["status"] == "failed"
+        assert "nothing printed" in row["detail"]
+    finally:
+        stop(user, repo, started["id"])
+
+
+def test_a_web_server_is_classified_web(user, previewable):
+    started = start(user, previewable)
+    try:
+        row = wait_running(user, previewable, started["id"])
+        assert row["kind"] == "web"
+        assert row["status"] == "running"
+    finally:
+        stop(user, previewable, started["id"])
+
+
+def test_the_proxy_explains_that_a_cli_has_no_page(user, repo, monkeypatch):
+    monkeypatch.setattr(config, "PREVIEW_BOOT_SECONDS", 2)
+    started, row = run_cmd(user, repo, "echo hello; sleep 30", timeout=20)
+    try:
+        assert row["kind"] == "cli"
+        res = user.get(f"/preview/{started['id']}/")
+        assert res.status_code == 409
+        assert "never opened a port" in res.json()["detail"]
+    finally:
+        stop(user, repo, started["id"])
+
+
+def test_watching_a_cli_keeps_it_alive(user, repo, monkeypatch):
+    """For a CLI the log is the preview, so reading it counts as using it.
+
+    Without this the idle reaper stops the very thing you are watching, because
+    idleness is measured in proxy traffic a CLI never generates.
+    """
+    monkeypatch.setattr(config, "PREVIEW_BOOT_SECONDS", 2)
+    started, row = run_cmd(user, repo, "echo tick; sleep 30", timeout=20)
+    try:
+        assert row["kind"] == "cli"
+        with cursor() as conn:
+            conn.execute("UPDATE previews SET last_seen='2000-01-01T00:00:00Z' "
+                         "WHERE id=?", (started["id"],))
+        user.get(f"/api/repos/{repo['owner']}/{repo['name']}"
+                 f"/previews/{started['id']}/log")
+        with cursor() as conn:
+            assert preview.get(conn, started["id"])["last_seen"] > "2001"
+    finally:
+        stop(user, repo, started["id"])
+
+
+def test_reading_a_web_previews_log_does_not_keep_it_alive(user, previewable):
+    """The opposite, and the reason the rule is scoped to CLIs: a web preview's
+    idleness is about the app going untouched, not about the page being open."""
+    started = start(user, previewable)
+    try:
+        wait_running(user, previewable, started["id"])
+        with cursor() as conn:
+            conn.execute("UPDATE previews SET last_seen='2000-01-01T00:00:00Z' "
+                         "WHERE id=?", (started["id"],))
+        user.get(f"/api/repos/{previewable['owner']}/{previewable['name']}"
+                 f"/previews/{started['id']}/log")
+        with cursor() as conn:
+            assert preview.get(conn, started["id"])["last_seen"] < "2001"
+    finally:
+        stop(user, previewable, started["id"])
+
+
+def test_a_fast_cli_keeps_its_exit_code(user, repo):
+    """The probe owns a starting row; the reaper must not steal the verdict.
+
+    `--help`-shaped commands exit in milliseconds. The reaper decides liveness
+    from /proc, which reads "gone" for a command that finished successfully just
+    as it does for one that crashed — so a sweep landing inside the boot window
+    used to record exit_code NULL and 'the command is no longer running',
+    throwing away the 0 that says it worked.
+    """
+    # Sweep constantly, so the race is certain rather than occasional.
+    import gitit.preview as pv
+
+    for _ in range(4):
+        started, row = run_cmd(user, repo, "echo usage: thing [options]; exit 0")
+        pv.sweep()
+        with cursor() as conn:
+            row = preview.to_json(preview.get(conn, started["id"]))
+        assert row["status"] == "exited"
+        assert row["exit_code"] == 0, row
+        assert row["detail"] == "finished — exit 0", row

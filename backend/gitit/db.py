@@ -279,6 +279,11 @@ CREATE TABLE IF NOT EXISTS previews (
     pid        INTEGER,
     -- starting | running | stopped | failed | exited
     status     TEXT NOT NULL DEFAULT 'starting',
+    -- What this turned out to be, decided by watching it rather than by asking.
+    -- pending until it either opens a port (web) or does not (cli). A CLI that
+    -- exits 0 has succeeded; reporting that as a failed web server was the bug
+    -- this column exists to fix.
+    kind       TEXT NOT NULL DEFAULT 'pending',
     detail     TEXT NOT NULL DEFAULT '',
     worktree   TEXT NOT NULL DEFAULT '',
     log_path   TEXT NOT NULL DEFAULT '',
@@ -373,6 +378,7 @@ MIGRATIONS: tuple[tuple[str, str, str], ...] = (
     ("cards", "auto_runs", "INTEGER NOT NULL DEFAULT 0"),
     ("board_columns", "open_pull", "INTEGER NOT NULL DEFAULT 0"),
     ("repos", "preview_cmd", "TEXT NOT NULL DEFAULT ''"),
+    ("previews", "kind", "TEXT NOT NULL DEFAULT 'pending'"),
 )
 
 

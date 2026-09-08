@@ -65,9 +65,20 @@ export function PreviewPage() {
   const [showing, setShowing] = useState<number | null>(null)
 
   const commandField = useRef<HTMLInputElement>(null)
+  const [editing, setEditing] = useState(false)
 
   const previews = list.data?.previews ?? []
   const configured = !!list.data?.configured
+
+  // Lifted out of the panel: the top suggestion is what Quick start runs when
+  // nothing is set up, so the page needs it before the panel is even shown.
+  const guess = useAsync(
+    () => configured
+      ? Promise.resolve(null)
+      : api.get<PreviewSuggestions>(
+          `/api/repos/${repo.owner}/${repo.name}/preview-suggestions?ref=${encodeURIComponent(ref)}`),
+    [repo.owner, repo.name, ref, configured])
+  const proposed = guess.data?.suggestions[0] ?? null
   const live = previews.filter((p) => LIVE_PREVIEW.includes(p.status))
   const running = live.find((p) => p.status === 'running')
   const anyLive = live.length > 0
@@ -86,9 +97,21 @@ export function PreviewPage() {
   const focused = previews.find((p) => p.id === showing)
     ?? running ?? live[0] ?? previews[0] ?? null
 
-  async function start() {
+  /** One press, whatever state the repo is in.
+   *
+   *  When there is no command yet but gitit has worked one out, pressing the
+   *  button saves it and starts — the command is on screen right above the
+   *  button, so this is still a person choosing to run a named thing, not
+   *  gitit running something on its own. Filling a field, saving it, and then
+   *  pressing a second button was three steps to express one intention. */
+  async function start(command?: string) {
     setBusy(true); setError(null)
     try {
+      if (command) {
+        await api.put(`/api/repos/${repo.owner}/${repo.name}/preview-cmd`,
+          { preview_cmd: command })
+        reloadRepo()
+      }
       const started = await api.post<Preview>(root, { ref })
       setShowing(started.id)
       list.reload()
@@ -117,14 +140,16 @@ export function PreviewPage() {
         <span className="grow tiny faint">
           {configured
             ? "Checks this ref out on its own and runs the repository's start command."
-            : 'Needs a start command first — one line, below.'}
+            : proposed
+              ? 'Nothing set up yet — Quick start will use what gitit found.'
+              : 'Needs a start command first — one line, below.'}
         </span>
         {/* Never a disabled primary button here. One that cannot be pressed and
-            does not say why reads as broken, which is exactly how this landed
-            the first time. Unconfigured, it points at the field instead. */}
-        {configured
+            does not say why reads as broken, which is how this first landed. */}
+        {configured || proposed
           ? (
-            <button className="btn primary" onClick={start} disabled={busy}>
+            <button className="btn primary" disabled={busy}
+              onClick={() => start(configured ? undefined : proposed?.command)}>
               {busy ? <Spinner /> : <Icon name="run" size={13} />} Quick start
             </button>
           ) : (
@@ -136,12 +161,29 @@ export function PreviewPage() {
 
       {error && <Alert>{error}</Alert>}
 
-      {!configured
-        ? <StartCommand repo={repo} refName={ref} inputRef={commandField} autoFocus
+      {/* What the button is about to run, before it runs it. One press is only
+          fair if the thing it will do is legible without pressing it. */}
+      {!configured && proposed && (
+        <div className="proposed">
+          <div>
+            <span className="mono">{proposed.command}</span>
+            <div className="tiny faint">{proposed.why}</div>
+          </div>
+          <span className="grow" />
+          <button className="btn sm ghost" onClick={() => setEditing(true)}>
+            Use a different command
+          </button>
+        </div>
+      )}
+
+      {!configured && (editing || !proposed)
+        ? <StartCommand repo={repo} refName={ref} inputRef={commandField}
+            autoFocus={!proposed} startOnSave={start}
             onSaved={() => { reloadRepo(); list.reload() }} />
         : focused
           ? <Pane preview={focused} onStop={() => stop(focused.id)}
               owner={repo.owner} name={repo.name} />
+          : !configured ? null
           : <Empty title="Nothing running"
               hint={`Pick a ref and press Quick start. Up to ${list.data?.max} at a time.`} />}
 
@@ -166,8 +208,8 @@ export function PreviewPage() {
                     {p.detail ? ` · ${p.detail}` : ''}
                   </div>
                 </div>
-                <span className={`badge ${TONE[p.status] ?? 'plain'}`}>
-                  <span className="dot-ind" />{p.status}
+                <span className={`badge ${label(p).tone}`}>
+                  <span className="dot-ind" />{label(p).text}
                 </span>
                 {LIVE_PREVIEW.includes(p.status) && (
                   <button className="btn sm danger" onClick={() => stop(p.id)}>Stop</button>
@@ -188,20 +230,41 @@ export function PreviewPage() {
 
 /* ---------- the app itself ---------- */
 
+/** What to call a preview in its own words.
+ *
+ *  A command that exits 0 has succeeded, and "exited" in amber next to a
+ *  collapsed log made a clean CLI run read as a crash. The status alone was
+ *  never enough — it takes the kind and the exit code together. */
+function label(p: Preview): { text: string; tone: string } {
+  if (p.status === 'exited') {
+    if (p.exit_code === 0) return { text: 'finished', tone: 'green' }
+    return { text: `failed · exit ${p.exit_code}`, tone: 'red' }
+  }
+  if (p.status === 'running' && p.kind === 'cli') return { text: 'running', tone: 'cyan' }
+  return { text: p.status, tone: TONE[p.status] ?? 'plain' }
+}
+
 function Pane({ preview, owner, name, onStop }:
   { preview: Preview; owner: string; name: string; onStop: () => void }) {
   const [nonce, setNonce] = useState(0)
-  const running = preview.status === 'running'
+  const live = LIVE_PREVIEW.includes(preview.status)
+  const servesPages = preview.kind === 'web' && preview.status === 'running'
+  // No page to show and none coming: the output is the preview, not a footnote.
+  const outputIsTheView = preview.kind === 'cli' || (!live && preview.kind !== 'web')
+  const tag = label(preview)
 
   return (
     <div className="panel">
       <div className="panel-head">
-        <span className={`badge ${TONE[preview.status] ?? 'plain'}`}>
-          <span className="dot-ind" />{preview.status}
+        <span className={`badge ${tag.tone}`}>
+          <span className="dot-ind" />{tag.text}
         </span>
         <span className="mono tiny">{preview.ref}</span>
+        {preview.kind === 'cli' && (
+          <span className="tiny faint">command output</span>
+        )}
         <span className="grow" />
-        {running && (
+        {servesPages && (
           <>
             <button className="btn sm ghost" title="Reload the app"
               onClick={() => setNonce((n) => n + 1)}>
@@ -214,43 +277,53 @@ function Pane({ preview, owner, name, onStop }:
             </a>
           </>
         )}
-        {LIVE_PREVIEW.includes(preview.status) && (
-          <button className="btn sm danger" onClick={onStop}>Stop</button>
-        )}
+        {live && <button className="btn sm danger" onClick={onStop}>Stop</button>}
       </div>
 
       {preview.status === 'starting' && (
         <div className="loading" style={{ padding: 28 }}>
-          <Spinner /> <span style={{ marginLeft: 8 }}>waiting for it to listen…</span>
+          <Spinner /> <span style={{ marginLeft: 8 }}>starting…</span>
         </div>
       )}
 
-      {running && (
+      {servesPages && (
         <iframe key={nonce} className="preview-frame" src={preview.url}
           title={`${owner}/${name} at ${preview.ref}`} />
       )}
 
-      {!LIVE_PREVIEW.includes(preview.status) && (
+      {/* Only a genuine problem gets an alert. A command that ran and finished
+          is reported by the badge and its output, not by a red box. */}
+      {preview.status === 'failed' && (
         <div className="panel-body">
-          <Alert kind={preview.status === 'stopped' ? 'warn' : 'error'}>
-            {preview.detail || `This preview is ${preview.status}.`}
-          </Alert>
+          <Alert>{preview.detail || 'This preview failed.'}</Alert>
+        </div>
+      )}
+      {preview.status === 'stopped' && (
+        <div className="panel-body">
+          <Alert kind="warn">{preview.detail || 'This preview was stopped.'}</Alert>
         </div>
       )}
 
-      <Log owner={owner} name={name} preview={preview} />
+      <Log owner={owner} name={name} preview={preview} primary={outputIsTheView} />
     </div>
   )
 }
 
 /* ---------- what the command printed ---------- */
 
-function Log({ owner, name, preview }:
-  { owner: string; name: string; preview: Preview }) {
-  // Open by default when there is nothing to look at but the log.
-  const [open, setOpen] = useState(!LIVE_PREVIEW.includes(preview.status))
+function Log({ owner, name, preview, primary = false }:
+  { owner: string; name: string; preview: Preview
+    /** This preview has no page, so the output is the main view: shown open,
+     *  full height, with no toggle to find first. */
+    primary?: boolean }) {
+  const [open, setOpen] = useState(primary || !LIVE_PREVIEW.includes(preview.status))
   const [text, setText] = useState('')
   const box = useRef<HTMLPreElement>(null)
+
+  // A preview can be classified after the pane first renders — a command that
+  // turns out to be a CLI arrives as 'pending' — so opening once at mount is
+  // not enough.
+  useEffect(() => { if (primary) setOpen(true) }, [primary])
 
   const path = `/api/repos/${owner}/${name}/previews/${preview.id}/log`
   const pull = useCallback(async () => {
@@ -273,10 +346,12 @@ function Log({ owner, name, preview }:
   }, [text])
 
   return (
-    <div className="preview-log">
-      <button className="btn sm ghost" onClick={() => setOpen(!open)}>
-        <Icon name="chevron" size={12} /> {open ? 'Hide' : 'Show'} output
-      </button>
+    <div className={`preview-log${primary ? ' primary' : ''}`}>
+      {!primary && (
+        <button className="btn sm ghost" onClick={() => setOpen(!open)}>
+          <Icon name="chevron" size={12} /> {open ? 'Hide' : 'Show'} output
+        </button>
+      )}
       {open && (
         <pre className="log-box mono" ref={box}>{text || 'no output yet'}</pre>
       )}
@@ -286,18 +361,22 @@ function Log({ owner, name, preview }:
 
 /* ---------- the command ---------- */
 
-function StartCommand({ repo, refName, onSaved, collapsed = false, inputRef, autoFocus }:
+function StartCommand({ repo, refName, onSaved, collapsed = false, inputRef,
+                       autoFocus, startOnSave }:
   { repo: { owner: string; name: string; preview_cmd?: string }
     refName: string; onSaved: () => void; collapsed?: boolean
-    inputRef?: React.RefObject<HTMLInputElement>; autoFocus?: boolean }) {
+    inputRef?: React.RefObject<HTMLInputElement>; autoFocus?: boolean
+    /** Setting a command for the first time is always because you want to run
+     *  it, so Save runs it. Editing an existing one just saves. */
+    startOnSave?: (command: string) => Promise<void> }) {
   const [open, setOpen] = useState(!collapsed)
   const [value, setValue] = useState(repo.preview_cmd ?? '')
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const dirty = value !== (repo.preview_cmd ?? '')
 
-  // Only worth asking once the panel is open, and it re-asks per ref: a branch
-  // that added a package.json should be suggested a different command.
+  // Re-asks per ref: a branch that added a package.json deserves a different
+  // suggestion from the one main got.
   const guess = useAsync(
     () => open
       ? api.get<PreviewSuggestions>(
@@ -308,8 +387,12 @@ function StartCommand({ repo, refName, onSaved, collapsed = false, inputRef, aut
   async function save() {
     setSaving(true); setError('')
     try {
-      await api.put(`/api/repos/${repo.owner}/${repo.name}/preview-cmd`,
-        { preview_cmd: value })
+      if (startOnSave) {
+        await startOnSave(value)
+      } else {
+        await api.put(`/api/repos/${repo.owner}/${repo.name}/preview-cmd`,
+          { preview_cmd: value })
+      }
       onSaved()
     } catch (e: any) {
       setError(e.message)
@@ -345,7 +428,7 @@ function StartCommand({ repo, refName, onSaved, collapsed = false, inputRef, aut
             onChange={(e) => setValue(e.target.value)}
             onKeyDown={(e) => { if (e.key === 'Enter' && dirty && !saving) save() }} />
           <button className="btn primary" disabled={!dirty || saving} onClick={save}>
-            {saving ? <Spinner /> : 'Save'}
+            {saving ? <Spinner /> : startOnSave ? 'Save and start' : 'Save'}
           </button>
         </div>
         {error && <Alert>{error}</Alert>}
