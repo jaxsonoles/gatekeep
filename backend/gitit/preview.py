@@ -21,6 +21,7 @@ Three properties are load-bearing:
 from __future__ import annotations
 
 import calendar
+import json
 import os
 import re
 import shutil
@@ -35,6 +36,7 @@ from pathlib import Path
 from typing import Any
 
 from . import config, gitcmd
+from .gitcmd import GitError, list_tree, run
 from .db import cursor, now
 from .worker import BANNED_ENV
 
@@ -145,6 +147,26 @@ def _allocate_port(conn: sqlite3.Connection) -> int:
             return port
     raise RuntimeError(
         f"no free port in {config.PREVIEW_PORT_MIN}-{config.PREVIEW_PORT_MAX}")
+
+
+def next_free_port() -> int | None:
+    """The port a preview started right now would get. Informational only —
+    nothing is reserved, and by the time anyone acts on it the answer may have
+    changed, which is exactly why the real allocation happens at start."""
+    with cursor() as conn:
+        try:
+            return _allocate_port(conn)
+        except RuntimeError:
+            return None
+
+
+def free_port_count() -> int:
+    with cursor() as conn:
+        taken = {r["port"] for r in conn.execute(
+            f"SELECT port FROM previews WHERE status IN ({','.join('?' * len(LIVE))})",
+            LIVE)}
+    return sum(1 for p in range(config.PREVIEW_PORT_MIN, config.PREVIEW_PORT_MAX + 1)
+               if p not in taken and _port_free(p))
 
 
 def _accepting(port: int) -> bool:
@@ -583,6 +605,165 @@ class Reaper:
             except Exception as exc:              # noqa: BLE001 - keep the loop alive
                 print(f"[gitit] preview reaper error: {exc}")
             self._stop.wait(config.PREVIEW_REAP_SECONDS)
+
+
+# --------------------------------------------------------------------------- #
+# suggesting a start command
+# --------------------------------------------------------------------------- #
+#
+# gitit reads the ref and proposes a command, because writing one by hand is
+# where this feature actually goes wrong: people forget to bind $PORT.
+#
+# The rule that shapes all of it: **a suggestion is built from gitit's own
+# templates, never assembled out of repository text.** A branch's files are
+# data (global rule 3), and the thing being composed here is a shell command a
+# human is one click from saving as host execution. So detection reads *facts*
+# — does package.json exist, what are its script names, does the entry file
+# mention --port — and the only repo-derived values that ever reach a command
+# are single tokens matched against _SAFE_*, which cannot contain a space, a
+# quote, or a shell metacharacter. Nothing is ever copied verbatim: notably not
+# the README's own "how to run" block, which is the most tempting signal here
+# and the one that would hand a branch author a command line.
+
+# Deliberately stricter than either ecosystem allows. A name that does not fit
+# is dropped, not escaped — a suggestion is a convenience, and there is no
+# convenience worth a quoting bug on this path.
+_SAFE_SCRIPT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$")
+_SAFE_MODULE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
+
+# Enough to read a manifest, not enough to be a denial of service.
+_PEEK_BYTES = 64 * 1024
+_MAX_ROOT_DIRS = 24
+
+
+def _peek(git_dir: Path, ref: str, path: str) -> str:
+    """Read a small text file out of the bare repo. '' when it is missing,
+    binary, or too big to be the manifest we were hoping for."""
+    try:
+        raw = run(git_dir, "cat-file", "blob", f"{ref}:{path}", text=False)
+    except GitError:
+        return ""
+    if len(raw) > _PEEK_BYTES or b"\0" in raw[:4000]:
+        return ""
+    return raw.decode("utf-8", "replace")
+
+
+def _node_candidates(git_dir: Path, ref: str) -> list[dict[str, str]]:
+    body = _peek(git_dir, ref, "package.json")
+    if not body:
+        return []
+    try:
+        pkg = json.loads(body)
+    except ValueError:
+        return []
+    scripts = pkg.get("scripts")
+    if not isinstance(scripts, dict):
+        return []
+
+    # The script's *text* classifies it and is then thrown away; only its name
+    # can reach the command, and only after _SAFE_SCRIPT.
+    def flavour(name: str) -> str:
+        text = scripts.get(name)
+        text = text.lower() if isinstance(text, str) else ""
+        for tool in ("vite", "next", "react-scripts", "astro", "nuxt"):
+            if tool in text:
+                return tool
+        return ""
+
+    out = []
+    for name in ("dev", "start", "serve", "preview"):
+        if name not in scripts or not _SAFE_SCRIPT.match(name):
+            continue
+        tool = flavour(name)
+        if tool in ("vite", "astro", "nuxt"):
+            cmd = f"npm run {name} -- --host $HOST --port $PORT"
+            why = f"package.json runs {tool} in “{name}”"
+        elif tool == "next":
+            cmd = f"npm run {name} -- -H $HOST -p $PORT"
+            why = f"package.json runs Next.js in “{name}”"
+        elif tool == "react-scripts":
+            cmd = f"HOST=$HOST PORT=$PORT npm run {name}"
+            why = f"package.json runs react-scripts in “{name}”; it reads $PORT"
+        else:
+            cmd = f"npm run {name}"
+            why = (f"package.json has a “{name}” script — check it binds $PORT, "
+                   f"gitit could not tell from the script itself")
+        out.append({"command": cmd, "why": why})
+    return out
+
+
+def _python_candidates(git_dir: Path, ref: str,
+                       names: dict[str, str]) -> list[dict[str, str]]:
+    out: list[dict[str, str]] = []
+
+    if "manage.py" in names:
+        out.append({"command": "python3 manage.py runserver $HOST:$PORT",
+                    "why": "manage.py at the root — Django's own dev server"})
+
+    # A package with __main__.py is runnable as `python -m <pkg>`, which is the
+    # shape sample-app uses and a very common one for stdlib-only apps.
+    dirs = [n for n, t in names.items() if t == "dir"][:_MAX_ROOT_DIRS]
+    for name in dirs:
+        if not _SAFE_MODULE.match(name):
+            continue
+        entry = _peek(git_dir, ref, f"{name}/__main__.py")
+        if not entry:
+            continue
+        # Whether the flags exist is a fact about the file; the flag spellings
+        # below are gitit's, not the file's.
+        flags = ""
+        if "--host" in entry:
+            flags += " --host $HOST"
+        if "--port" in entry:
+            flags += " --port $PORT"
+        why = (f"{name}/__main__.py is runnable with python -m"
+               + (f", and takes{flags.replace(' $HOST', '').replace(' $PORT', '')}"
+                  if flags else " — check how it takes a port"))
+        out.append({"command": f"python3 -m {name}{flags}", "why": why})
+    return out
+
+
+def _asgi_candidates(git_dir: Path, ref: str,
+                     names: dict[str, str]) -> list[dict[str, str]]:
+    for module in ("main", "app", "server"):
+        body = _peek(git_dir, ref, f"{module}.py")
+        if not body:
+            continue
+        if "FastAPI(" in body or "APIRouter(" in body:
+            return [{"command": f"uvicorn {module}:app --host $HOST --port $PORT",
+                     "why": f"{module}.py builds a FastAPI app"}]
+        if "Flask(" in body:
+            return [{"command": f"flask --app {module} run --host $HOST --port $PORT",
+                     "why": f"{module}.py builds a Flask app"}]
+    return []
+
+
+def suggest_commands(git_dir: Path, ref: str) -> list[dict[str, str]]:
+    """Ranked start commands for this ref, best guess first.
+
+    Every one is gitit's own template. Nothing here executes anything, reads
+    outside the bare repo, or copies a string out of the repository.
+    """
+    try:
+        entries = list_tree(git_dir, ref, "")
+    except GitError:
+        return []
+    names = {e["name"]: e["type"] for e in entries}
+
+    out = _node_candidates(git_dir, ref)
+    out += _python_candidates(git_dir, ref, names)
+    out += _asgi_candidates(git_dir, ref, names)
+
+    if "index.html" in names and not out:
+        out.append({"command": "python3 -m http.server $PORT --bind $HOST",
+                    "why": "index.html at the root and no build step in sight"})
+
+    seen, unique = set(), []
+    for c in out:
+        if c["command"] not in seen:
+            seen.add(c["command"])
+            unique.append(c)
+    return unique[:5]
 
 
 # --------------------------------------------------------------------------- #

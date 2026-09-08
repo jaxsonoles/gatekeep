@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { LIVE_PREVIEW, Preview, PreviewList, Repo, api } from '../../lib/api'
+import { LIVE_PREVIEW, Preview, PreviewList, PreviewSuggestions, Repo, api } from '../../lib/api'
 import { useAsync } from '../../lib/useAsync'
 import { useRepo } from '../../components/RepoLayout'
 import { RefPicker } from '../../components/RefPicker'
@@ -11,13 +11,6 @@ const TONE: Record<string, string> = {
   starting: 'cyan', running: 'green', failed: 'red', exited: 'amber', stopped: 'plain',
 }
 
-/** One click to a working command for the stacks this box actually runs. Every
- *  one binds $PORT and $HOST, which is the only part people get wrong. */
-const SUGGESTIONS = [
-  'npm run dev -- --host $HOST --port $PORT',
-  'python3 -m http.server $PORT --bind $HOST',
-  'uvicorn app:app --host $HOST --port $PORT',
-]
 
 /** Start `ref` and go watch it. Lives here rather than in ui.tsx because it is
  *  the same action as the button on the preview page, and there should be one
@@ -144,7 +137,7 @@ export function PreviewPage() {
       {error && <Alert>{error}</Alert>}
 
       {!configured
-        ? <StartCommand repo={repo} inputRef={commandField} autoFocus
+        ? <StartCommand repo={repo} refName={ref} inputRef={commandField} autoFocus
             onSaved={() => { reloadRepo(); list.reload() }} />
         : focused
           ? <Pane preview={focused} onStop={() => stop(focused.id)}
@@ -186,7 +179,8 @@ export function PreviewPage() {
       )}
 
       {configured && (
-        <StartCommand repo={repo} onSaved={() => { reloadRepo(); list.reload() }} collapsed />
+        <StartCommand repo={repo} refName={ref} collapsed
+          onSaved={() => { reloadRepo(); list.reload() }} />
       )}
     </div>
   )
@@ -292,15 +286,24 @@ function Log({ owner, name, preview }:
 
 /* ---------- the command ---------- */
 
-function StartCommand({ repo, onSaved, collapsed = false, inputRef, autoFocus }:
+function StartCommand({ repo, refName, onSaved, collapsed = false, inputRef, autoFocus }:
   { repo: { owner: string; name: string; preview_cmd?: string }
-    onSaved: () => void; collapsed?: boolean
+    refName: string; onSaved: () => void; collapsed?: boolean
     inputRef?: React.RefObject<HTMLInputElement>; autoFocus?: boolean }) {
   const [open, setOpen] = useState(!collapsed)
   const [value, setValue] = useState(repo.preview_cmd ?? '')
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const dirty = value !== (repo.preview_cmd ?? '')
+
+  // Only worth asking once the panel is open, and it re-asks per ref: a branch
+  // that added a package.json should be suggested a different command.
+  const guess = useAsync(
+    () => open
+      ? api.get<PreviewSuggestions>(
+          `/api/repos/${repo.owner}/${repo.name}/preview-suggestions?ref=${encodeURIComponent(refName)}`)
+      : Promise.resolve(null),
+    [repo.owner, repo.name, refName, open])
 
   async function save() {
     setSaving(true); setError('')
@@ -346,17 +349,41 @@ function StartCommand({ repo, onSaved, collapsed = false, inputRef, autoFocus }:
           </button>
         </div>
         {error && <Alert>{error}</Alert>}
-        {!value && (
-          <div className="row wrap tiny" style={{ gap: 6, marginTop: 8 }}>
-            <span className="faint">Common ones:</span>
-            {SUGGESTIONS.map((s) => (
-              <button key={s} className="btn sm ghost mono" onClick={() => setValue(s)}>
-                {s}
+
+        {guess.loading && <div className="tiny faint" style={{ marginTop: 8 }}>
+          <Spinner /> <span style={{ marginLeft: 6 }}>reading {refName}…</span>
+        </div>}
+
+        {guess.data && guess.data.suggestions.length > 0 && (
+          <div className="suggestions">
+            <div className="tiny faint">
+              From <span className="mono">{refName}</span> — click one to fill it in:
+            </div>
+            {guess.data.suggestions.map((s) => (
+              <button key={s.command} className="suggestion"
+                onClick={() => { setValue(s.command); inputRef?.current?.focus() }}>
+                <span className="mono">{s.command}</span>
+                <span className="tiny faint">{s.why}</span>
               </button>
             ))}
           </div>
         )}
-        <p className="tiny faint" style={{ marginBottom: 0 }}>
+
+        {guess.data && guess.data.suggestions.length === 0 && (
+          <p className="tiny faint" style={{ marginTop: 10, marginBottom: 0 }}>
+            Nothing on <span className="mono">{refName}</span> told gitit how this
+            starts — no package.json script, no runnable module, no manage.py. Write
+            the command you would type, with <span className="mono">$PORT</span> in
+            place of the port.
+          </p>
+        )}
+        <p className="tiny faint" style={{ marginBottom: 0, marginTop: 12 }}>
+          {guess.data?.next_port
+            ? <>gitit picks the port when you press Quick start — right now it would
+                be <span className="mono">{guess.data.next_port}</span>, with{' '}
+                {guess.data.free_ports} free on{' '}
+                <span className="mono">{guess.data.preview_host}</span>. </>
+            : null}
           Arbitrary shell on this machine, so only you can set it and only you can
           press Quick start — no agent token reaches either.
         </p>

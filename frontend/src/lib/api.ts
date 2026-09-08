@@ -231,6 +231,20 @@ export interface PreviewList {
 
 export const LIVE_PREVIEW: PreviewStatus[] = ['starting', 'running']
 
+/** A start command gitit worked out from the ref, with what gave it away.
+ *  Always built from gitit's own templates — never assembled out of repo text,
+ *  because saving one is a click away from host execution. */
+export interface PreviewSuggestion { command: string; why: string }
+
+export interface PreviewSuggestions {
+  ref: string
+  suggestions: PreviewSuggestion[]
+  /** The port a preview started right now would land on. Nothing is reserved. */
+  next_port: number | null
+  free_ports: number
+  preview_host: string
+}
+
 /* ---------- kanban ---------- */
 
 export interface Board { id: number; repo_id: number; name: string; created_at: string }

@@ -79,6 +79,33 @@ def set_preview_cmd(owner: str, name: str, body: PreviewCmdBody,
 # previews
 # --------------------------------------------------------------------------- #
 
+@router.get("/api/repos/{owner}/{name}/preview-suggestions")
+def preview_suggestions(owner: str, name: str, ref: str = "",
+                        actor: Actor = Depends(require_human),
+                        conn: sqlite3.Connection = Depends(get_db)):
+    """Start commands gitit would try for this ref, and the port one would get.
+
+    Human-only for the same reason the command itself is: this reads a ref's
+    manifests and composes shell, and the answer is one click from being saved
+    as host execution. Suggestions come from gitit's own templates — see the
+    note over preview.suggest_commands — so a branch cannot write its own
+    command line into this response.
+    """
+    repo = _repo(conn, owner, name, actor)
+    ref = ref or repo["default_branch"]
+    if not gitcmd.REF_RE.match(ref):
+        raise HTTPException(status_code=400, detail="invalid ref")
+    gd = gitcmd.repo_path(repo["owner_name"], repo["name"])
+    suggestions = [] if gitcmd.is_empty(gd) else preview.suggest_commands(gd, ref)
+    return {
+        "ref": ref,
+        "suggestions": suggestions,
+        "next_port": preview.next_free_port(),
+        "free_ports": preview.free_port_count(),
+        "preview_host": config.PREVIEW_HOST,
+    }
+
+
 @router.get("/api/repos/{owner}/{name}/previews")
 def list_previews(owner: str, name: str, actor: Actor = Depends(require_human),
                   conn: sqlite3.Connection = Depends(get_db)):

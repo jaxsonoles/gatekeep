@@ -265,15 +265,29 @@ view, and on the Preview tab. Press it and gitit checks that ref out on its own
 and runs the repository's start command against it, so you can look at the
 application the way a person would instead of reading the diff and guessing.
 
-Set the command once, on the Preview tab:
+You set the command once, on the Preview tab — and gitit proposes it for you. It
+reads the ref you picked and offers what it found, with what gave it away:
 
 ```
 python3 -m sampleapp --host $HOST --port $PORT
+  sampleapp/__main__.py is runnable with python -m, and takes --host --port
 ```
 
-`$PORT` and `$HOST` are handed to the command. Bind them and nothing else — a
-server on a hardcoded port is one gitit cannot reach, which is the only way to
-get this wrong.
+It knows `package.json` scripts (and that Vite wants `--port` while Next wants
+`-p`), a package with `__main__.py`, `manage.py`, a FastAPI or Flask module, and
+a plain `index.html`. Click one to fill the field in, then Save.
+
+`$PORT` and `$HOST` are handed to the command; gitit picks a free port from its
+range at start time and tells you which one it would use. Binding them is the
+only requirement — a server on a hardcoded port is one gitit cannot reach, and
+it is the only way to get this wrong, which is why every suggestion binds them.
+
+A suggestion is always built from gitit's **own** templates. Detection reads
+facts about the ref — a file exists, a manifest has this key — and the only
+repo-derived values that reach a command are single bare tokens like a script or
+package name. Nothing is copied out of the repository, least of all the README's
+own "how to run" block: composing shell out of text a branch author wrote, one
+click from Save, is the one thing this must not do.
 
 The app is then served at `/preview/<id>/` on gitit's own address, embedded in
 the page and openable in a tab. Absolute paths work: a request for `/style.css`
@@ -399,7 +413,7 @@ settings, and the worker is off in the shipped copy.
 cd backend && .venv/bin/python -m pytest
 ```
 
-242 tests, ~90 seconds, no network and no tokens spent — the coding-agent CLI is
+253 tests, ~90 seconds, no network and no tokens spent — the coding-agent CLI is
 replaced by a stub that speaks the same stream-json protocol, so the whole
 worker pipeline (worktree, streaming, commit, card movement, cleanup) is covered
 without calling a model.

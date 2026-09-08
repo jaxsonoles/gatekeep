@@ -760,3 +760,14 @@ button, input, select, textarea { font: inherit; color: inherit; }
   color: var(--accent-light); text-align: left;
 }
 .linkish:hover { text-decoration: underline; }
+
+/* One-click start commands gitit worked out from the ref. */
+.suggestions { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
+.suggestion {
+  display: flex; flex-direction: column; gap: 3px; align-items: flex-start;
+  width: 100%; text-align: left; cursor: pointer; font: inherit;
+  padding: 8px 10px; border: 1px solid var(--border);
+  background: var(--surface-3); color: var(--text-dim);
+}
+.suggestion:hover { background: var(--hover); border-color: var(--border-strong); }
+.suggestion .mono { color: var(--accent-light); }
