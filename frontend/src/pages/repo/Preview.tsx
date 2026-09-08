@@ -11,6 +11,14 @@ const TONE: Record<string, string> = {
   starting: 'cyan', running: 'green', failed: 'red', exited: 'amber', stopped: 'plain',
 }
 
+/** One click to a working command for the stacks this box actually runs. Every
+ *  one binds $PORT and $HOST, which is the only part people get wrong. */
+const SUGGESTIONS = [
+  'npm run dev -- --host $HOST --port $PORT',
+  'python3 -m http.server $PORT --bind $HOST',
+  'uvicorn app:app --host $HOST --port $PORT',
+]
+
 /** Start `ref` and go watch it. Lives here rather than in ui.tsx because it is
  *  the same action as the button on the preview page, and there should be one
  *  of it — Branches and Code both mount this. */
@@ -21,12 +29,19 @@ export function QuickStartButton({ repo, refName, size = '' }:
   const base = `/${repo.owner}/${repo.name}`
   const to = `${base}/preview?ref=${encodeURIComponent(refName)}`
 
-  // No command yet, or not the owner: the page can explain, a button cannot.
-  if (!repo.preview_cmd) {
+  // The field is owner-only in the payload, so undefined means "not yours" and
+  // '' means "yours, not set up yet". Offering a button that 403s is worse than
+  // not offering one.
+  if (repo.preview_cmd === undefined) return null
+
+  // Not set up yet. Say so on the button — the previous version showed "Quick
+  // start" here too, which is how you end up looking at a control that does
+  // something other than what it is named.
+  if (repo.preview_cmd === '') {
     return (
       <button className={`btn ${size}`.trim()} onClick={() => navigate(to)}
-        title="Set a start command for this repository">
-        <Icon name="preview" size={12} /> Quick start
+        title="This repository has no start command yet">
+        <Icon name="preview" size={12} /> Set up preview
       </button>
     )
   }
@@ -56,7 +71,10 @@ export function PreviewPage() {
   const [error, setError] = useState<string | null>(null)
   const [showing, setShowing] = useState<number | null>(null)
 
+  const commandField = useRef<HTMLInputElement>(null)
+
   const previews = list.data?.previews ?? []
+  const configured = !!list.data?.configured
   const live = previews.filter((p) => LIVE_PREVIEW.includes(p.status))
   const running = live.find((p) => p.status === 'running')
   const anyLive = live.length > 0
@@ -104,23 +122,35 @@ export function PreviewPage() {
       <div className="filebar">
         <RefPicker repo={repo} value={ref} onChange={setRef} />
         <span className="grow tiny faint">
-          Checks this ref out on its own and runs the repository's start command.
+          {configured
+            ? "Checks this ref out on its own and runs the repository's start command."
+            : 'Needs a start command first — one line, below.'}
         </span>
-        <button className="btn primary" onClick={start}
-          disabled={busy || !list.data?.configured}>
-          {busy ? <Spinner /> : <Icon name="run" size={13} />} Quick start
-        </button>
+        {/* Never a disabled primary button here. One that cannot be pressed and
+            does not say why reads as broken, which is exactly how this landed
+            the first time. Unconfigured, it points at the field instead. */}
+        {configured
+          ? (
+            <button className="btn primary" onClick={start} disabled={busy}>
+              {busy ? <Spinner /> : <Icon name="run" size={13} />} Quick start
+            </button>
+          ) : (
+            <button className="btn primary" onClick={() => commandField.current?.focus()}>
+              <Icon name="settings" size={13} /> Set a start command
+            </button>
+          )}
       </div>
 
       {error && <Alert>{error}</Alert>}
 
-      {!list.data?.configured
-        ? <StartCommand repo={repo} onSaved={() => { reloadRepo(); list.reload() }} />
+      {!configured
+        ? <StartCommand repo={repo} inputRef={commandField} autoFocus
+            onSaved={() => { reloadRepo(); list.reload() }} />
         : focused
           ? <Pane preview={focused} onStop={() => stop(focused.id)}
               owner={repo.owner} name={repo.name} />
           : <Empty title="Nothing running"
-              hint={`Pick a ref and press Quick start. Up to ${list.data.max} at a time.`} />}
+              hint={`Pick a ref and press Quick start. Up to ${list.data?.max} at a time.`} />}
 
       {previews.length > 1 && (
         <div className="panel">
@@ -155,7 +185,7 @@ export function PreviewPage() {
         </div>
       )}
 
-      {list.data?.configured && (
+      {configured && (
         <StartCommand repo={repo} onSaved={() => { reloadRepo(); list.reload() }} collapsed />
       )}
     </div>
@@ -262,9 +292,10 @@ function Log({ owner, name, preview }:
 
 /* ---------- the command ---------- */
 
-function StartCommand({ repo, onSaved, collapsed = false }:
+function StartCommand({ repo, onSaved, collapsed = false, inputRef, autoFocus }:
   { repo: { owner: string; name: string; preview_cmd?: string }
-    onSaved: () => void; collapsed?: boolean }) {
+    onSaved: () => void; collapsed?: boolean
+    inputRef?: React.RefObject<HTMLInputElement>; autoFocus?: boolean }) {
   const [open, setOpen] = useState(!collapsed)
   const [value, setValue] = useState(repo.preview_cmd ?? '')
   const [saving, setSaving] = useState(false)
@@ -306,13 +337,25 @@ function StartCommand({ repo, onSaved, collapsed = false }:
         </p>
         <div className="row" style={{ gap: 8 }}>
           <input className="input mono grow" value={value} spellCheck={false}
+            ref={inputRef} autoFocus={autoFocus}
             placeholder="python3 -m sampleapp --host $HOST --port $PORT"
-            onChange={(e) => setValue(e.target.value)} />
+            onChange={(e) => setValue(e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Enter' && dirty && !saving) save() }} />
           <button className="btn primary" disabled={!dirty || saving} onClick={save}>
             {saving ? <Spinner /> : 'Save'}
           </button>
         </div>
         {error && <Alert>{error}</Alert>}
+        {!value && (
+          <div className="row wrap tiny" style={{ gap: 6, marginTop: 8 }}>
+            <span className="faint">Common ones:</span>
+            {SUGGESTIONS.map((s) => (
+              <button key={s} className="btn sm ghost mono" onClick={() => setValue(s)}>
+                {s}
+              </button>
+            ))}
+          </div>
+        )}
         <p className="tiny faint" style={{ marginBottom: 0 }}>
           Arbitrary shell on this machine, so only you can set it and only you can
           press Quick start — no agent token reaches either.
