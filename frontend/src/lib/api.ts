@@ -82,13 +82,18 @@ export interface Repo {
   id: number; name: string; owner: string; full_name: string
   description: string; default_branch: string
   is_private: boolean; agent_write: boolean; agent_approval: boolean
+  /** Listed under Community Tools. Owner-set, never while private. */
+  published: boolean; topics: string[]
   /** Owner-only: absent for anyone else, since it can name local paths. */
+
   verify_cmd?: string
   /** Owner-only, same reason. How Quick start launches this repo. */
   preview_cmd?: string
   created_at: string; updated_at: string
   stars: number; open_issues: number; open_pulls: number; card_count: number
-  empty: boolean; last_commit: Commit | null
+  /** Null in a light listing (the catalog), which skips the git calls. */
+  empty: boolean | null; last_commit: Commit | null
+
   starred?: boolean
   branches?: Branch[]; tags?: Tag[]
   commit_count?: number; size_bytes?: number

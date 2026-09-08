@@ -49,10 +49,16 @@ CREATE TABLE IF NOT EXISTS repos (
     -- verify_cmd: arbitrary host execution, so human-only to set. $PORT is in
     -- the environment; binding anything else makes the preview unreachable.
     preview_cmd    TEXT NOT NULL DEFAULT '',
+    -- Listed under Community Tools. Opt-in, and human-only to set: publishing
+    -- is what lets another account quick-start this repo, so it widens who may
+    -- execute its start command. Never true while is_private is.
+    published      INTEGER NOT NULL DEFAULT 0,
+    topics         TEXT NOT NULL DEFAULT '',    -- comma-joined, normalised
     created_at     TEXT NOT NULL,
     updated_at     TEXT NOT NULL,
     UNIQUE (owner_id, name)
 );
+
 
 CREATE TABLE IF NOT EXISTS stars (
     user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -386,7 +392,10 @@ MIGRATIONS: tuple[tuple[str, str, str], ...] = (
     ("previews", "kind", "TEXT NOT NULL DEFAULT 'pending'"),
     ("users", "disabled", "INTEGER NOT NULL DEFAULT 0"),
     ("users", "must_change_password", "INTEGER NOT NULL DEFAULT 0"),
+    ("repos", "published", "INTEGER NOT NULL DEFAULT 0"),
+    ("repos", "topics", "TEXT NOT NULL DEFAULT ''"),
 )
+
 
 
 

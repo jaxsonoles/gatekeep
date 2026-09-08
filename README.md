@@ -371,6 +371,21 @@ its neighbours publish.
 Admin means one thing — managing accounts. It does not grant a read on anyone
 else's private repo, and it is not something an agent token can carry.
 
+### Community Tools
+
+Readable is not the same as recommended. **Community** in the top bar lists
+only the repos their owners chose to publish — *Settings → Community Tools*,
+with up to eight topics to file it under. A private repo cannot be published,
+and making a published repo private delists it.
+
+Publishing is a human-only control, deliberately not part of the general repo
+update: it is the step that will let another account quick-start the tool, so
+no agent token — whatever its scopes — can do it on your behalf.
+
+Shared means readable, not vetted. Everyone on the instance has an account, so
+you always know *who* built a tool; you still read it before you run it.
+
+
 
 gitit is multi-*account*, not multi-*tenant*: it runs as one OS user, and every
 account's repos, runs and previews live in that user's data directory. That is
@@ -419,6 +434,7 @@ a systemd unit, or a container.
 | `GITIT_SESSION_TTL_DAYS` | `30` | session cookie lifetime |
 | `GITIT_REQUIRE_LOGIN` | `1` | `0` allows anonymous reads of non-private repos (loopback only) |
 
+
 | `GITIT_WORKER` | off | `1` enables run execution |
 | `GITIT_WORKER_POLL` | `3` | seconds between queue checks |
 | `GITIT_AGENT_CLI` | `claude` | the coding-agent binary |
@@ -459,7 +475,7 @@ settings, and the worker is off in the shipped copy.
 cd backend && .venv/bin/python -m pytest
 ```
 
-286 tests, ~140 seconds, no network and no tokens spent — the coding-agent CLI is
+309 tests, ~150 seconds, no network and no tokens spent — the coding-agent CLI is
 replaced by a stub that speaks the same stream-json protocol, so the whole
 worker pipeline (worktree, streaming, commit, card movement, cleanup) is covered
 without calling a model.

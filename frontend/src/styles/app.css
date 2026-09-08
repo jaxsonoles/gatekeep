@@ -785,3 +785,6 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .preview-log.primary .log-box {
   margin: 0; max-height: min(70vh, 760px); min-height: 300px;
 }
+
+/* A topic chip that filters when pressed. */
+button.badge.linkish { border: 0; cursor: pointer; font: inherit; font-size: 12px; }

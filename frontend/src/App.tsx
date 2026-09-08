@@ -14,6 +14,8 @@ import { RoleDetailPage } from './pages/RoleDetail'
 import { RunsPage } from './pages/Runs'
 import { RunDetailPage } from './pages/RunDetail'
 import { PeoplePage } from './pages/People'
+import { CommunityPage } from './pages/Community'
+
 import { AccountPage } from './pages/Account'
 
 import { BoardPage } from './pages/repo/Board'
@@ -67,6 +69,8 @@ export function App() {
       <Route element={<Layout />}>
         <Route index element={<DashboardPage />} />
         <Route path="account" element={<AccountPage />} />
+        <Route path="community" element={<CommunityPage />} />
+
         {user.is_admin && <Route path="people" element={<PeoplePage />} />}
 
         <Route path="new" element={<NewRepoPage />} />
