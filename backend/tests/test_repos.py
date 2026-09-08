@@ -36,17 +36,37 @@ class TestVisibility:
     def test_owner_sees_a_private_repo(self, user, private_repo):
         assert user.get(f"/api/repos/{private_repo['full_name']}").status_code == 200
 
-    def test_anonymous_gets_404_not_403(self, client, user, private_repo):
-        """404 rather than 403 — a private repo should not confirm it exists."""
-        user.post("/api/logout")
-        res = client.get(f"/api/repos/{private_repo['full_name']}")
+    def test_a_stranger_gets_404_not_403(self, second_user, private_repo):
+        """404 rather than 403 — a private repo should not confirm it exists,
+        and another account on the same instance is exactly who it must not
+        confirm it to (rule 4)."""
+        res = second_user.get(f"/api/repos/{private_repo['full_name']}")
         assert res.status_code == 404
 
-    def test_private_repo_is_absent_from_the_anonymous_list(
-            self, client, user, private_repo):
+    def test_anonymous_gets_401_for_private_and_internal_alike(
+            self, client, user, repo, private_repo):
+        """With a login required there is nothing to leak: a stranger with no
+        session is refused before the repo is even looked up."""
+        user.post("/api/logout")
+        assert client.get(f"/api/repos/{private_repo['full_name']}").status_code == 401
+        assert client.get(f"/api/repos/{repo['full_name']}").status_code == 401
+
+    def test_private_repo_is_absent_from_a_strangers_list(
+            self, second_user, private_repo, repo):
+        names = [r["name"] for r in second_user.get("/api/repos").json()["repos"]]
+        assert private_repo["name"] not in names
+        assert repo["name"] in names          # internal: every account sees it
+
+    def test_anonymous_reads_come_back_when_login_is_optional(
+            self, client, user, repo, private_repo, monkeypatch):
+        from gitit import config
+        monkeypatch.setattr(config, "REQUIRE_LOGIN", False)
         user.post("/api/logout")
         names = [r["name"] for r in client.get("/api/repos").json()["repos"]]
+        assert repo["name"] in names
         assert private_repo["name"] not in names
+        assert client.get(f"/api/repos/{private_repo['full_name']}").status_code == 404
+
 
     def test_token_without_repo_read_cannot_read_a_private_repo(
             self, user, private_repo, agent, as_agent):
@@ -64,12 +84,32 @@ class TestGitHttp:
         raw = base64.b64encode(f"{username}:{password}".encode()).decode()
         return {"Authorization": f"Basic {raw}"}
 
-    def test_public_repo_advertises_refs_anonymously(self, client, user, repo):
+    def test_anonymous_clone_is_challenged_when_login_is_required(
+            self, client, user, repo):
+        user.post("/api/logout")
+        res = client.get(f"/git/{repo['full_name']}/info/refs",
+                         params={"service": "git-upload-pack"})
+        assert res.status_code == 401
+        assert "Basic" in res.headers.get("www-authenticate", "")
+
+    def test_any_account_can_clone_an_internal_repo(self, client, user, repo,
+                                                    second_user):
+        user.post("/api/logout")
+        res = client.get(f"/git/{repo['full_name']}/info/refs",
+                         params={"service": "git-upload-pack"},
+                         headers=self._auth(second_user.username, "correct horse"))
+        assert res.status_code == 200
+        assert res.content.startswith(b"001e# service=git-upload-pack")
+
+    def test_public_repo_advertises_refs_anonymously_when_login_is_optional(
+            self, client, user, repo, monkeypatch):
+        from gitit import config
+        monkeypatch.setattr(config, "REQUIRE_LOGIN", False)
         user.post("/api/logout")
         res = client.get(f"/git/{repo['full_name']}/info/refs",
                          params={"service": "git-upload-pack"})
         assert res.status_code == 200
-        assert res.content.startswith(b"001e# service=git-upload-pack")
+
 
     def test_only_the_smart_protocol_is_served(self, client, repo):
         res = client.get(f"/git/{repo['full_name']}/info/refs")

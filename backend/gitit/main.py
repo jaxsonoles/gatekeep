@@ -16,7 +16,8 @@ from .db import cursor, init_db, now
 from .gitcmd import GitError
 from .worker import Worker
 from .routers import (agents, auth, boards, git_http, issues, previews, repos,
-                      roles)
+                      roles, users)
+
 
 FRONTEND_DIST = config.ROOT / "frontend" / "dist"
 
@@ -44,7 +45,14 @@ def guard_exposure() -> None:
     a LAN it is the entire security model, and it is published in this file."""
     if config.host_is_loopback():
         return
+    if not config.REQUIRE_LOGIN:
+        # Anonymous reads of every internal repo, on an address other people
+        # can reach: the one combination this flag exists to rule out.
+        print(f"\n[gitit] refusing to serve {config.HOST} with GITIT_REQUIRE_LOGIN off.\n"
+              f"        anonymous reads are for loopback only.\n", file=sys.stderr)
+        raise RuntimeError("anonymous reads on a non-loopback bind")
     with cursor() as conn:
+
         rows = conn.execute("SELECT username, password_hash FROM users").fetchall()
     weak = [r["username"] for r in rows
             if verify_password(config.DEFAULT_PASSWORD, r["password_hash"])]
@@ -119,7 +127,9 @@ async def integrity_handler(request: Request, exc: sqlite3.IntegrityError):
 
 
 app.include_router(auth.router)
+app.include_router(users.router)
 app.include_router(repos.router)
+
 app.include_router(issues.router)
 app.include_router(boards.router)
 app.include_router(agents.router)

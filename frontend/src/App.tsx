@@ -13,6 +13,9 @@ import { RolesPage } from './pages/Roles'
 import { RoleDetailPage } from './pages/RoleDetail'
 import { RunsPage } from './pages/Runs'
 import { RunDetailPage } from './pages/RunDetail'
+import { PeoplePage } from './pages/People'
+import { AccountPage } from './pages/Account'
+
 import { BoardPage } from './pages/repo/Board'
 import { CodePage } from './pages/repo/Code'
 import { BlobPage } from './pages/repo/Blob'
@@ -44,12 +47,28 @@ export function App() {
     )
   }
 
+  // A handed-over password is not yet the account's own: everything routes to
+  // the change form until it is (signing out still works from the top bar).
+  if (user.must_change_password) {
+    return (
+      <Routes>
+        <Route element={<Layout />}>
+          <Route path="/account" element={<AccountPage />} />
+          <Route path="*" element={<Navigate to="/account" replace />} />
+        </Route>
+      </Routes>
+    )
+  }
+
   return (
     <Routes>
       <Route path="/login" element={<Navigate to="/" replace />} />
 
       <Route element={<Layout />}>
         <Route index element={<DashboardPage />} />
+        <Route path="account" element={<AccountPage />} />
+        {user.is_admin && <Route path="people" element={<PeoplePage />} />}
+
         <Route path="new" element={<NewRepoPage />} />
         <Route path="agents" element={<AgentsPage />} />
         <Route path="agents/:agentId" element={<AgentDetailPage />} />

@@ -356,3 +356,147 @@ class TestIssueOntoBoardScope:
         res = self._post(user, repo, headers, True)
         assert res.status_code == 201
         assert res.json()["card_number"] == 1
+
+
+class TestLoginIsRequired:
+    """A repo that is not private is internal, not public. With no session
+    there is nothing to see — and the gate is one dependency, optional_actor,
+    so a read endpoint added later is covered without remembering to."""
+
+    def test_anonymous_list_is_refused(self, client, user):
+        user.post("/api/logout")
+        assert client.get("/api/repos").status_code == 401
+
+    def test_me_still_answers_a_logged_out_browser(self, client, user):
+        """The SPA asks this first; a 401 here would make the login page
+        unreachable."""
+        user.post("/api/logout")
+        res = client.get("/api/me")
+        assert res.status_code == 200
+        assert res.json()["user"] is None
+
+    def test_login_and_health_stay_open(self, client, user):
+        user.post("/api/logout")
+        assert client.get("/api/health").status_code == 200
+        assert client.post("/api/login", json={
+            "username": "tester", "password": "hunter2"}).status_code == 200
+
+    def test_the_guard_refuses_optional_login_off_loopback(self, client, monkeypatch):
+        monkeypatch.setattr(config, "HOST", "100.64.0.21")
+        monkeypatch.setattr(config, "REQUIRE_LOGIN", False)
+        with pytest.raises(RuntimeError):
+            guard_exposure()
+
+
+class TestAccounts:
+    """Account management is admin-only, human-only, and never a scope."""
+
+    def test_admin_is_not_a_scope(self):
+        assert not [s for s in ALL_SCOPES if "admin" in s or "user" in s]
+
+    def test_agent_cannot_reach_accounts_at_all(self, user, agent_token, as_agent):
+        token = agent_token(list(ALL_SCOPES))
+        h = as_agent(token)
+        assert user.get("/api/users", headers=h).status_code == 403
+        assert user.post("/api/users", headers=h, json={
+            "username": "sneaky", "password": "longenough"}).status_code == 403
+
+    def test_admin_creates_an_account_and_it_can_sign_in(self, user, second_user):
+        me = second_user.get("/api/me").json()["user"]
+        assert me["username"] == second_user.username
+        assert me["is_admin"] is False
+        assert me["must_change_password"] is True
+
+    def test_a_non_admin_cannot_manage_accounts(self, second_user):
+        assert second_user.get("/api/users").status_code == 403
+        assert second_user.post("/api/users", json={
+            "username": "another", "password": "longenough"}).status_code == 403
+
+    def test_a_non_admin_cannot_promote_itself(self, user, second_user):
+        me = second_user.get("/api/me").json()["user"]
+        res = second_user.patch(f"/api/users/{me['id']}", json={"is_admin": True})
+        assert res.status_code == 403
+        listed = {u["username"]: u for u in user.get("/api/users").json()["users"]}
+        assert listed[second_user.username]["is_admin"] is False
+
+    def test_the_default_password_cannot_be_handed_out(self, user):
+        res = user.post("/api/users", json={
+            "username": "weak", "password": config.DEFAULT_PASSWORD})
+        assert res.status_code in (400, 422)   # too short today; refused either way
+
+
+    def test_disabling_ends_the_session_and_the_tokens(self, user, second_user):
+        me = second_user.get("/api/me").json()["user"]
+        agent = second_user.post("/api/agents", json={"name": "theirs"}).json()
+        token = second_user.post(f"/api/agents/{agent['id']}/tokens",
+                                 json={"scopes": ["repo:read"]}).json()["token"]
+        assert user.post(f"/api/users/{me['id']}/disable").status_code == 200
+
+        assert second_user.get("/api/me").json()["user"] is None
+        assert second_user.get("/api/repos").status_code == 401
+        assert second_user.post("/api/login", json={
+            "username": second_user.username, "password": "correct horse"}).status_code == 401
+        res = user.get("/api/repos", headers={"Authorization": f"Bearer {token}"})
+        assert res.status_code == 401
+
+        assert user.post(f"/api/users/{me['id']}/enable").status_code == 200
+        assert second_user.post("/api/login", json={
+            "username": second_user.username, "password": "correct horse"}).status_code == 200
+
+    def test_the_last_admin_cannot_be_demoted_or_disabled(self, user):
+        me = user.get("/api/me").json()["user"]
+        assert user.patch(f"/api/users/{me['id']}", json={"is_admin": False}).status_code == 400
+        assert user.post(f"/api/users/{me['id']}/disable").status_code == 400
+
+    def test_changing_your_own_password_needs_the_current_one(self, second_user):
+        bad = second_user.post("/api/password", json={
+            "current_password": "wrong", "new_password": "something new"})
+        assert bad.status_code == 403
+        good = second_user.post("/api/password", json={
+            "current_password": "correct horse", "new_password": "something new"})
+        assert good.status_code == 200
+        assert second_user.get("/api/me").json()["user"]["must_change_password"] is False
+        assert second_user.post("/api/login", json={
+            "username": second_user.username, "password": "something new"}).status_code == 200
+
+    def test_an_admin_reset_logs_the_account_out(self, user, second_user):
+        me = second_user.get("/api/me").json()["user"]
+        res = user.post(f"/api/users/{me['id']}/password", json={"password": "reset by admin"})
+        assert res.status_code == 200
+        assert second_user.get("/api/me").json()["user"] is None
+        assert second_user.post("/api/login", json={
+            "username": second_user.username, "password": "reset by admin"}).status_code == 200
+
+    def test_every_account_write_is_audited(self, user, second_user):
+        me = second_user.get("/api/me").json()["user"]
+        user.post(f"/api/users/{me['id']}/disable")
+        actions = [e["action"] for e in user.get("/api/audit?limit=50").json()["events"]]
+        assert "user.create" in actions
+        assert "user.disable" in actions
+
+
+class TestNothingIsOpenByAccident:
+    """The login gate is one dependency, which is only a gate if every route
+    actually depends on it. Walk the app and check, so an endpoint added later
+    without an actor fails here with its name rather than shipping open."""
+
+    OPEN = {"/api/login", "/api/logout", "/api/me", "/api/health"}
+    GATES = {"optional_actor", "current_actor", "require_human", "require_admin"}
+
+    def _gated(self, dependant) -> bool:
+        if dependant.call is not None and dependant.call.__name__ in self.GATES:
+            return True
+        return any(self._gated(d) for d in dependant.dependencies)
+
+    def test_every_api_route_resolves_an_actor(self):
+        from fastapi.routing import APIRoute
+        from gitit.main import app
+        open_routes = []
+        for route in app.routes:
+            if not isinstance(route, APIRoute):
+                continue
+            if route.path in self.OPEN or not route.path.startswith("/api/"):
+                continue          # /git/* has its own Basic-auth gate; /preview/* proxies
+            if not self._gated(route.dependant):
+                open_routes.append(f"{sorted(route.methods)} {route.path}")
+        assert not open_routes, "routes with no actor dependency:\n" + "\n".join(open_routes)

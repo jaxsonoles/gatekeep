@@ -77,7 +77,8 @@ def destroy_session(conn: sqlite3.Connection, token: str) -> None:
 def user_for_session(conn: sqlite3.Connection, token: str) -> sqlite3.Row | None:
     row = conn.execute(
         """SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id
-           WHERE s.token = ? AND s.expires_at > ?""",
+           WHERE s.token = ? AND s.expires_at > ? AND u.disabled = 0""",
+
         (token, now()),
     ).fetchone()
     return row
@@ -103,7 +104,9 @@ def agent_for_token(conn: sqlite3.Connection, token: str) -> sqlite3.Row | None:
         """SELECT t.id AS token_id, t.scopes, t.repo_id, t.agent_id,
                   a.name AS agent_name, a.owner_id
            FROM agent_tokens t JOIN agents a ON a.id = t.agent_id
-           WHERE t.token_hash = ? AND t.revoked = 0""",
+                               JOIN users u ON u.id = a.owner_id
+           WHERE t.token_hash = ? AND t.revoked = 0 AND u.disabled = 0""",
+
         (digest,),
     ).fetchone()
     if row:
@@ -155,9 +158,23 @@ def _actor_from_request(request: Request, conn: sqlite3.Connection) -> Actor | N
     return None
 
 
+def anonymous_ok_actor(request: Request,
+                       conn: sqlite3.Connection = Depends(get_db)) -> Actor | None:
+    """Resolve without gating. Only for /api/me, which has to be able to tell a
+    logged-out browser that it is logged out."""
+    return _actor_from_request(request, conn)
+
+
 def optional_actor(request: Request,
                    conn: sqlite3.Connection = Depends(get_db)) -> Actor | None:
-    return _actor_from_request(request, conn)
+    """The dependency on every read that a stranger might otherwise get. With
+    REQUIRE_LOGIN this is the one place anonymous is refused, so a future
+    endpoint that depends on it is covered without remembering to."""
+    actor = _actor_from_request(request, conn)
+    if actor is None and config.REQUIRE_LOGIN:
+        raise HTTPException(status_code=401, detail="authentication required")
+    return actor
+
 
 
 def current_actor(request: Request,
@@ -177,7 +194,21 @@ def require_human(actor: Actor = Depends(current_actor)) -> Actor:
     return actor
 
 
+def require_admin(actor: Actor = Depends(require_human),
+                  conn: sqlite3.Connection = Depends(get_db)) -> Actor:
+    """Account management. Built on require_human rather than on a scope on
+    purpose: creating a login is authority of the same class as minting a token
+    (rule 1), and ALL_SCOPES is the vocabulary of what an agent may do, which
+    this must never be."""
+    row = conn.execute("SELECT is_admin FROM users WHERE id = ?",
+                       (actor.user_id,)).fetchone()
+    if row is None or not row["is_admin"]:
+        raise HTTPException(status_code=403, detail="this action requires an admin")
+    return actor
+
+
 def require_scope(scope: str):
+
     def dep(actor: Actor = Depends(current_actor)) -> Actor:
         if actor.kind == "agent" and not actor.can(scope):
             raise HTTPException(status_code=403,
