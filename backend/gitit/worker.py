@@ -26,12 +26,14 @@ from __future__ import annotations
 
 import json
 import os
+import queue
 import shutil
 import signal
 import sqlite3
 import subprocess
 import threading
 import time
+from collections import deque
 from pathlib import Path
 from typing import Any
 
@@ -53,15 +55,26 @@ def log_event(run_id: int, kind: str, message: str) -> None:
 
 
 def _finish(run_id: int, status: str, summary: str, exit_code: int | None,
-            verify_status: str = "", verify_exit_code: int | None = None) -> None:
-    """Close a run. `exit_code` stays the CLI's; verify reports separately."""
+            verify_status: str = "", verify_exit_code: int | None = None,
+            stats: dict[str, Any] | None = None) -> None:
+    """Close a run. `exit_code` stays the CLI's; verify reports separately.
+
+    Unreported stats stay NULL rather than becoming zero: "this run did not say
+    what it cost" and "this run cost nothing" are different facts, and a report
+    that conflates them understates the bill.
+    """
+    stats = stats or {}
     with cursor() as conn:
         conn.execute(
             """UPDATE agent_runs SET status=?, summary=?, exit_code=?, finished_at=?,
-                      verify_status=?, verify_exit_code=?
+                      verify_status=?, verify_exit_code=?, cost_usd=?, num_turns=?,
+                      input_tokens=?, output_tokens=?, duration_ms=?
                WHERE id=?""",
             (status, summary[:4000], exit_code, now(),
-             verify_status, verify_exit_code, run_id))
+             verify_status, verify_exit_code,
+             stats.get("cost_usd"), stats.get("num_turns"),
+             stats.get("input_tokens"), stats.get("output_tokens"),
+             stats.get("duration_ms"), run_id))
         conn.execute(
             "INSERT INTO run_events (run_id, ts, kind, message) VALUES (?,?,?,?)",
             (run_id, now(), "status", f"run {status}"))
@@ -142,6 +155,48 @@ def summarize_line(raw: str) -> tuple[str, str] | None:
     return None
 
 
+def result_stats(raw: str) -> dict[str, Any] | None:
+    """What the run cost, off the terminal result event.
+
+    The CLI reports far more than the old log line kept: turns, wall clock, and
+    the token split including cache reads, which is where most of a long run's
+    input actually goes.
+    """
+    try:
+        ev = json.loads(raw)
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(ev, dict) or ev.get("type") != "result":
+        return None
+    usage = ev.get("usage") or {}
+    inp = sum(v for k, v in usage.items()
+              if k in ("input_tokens", "cache_read_input_tokens",
+                       "cache_creation_input_tokens") and isinstance(v, int))
+    out = usage.get("output_tokens")
+    return {
+        "cost_usd": ev.get("total_cost_usd"),
+        "num_turns": ev.get("num_turns"),
+        "duration_ms": ev.get("duration_ms"),
+        "input_tokens": inp or None,
+        "output_tokens": out if isinstance(out, int) else None,
+    }
+
+
+def is_turn(raw: str) -> bool:
+    """One top-level assistant turn, for the worker's own turn budget.
+
+    The CLI has no --max-turns, so this is counted here. It counts top-level
+    turns only, which is the other reason every shipped role denies Task: a
+    subagent's turns would never reach this loop.
+    """
+    try:
+        ev = json.loads(raw)
+    except (ValueError, TypeError):
+        return False
+    return (isinstance(ev, dict) and ev.get("type") == "assistant"
+            and bool((ev.get("message") or {}).get("content")))
+
+
 def final_text(raw: str) -> str | None:
     """The CLI's own summary line, used as the run summary."""
     try:
@@ -208,9 +263,52 @@ def build_command(task: str, policy: dict[str, Any],
     return cmd
 
 
-def run_cli(run_id: int, worktree: Path, task: str,
-            policy: dict[str, Any], prompt_file: Path | None = None) -> tuple[int, str]:
-    """Drive the CLI, streaming its output into run_events. Returns (code, summary)."""
+def run_status(run_id: int) -> str:
+    with cursor() as conn:
+        row = conn.execute("SELECT status FROM agent_runs WHERE id=?",
+                           (run_id,)).fetchone()
+    return row["status"] if row else "cancelled"
+
+
+def _pump(stream, sink, on_close=None) -> None:
+    """Drain one pipe until it closes. Both pipes get one of these.
+
+    stderr needs it as much as stdout: reading stderr only after the process
+    exits deadlocks the moment the CLI writes more than a pipe buffer, because
+    it blocks writing while the worker blocks reading the other pipe.
+    """
+    try:
+        for line in stream:
+            sink(line)
+    except (ValueError, OSError):
+        pass                          # the pipe went away with the process
+    finally:
+        if on_close is not None:
+            on_close()
+
+
+# Exit codes the worker invents for the ways it stops a run itself. Kept
+# distinct so the board can say which one happened.
+EXIT_TIMEOUT = 124
+EXIT_TURNS = 125
+EXIT_CANCELLED = 130
+
+_IDLE = object()          # the queue had nothing this tick, which is not EOF
+
+
+def run_cli(run_id: int, worktree: Path, task: str, policy: dict[str, Any],
+            prompt_file: Path | None = None) -> tuple[int, str, dict[str, Any]]:
+    """Drive the CLI, streaming its output into run_events.
+
+    Returns (exit_code, summary, stats).
+
+    The loop is driven by a queue rather than by iterating stdout, because the
+    three things that must be able to stop a run — the deadline, the turn
+    budget, and a human pressing Stop — have to be checked whether or not the
+    CLI has said anything. Iterating the pipe directly means a process that
+    hangs silently is never noticed, and the single-threaded worker stops
+    making progress at all.
+    """
     cmd = build_command(task, policy, prompt_file)
     bits = [f"--permission-mode {config.PERMISSION_MODE}"]
     if policy.get("slug"):
@@ -220,40 +318,84 @@ def run_cli(run_id: int, worktree: Path, task: str,
     if policy.get("max_budget_usd"):
         bits.append(f"--max-budget-usd {policy['max_budget_usd']}")
     log_event(run_id, "system", f"$ {config.AGENT_CLI} -p … " + " ".join(bits))
-    proc = subprocess.Popen(
-        cmd, cwd=str(worktree), env=agent_env(),
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-        errors="replace", bufsize=1)
 
-    summary = ""
+    try:
+        proc = subprocess.Popen(
+            cmd, cwd=str(worktree), env=agent_env(),
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            errors="replace", bufsize=1, start_new_session=True)
+    except OSError as exc:
+        log_event(run_id, "error", f"could not start {config.AGENT_CLI}: {exc}")
+        return 1, str(exc), {}
+
+    lines: queue.Queue = queue.Queue()
+    errors: deque[str] = deque(maxlen=200)
+    # stdout closing is what ends the loop, so its pump posts the sentinel.
+    threading.Thread(target=_pump, daemon=True,
+                     args=(proc.stdout, lines.put, lambda: lines.put(None))).start()
+    threading.Thread(target=_pump, daemon=True,
+                     args=(proc.stderr, errors.append)).start()
+
+    summary, stats = "", {}
+    turns = 0
+    budget = policy.get("max_turns") or 0
     timeout = policy.get("timeout_seconds") or config.RUN_TIMEOUT_SECONDS
     deadline = time.time() + timeout
+    checked_at = 0.0
+
+    def stop(code: int, message: str) -> tuple[int, str, dict[str, Any]]:
+        _kill_group(proc)
+        log_event(run_id, "error", message)
+        return code, summary or message, stats
+
     try:
-        for line in proc.stdout or []:
-            line = line.strip()
-            if not line:
-                continue
-            found = summarize_line(line)
-            if found:
-                log_event(run_id, found[0], found[1])
-            text = final_text(line)
-            if text:
-                summary = text
+        while True:
+            try:
+                line = lines.get(timeout=0.5)
+            except queue.Empty:
+                line = _IDLE
+            if line is None:
+                break                             # stdout closed: the CLI is done
+            if line is not _IDLE:
+                line = line.strip()
+                if line:
+                    found = summarize_line(line)
+                    if found:
+                        log_event(run_id, found[0], found[1])
+                    text = final_text(line)
+                    if text:
+                        summary = text
+                    found_stats = result_stats(line)
+                    if found_stats:
+                        stats = found_stats
+                    if is_turn(line):
+                        turns += 1
+                continue                          # drain what is queued first
+
+            # Only reached on an idle tick, so a chatty run is not slowed by it
+            # and a silent one is still checked twice a second.
             if time.time() > deadline:
-                proc.kill()
-                log_event(run_id, "error", f"timed out after {timeout}s")
-                return 124, summary or "timed out"
+                return stop(EXIT_TIMEOUT, f"timed out after {timeout}s")
+            if budget and turns > budget:
+                return stop(EXIT_TURNS, f"stopped at the {budget}-turn budget")
+            if time.time() - checked_at > 2:
+                checked_at = time.time()
+                if run_status(run_id) in TERMINAL:
+                    return stop(EXIT_CANCELLED, "run was stopped")
+
         code = proc.wait(timeout=60)
     except Exception as exc:                      # noqa: BLE001 - reported to the run
-        proc.kill()
+        _kill_group(proc)
         log_event(run_id, "error", f"worker error: {exc}")
-        return 1, str(exc)
+        return 1, str(exc), stats
 
+    if budget and turns > budget:
+        return stop(EXIT_TURNS, f"stopped at the {budget}-turn budget")
     if code != 0:
-        err = (proc.stderr.read() if proc.stderr else "") or ""
-        if err.strip():
-            log_event(run_id, "error", err.strip()[:4000])
-    return code, summary
+        err = "".join(errors).strip()
+        if err:
+            log_event(run_id, "error", err[-4000:])
+    return code, summary, stats
 
 
 # A verbose suite is thousands of lines and the run log renders whole in the UI.
@@ -530,16 +672,38 @@ def _execute(run: sqlite3.Row) -> None:
         prompt_file.write_text(policy["system_prompt"], encoding="utf-8")
 
     code: int | None = None      # the CLI's, so the handler can report it if known
+    stats: dict[str, Any] = {}
     try:
-        code, summary = run_cli(run_id, worktree, run["task"], policy, prompt_file)
+        code, summary, stats = run_cli(run_id, worktree, run["task"], policy,
+                                       prompt_file)
+
+        if code == EXIT_CANCELLED:
+            # A person pressed Stop. Nothing about that is a failure, and the
+            # partial work is committed so it can be looked at.
+            commit_worktree(run_id, worktree, branch, run["task"],
+                            policy.get("write_scope", "code"))
+            _finish(run_id, "cancelled", summary or "stopped", code, "skipped",
+                    stats=stats)
+            land_card(run_id, run["card_id"], branch, "hold")
+            return
+
         sha = commit_worktree(run_id, worktree, branch, run["task"],
                               policy.get("write_scope", "code"))
+
+        if code in (EXIT_TIMEOUT, EXIT_TURNS):
+            # The run was stopped part-way, so whatever it left is unfinished
+            # rather than available: 'hold', not 'ready'. Handing a half-done
+            # card back to the queue only buys the same half again.
+            _finish(run_id, "failed", summary or f"agent stopped (exit {code})",
+                    code, "skipped", stats=stats)
+            land_card(run_id, run["card_id"], branch, "hold")
+            return
 
         if code != 0:
             # The work never happened, so there is nothing to verify and the card
             # is genuinely available again.
             _finish(run_id, "failed", summary or f"agent exited with code {code}",
-                    code)
+                    code, stats=stats)
             land_card(run_id, run["card_id"], branch, "ready")
             return
 
@@ -547,35 +711,36 @@ def _execute(run: sqlite3.Row) -> None:
         if not sha:
             _finish(run_id, "succeeded",
                     summary or "Agent finished without changing any files.",
-                    code, "skipped")
+                    code, "skipped", stats=stats)
             land_card(run_id, run["card_id"], branch, "review")
             return
         if not verify_cmd:
             # No gate on this repo. Review still means "the agent stopped here",
             # and verify_status records that honestly rather than implying a pass.
             _finish(run_id, "succeeded", summary or f"Pushed {branch}.",
-                    code, "skipped")
+                    code, "skipped", stats=stats)
             land_card(run_id, run["card_id"], branch, "review")
             return
 
         vstatus, vcode = run_verify(run_id, worktree, verify_cmd)
         if vstatus == "passed":
             _finish(run_id, "succeeded", summary or f"Pushed {branch}.",
-                    code, vstatus, vcode)
+                    code, vstatus, vcode, stats)
             land_card(run_id, run["card_id"], branch, "review")
         else:
             note = ("verify timed out" if vstatus == "timeout"
                     else "the verify command could not run" if vstatus == "error"
                     else f"verify failed (exit {vcode})")
             _finish(run_id, "failed", f"{note} — {branch} is still there to look at.",
-                    code, vstatus, vcode)
+                    code, vstatus, vcode, stats)
             land_card(run_id, run["card_id"], branch, "hold")
     except Exception as exc:              # noqa: BLE001 - a raise here would strand the run
         # 'error', not 'failed': the worker broke, which is not the repo's check
         # returning a verdict. Conflating them would put a red "check failed"
         # badge on a card whose tests were never run.
         log_event(run_id, "error", f"worker error: {exc}")
-        _finish(run_id, "failed", f"worker error: {exc}", code, "error")
+        _finish(run_id, "failed", f"worker error: {exc}", code, "error",
+                stats=stats)
         land_card(run_id, run["card_id"], branch, "hold")
     finally:
         if prompt_file is not None:

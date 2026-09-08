@@ -185,6 +185,9 @@ When on, it polls for queued runs and, one at a time:
 - **`acceptEdits`, not `bypassPermissions`.** The agent writes files without
   prompting but still can't reach the genuinely dangerous tools. The worktree
   being disposable is not a reason to loosen this.
+- **A stuck run always stops.** The timeout, the role's turn budget and the Stop
+  button are checked twice a second whether or not the CLI has said anything, and
+  the kill reaches the whole process group.
 - **A hard timeout** (`GITIT_RUN_TIMEOUT`, default 30 min) kills a stuck run, and
   a per-run spend ceiling (`GITIT_RUN_MAX_BUDGET`, or the role's own) is enforced
   by the CLI itself.
@@ -288,7 +291,7 @@ settings, and the worker is off in the shipped copy.
 cd backend && .venv/bin/python -m pytest
 ```
 
-162 tests, ~12 seconds, no network and no tokens spent — the coding-agent CLI is
+169 tests, ~30 seconds, no network and no tokens spent — the coding-agent CLI is
 replaced by a stub that speaks the same stream-json protocol, so the whole
 worker pipeline (worktree, streaming, commit, card movement, cleanup) is covered
 without calling a model.

@@ -47,11 +47,14 @@ export function AgentsPage() {
                   <Link to={`/agents/${a.id}`} className="mono"
                     style={{ fontSize: 15, fontWeight: 600 }}>{a.name}</Link>
                   <div className="muted tiny">{a.description || 'No description'}</div>
-                  <div className="row tiny faint" style={{ gap: 14, marginTop: 6 }}>
-                    <span className="badge plain">{a.provider}</span>
+                  <div className="row tiny faint wrap" style={{ gap: 14, marginTop: 6 }}>
+                    {a.role_name
+                      ? <Link to="/roles" className="badge violet">{a.role_name}</Link>
+                      : <span className="badge plain">no role</span>}
                     {a.model && <span className="mono">{a.model}</span>}
                     <span><Icon name="shield" size={12} /> {a.tokens} token{a.tokens === 1 ? '' : 's'}</span>
                     <span><Icon name="run" size={12} /> {a.runs} run{a.runs === 1 ? '' : 's'}</span>
+                    {a.spend != null && <span className="mono">${a.spend.toFixed(2)} spent</span>}
                     <span>created {timeAgo(a.created_at)}</span>
                   </div>
                 </div>

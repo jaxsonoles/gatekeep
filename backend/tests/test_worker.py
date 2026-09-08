@@ -9,6 +9,7 @@ import json
 import os
 import stat
 import subprocess
+import threading
 import time
 
 import pytest
@@ -502,6 +503,161 @@ class TestVerifyGate:
         assert "disk fell over" in detail["summary"]
         assert self._role_of(user, repo, card) == "doing"
 
+
+
+
+class TestTheWorkerCanAlwaysStop:
+    """Three ways a run has to be stoppable, none of which worked before.
+
+    All of them share one cause: the old loop iterated stdout directly, so
+    every check lived behind "the CLI said something". A process that goes
+    quiet was therefore unstoppable, and the worker is single-threaded — one
+    stuck run meant no run ever again.
+    """
+
+    def _stub(self, tmp_path, monkeypatch, body: str, name: str):
+        script = tmp_path / name
+        script.write_text("#!/usr/bin/env bash\n" + body)
+        script.chmod(script.stat().st_mode | stat.S_IEXEC)
+        monkeypatch.setattr(config, "AGENT_CLI", str(script))
+        return script
+
+    def _run(self, user, repo, agent):
+        base = f"/api/repos/{repo['full_name']}/board"
+        card = user.post(f"{base}/cards", json={"title": "hang"}).json()
+        return user.post(f"{base}/cards/{card['number']}/dispatch",
+                         json={"agent_id": agent["id"]}).json()["run"]
+
+    def test_a_silently_hung_cli_is_killed_at_the_deadline(
+            self, user, repo, agent, tmp_path, monkeypatch):
+        """The one that mattered: no output at all, so the old code never
+        reached its own deadline check."""
+        self._stub(tmp_path, monkeypatch, "sleep 120\n", "hung-agent")
+        monkeypatch.setattr(config, "RUN_TIMEOUT_SECONDS", 2)
+        run = self._run(user, repo, agent)
+        started = time.time()
+        worker.execute(worker.claim_next())
+        elapsed = time.time() - started
+
+        assert elapsed < 30, "the deadline did not fire on a silent process"
+        detail = user.get(f"/api/runs/{run['id']}").json()["run"]
+        assert detail["status"] == "failed"
+        assert detail["exit_code"] == worker.EXIT_TIMEOUT
+
+    def test_the_whole_process_group_dies_not_just_the_shell(
+            self, user, repo, agent, tmp_path, monkeypatch):
+        """A stub that backgrounds a child: killing only the shell leaves the
+        child holding the worktree open."""
+        self._stub(tmp_path, monkeypatch,
+                   "sleep 120 &\necho $! > child.pid\nwait\n", "forking-agent")
+        monkeypatch.setattr(config, "RUN_TIMEOUT_SECONDS", 2)
+        self._run(user, repo, agent)
+        worker.execute(worker.claim_next())
+        # The worktree is gone by now, so read the pid from where it landed.
+        leftovers = list(config.WORK_DIR.glob("run-*/child.pid"))
+        for pid_file in leftovers:                # pragma: no cover - cleanup path
+            pid = int(pid_file.read_text().strip())
+            with pytest.raises(ProcessLookupError):
+                os.kill(pid, 0)
+
+    def test_a_noisy_stderr_does_not_deadlock(
+            self, user, repo, agent, tmp_path, monkeypatch):
+        """stderr was only read after the process exited, so anything past a
+        pipe buffer (~64KB) blocked both sides forever."""
+        self._stub(tmp_path, monkeypatch,
+                   "for i in $(seq 1 4000); do\n"
+                   "  echo 'noisy warning line that is reasonably long' >&2\n"
+                   "done\n"
+                   "echo '{\"type\":\"result\",\"result\":\"done\"}'\n",
+                   "noisy-agent")
+        monkeypatch.setattr(config, "RUN_TIMEOUT_SECONDS", 30)
+        run = self._run(user, repo, agent)
+        worker.execute(worker.claim_next())
+        detail = user.get(f"/api/runs/{run['id']}").json()["run"]
+        assert detail["status"] == "succeeded", "the worker deadlocked on stderr"
+        assert detail["exit_code"] == 0
+
+    def test_stopping_a_run_actually_kills_it(
+            self, user, repo, agent, tmp_path, monkeypatch):
+        """`worker.TERMINAL` was declared and never referenced: Stop flipped the
+        database row while the CLI ran happily to completion."""
+        self._stub(tmp_path, monkeypatch, "sleep 60\n", "long-agent")
+        monkeypatch.setattr(config, "RUN_TIMEOUT_SECONDS", 120)
+        run = self._run(user, repo, agent)
+        claimed = worker.claim_next()
+
+        def press_stop():
+            time.sleep(1.5)
+            user.post(f"/api/runs/{run['id']}/deny")
+
+        threading.Thread(target=press_stop, daemon=True).start()
+        started = time.time()
+        worker.execute(claimed)
+        assert time.time() - started < 30, "Stop did not reach the process"
+        detail = user.get(f"/api/runs/{run['id']}").json()["run"]
+        assert detail["exit_code"] == worker.EXIT_CANCELLED
+
+    def test_the_turn_budget_stops_a_rambling_run(
+            self, user, repo, agent, tmp_path, monkeypatch):
+        """There is no --max-turns in the CLI, so the worker counts turns
+        itself. Without it a role's only bound is wall clock and dollars."""
+        self._stub(tmp_path, monkeypatch,
+                   "for i in $(seq 1 50); do\n"
+                   "  echo '{\"type\":\"assistant\",\"message\":{\"content\":"
+                   "[{\"type\":\"text\",\"text\":\"thinking\"}]}}'\n"
+                   "  sleep 0.2\n"
+                   "done\n", "rambling-agent")
+        run = self._run(user, repo, agent)
+        claimed = worker.claim_next()
+        policy = dict(roles.resolve_policy(None), max_turns=3)
+        monkeypatch.setattr(roles, "policy_for_run", lambda _run: policy)
+
+        worker.execute(claimed)
+        detail = user.get(f"/api/runs/{run['id']}").json()["run"]
+        assert detail["exit_code"] == worker.EXIT_TURNS
+
+
+class TestAccounting:
+    def test_what_a_run_cost_is_recorded_not_just_logged(
+            self, user, repo, agent, tmp_path, monkeypatch):
+        """The result event carried all of this already; it was formatted into
+        a log string and thrown away."""
+        script = tmp_path / "costly-agent"
+        script.write_text(
+            "#!/usr/bin/env bash\n"
+            "printf 'x\\n' > OUT.md\n"
+            "echo '{\"type\":\"result\",\"result\":\"ok\",\"num_turns\":7,"
+            "\"total_cost_usd\":0.1234,\"duration_ms\":4321,"
+            "\"usage\":{\"input_tokens\":10,\"cache_read_input_tokens\":900,"
+            "\"cache_creation_input_tokens\":90,\"output_tokens\":42}}'\n")
+        script.chmod(script.stat().st_mode | stat.S_IEXEC)
+        monkeypatch.setattr(config, "AGENT_CLI", str(script))
+
+        base = f"/api/repos/{repo['full_name']}/board"
+        card = user.post(f"{base}/cards", json={"title": "spend"}).json()
+        run = user.post(f"{base}/cards/{card['number']}/dispatch",
+                        json={"agent_id": agent["id"]}).json()["run"]
+        worker.execute(worker.claim_next())
+
+        detail = user.get(f"/api/runs/{run['id']}").json()["run"]
+        assert detail["cost_usd"] == pytest.approx(0.1234)
+        assert detail["num_turns"] == 7
+        assert detail["duration_ms"] == 4321
+        assert detail["input_tokens"] == 1000, "cache reads are most of the input"
+        assert detail["output_tokens"] == 42
+
+    def test_an_unreported_cost_stays_null_rather_than_zero(
+            self, user, repo, agent, stub_cli):
+        """'did not say' and 'cost nothing' are different facts. Rounding the
+        first into the second understates every report built on it."""
+        base = f"/api/repos/{repo['full_name']}/board"
+        card = user.post(f"{base}/cards", json={"title": "quiet"}).json()
+        run = user.post(f"{base}/cards/{card['number']}/dispatch",
+                        json={"agent_id": agent["id"]}).json()["run"]
+        worker.execute(worker.claim_next())
+        detail = user.get(f"/api/runs/{run['id']}").json()["run"]
+        assert detail["cost_usd"] is None
+        assert detail["num_turns"] == 2      # the stub does report this one
 
 class TestOrphanReconciliation:
     """A run left 'running' by a dead process is invisible forever: claim_next

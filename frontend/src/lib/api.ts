@@ -128,6 +128,10 @@ export interface Agent {
   provider: string; model: string; status: string; created_at: string
   role_id: number | null
   runs?: number; pending?: number; tokens?: number
+  /** Everything this agent's runs have reported spending. */
+  spend?: number | null
+  role_slug?: string | null; role_name?: string | null
+  role_write_scope?: WriteScope | null
 }
 
 /** What a run may leave behind. Enforced by the worker when it stages the
@@ -169,6 +173,13 @@ export interface Run {
   role_id: number | null
   /** The policy this run was executed under, snapshotted as JSON at dispatch. */
   run_policy: string
+  /** What the run cost, as the CLI reported it. null is "not reported" — an
+   *  older run, or one that died before the result event — which is not zero. */
+  cost_usd: number | null
+  num_turns: number | null
+  input_tokens: number | null
+  output_tokens: number | null
+  duration_ms: number | null
 }
 
 /** '' means verify was never reached: an old run, one still going, or a CLI

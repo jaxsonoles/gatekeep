@@ -98,8 +98,15 @@ def list_agents(actor: Actor = Depends(current_actor),
                      WHERE r.agent_id = a.id AND r.status = 'awaiting_approval')
                      AS pending,
                   (SELECT COUNT(*) FROM agent_tokens t
-                     WHERE t.agent_id = a.id AND t.revoked = 0) AS tokens
-           FROM agents a WHERE a.owner_id = ? ORDER BY a.name""",
+                     WHERE t.agent_id = a.id AND t.revoked = 0) AS tokens,
+                  -- NULL when nothing has ever reported a cost, which reads
+                  -- differently in the UI from a genuine zero.
+                  (SELECT SUM(r.cost_usd) FROM agent_runs r
+                     WHERE r.agent_id = a.id) AS spend,
+                  ro.slug AS role_slug, ro.name AS role_name,
+                  ro.write_scope AS role_write_scope
+           FROM agents a LEFT JOIN agent_roles ro ON ro.id = a.role_id
+           WHERE a.owner_id = ? ORDER BY a.name""",
         (actor.user_id,)).fetchall()
     return {"agents": [dict(r) for r in rows]}
 

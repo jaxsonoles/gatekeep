@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { api, Run, RunEvent } from '../lib/api'
 import { useAsync } from '../lib/useAsync'
@@ -20,10 +20,20 @@ export function RunDetailPage() {
     finally { setBusy(false) }
   }
 
-  if (data.loading) return <Loading />
+  const status = data.data?.run.status
+  const live = !!status && ['awaiting_approval', 'queued', 'running'].includes(status)
+
+  // The log was only ever "live" if you kept pressing Refresh. Poll while the
+  // run is going and stop the moment it is not, so a finished page is idle.
+  useEffect(() => {
+    if (!live) return
+    const id = setInterval(() => data.reload(), 3000)
+    return () => clearInterval(id)
+  }, [live, runId])
+
+  if (data.loading && !data.data) return <Loading />
   if (data.error || !data.data) return <Alert>{data.error ?? 'Run not found'}</Alert>
   const { run, events } = data.data
-  const live = ['awaiting_approval', 'queued', 'running'].includes(run.status)
 
   return (
     <div style={{ maxWidth: 820, margin: '0 auto' }}>
@@ -92,6 +102,25 @@ export function RunDetailPage() {
                   ? <span style={{ color: 'var(--amber)' }}>pending your decision</span>
                   : <span className="faint">not required</span>}
             </dd>
+            <dt>Cost</dt>
+            <dd>
+              {run.cost_usd == null
+                ? <span className="faint">not reported</span>
+                : (
+                  <span className="row mono" style={{ gap: 10 }}>
+                    <span>${run.cost_usd.toFixed(4)}</span>
+                    {run.num_turns != null && <span className="faint">{run.num_turns} turns</span>}
+                    {run.duration_ms != null && (
+                      <span className="faint">{(run.duration_ms / 1000).toFixed(1)}s</span>
+                    )}
+                    {run.input_tokens != null && (
+                      <span className="faint">
+                        {tokens(run.input_tokens)} in / {tokens(run.output_tokens ?? 0)} out
+                      </span>
+                    )}
+                  </span>
+                )}
+            </dd>
             <dt>Verify</dt>
             <dd>
               {run.verify_status
@@ -137,4 +166,10 @@ export function RunDetailPage() {
       </div>
     </div>
   )
+}
+
+
+/** Token counts run to six figures; the exact number is never the point. */
+function tokens(n: number): string {
+  return n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n)
 }

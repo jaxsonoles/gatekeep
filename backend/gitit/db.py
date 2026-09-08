@@ -176,6 +176,14 @@ CREATE TABLE IF NOT EXISTS agent_runs (
     verify_status TEXT NOT NULL DEFAULT '',
     verify_exit_code INTEGER,
     role_id     INTEGER REFERENCES agent_roles(id) ON DELETE SET NULL,
+    -- What the run actually cost, as the CLI reported it. NULL is "not
+    -- reported" — an old run, or one that died before the result event — which
+    -- is a different fact from zero and must not be rounded into one.
+    cost_usd      REAL,
+    num_turns     INTEGER,
+    input_tokens  INTEGER,
+    output_tokens INTEGER,
+    duration_ms   INTEGER,
     -- The resolved policy, snapshotted as JSON when the run was opened. Never
     -- filtered or joined on, so it stays one opaque column: what matters later
     -- is what this run was allowed to do, not what the role says today.
@@ -314,6 +322,11 @@ MIGRATIONS: tuple[tuple[str, str, str], ...] = (
     ("agents", "role_id", "INTEGER REFERENCES agent_roles(id) ON DELETE SET NULL"),
     ("agent_runs", "role_id", "INTEGER REFERENCES agent_roles(id) ON DELETE SET NULL"),
     ("agent_runs", "run_policy", "TEXT NOT NULL DEFAULT ''"),
+    ("agent_runs", "cost_usd", "REAL"),
+    ("agent_runs", "num_turns", "INTEGER"),
+    ("agent_runs", "input_tokens", "INTEGER"),
+    ("agent_runs", "output_tokens", "INTEGER"),
+    ("agent_runs", "duration_ms", "INTEGER"),
 )
 
 

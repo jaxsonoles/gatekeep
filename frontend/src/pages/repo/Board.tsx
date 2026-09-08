@@ -54,7 +54,9 @@ export function BoardPage() {
       { column_id: column.id, index }))
   }
 
-  if (board.loading) return <Loading label="Loading board" />
+  // Only on the first load: `loading` flips true on every 4s poll too, and
+  // returning here would blank the whole board each time it refreshed.
+  if (board.loading && !board.data) return <Loading label="Loading board" />
   if (board.error || !data) return <Alert>{board.error ?? 'No board'}</Alert>
 
   const byColumn = (id: number) =>
