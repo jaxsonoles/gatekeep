@@ -23,11 +23,11 @@ export function PeoplePage() {
   }
 
   return (
-    <div style={{ maxWidth: 900, margin: '0 auto' }}>
+    <div className="page-mid">
       <div className="section-head">
         <div>
           <h1 className="h1">People</h1>
-          <p className="muted tiny" style={{ margin: '4px 0 0', maxWidth: 560 }}>
+          <p className="lede-text">
             Everyone with a login on this gitit. A repo that is not private is
             visible to all of them — that is what makes it internal rather than
             public. Accounts are disabled, never deleted, so what someone built
@@ -52,7 +52,7 @@ export function PeoplePage() {
               <div className="row wrap">
                 <Avatar name={u.username} size="lg" />
                 <div className="grow" style={{ minWidth: 0 }}>
-                  <span className="mono" style={{ fontSize: 15, fontWeight: 600 }}>{u.username}</span>
+                  <span style={{ fontSize: 16, fontWeight: 600 }}>{u.username}</span>
                   {u.display_name !== u.username && (
                     <span className="muted" style={{ marginLeft: 8 }}>{u.display_name}</span>
                   )}

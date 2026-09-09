@@ -23,12 +23,12 @@ export function DashboardPage() {
         <div className="section-head">
           <h2 className="h1">{q ? `Repositories matching “${q}”` : 'Repositories'}</h2>
           <span className="grow" />
-          <Link to="/new" className="btn"><Icon name="plus" size={14} /> New repository</Link>
+          <Link to="/new" className="btn primary"><Icon name="plus" size={16} /> New repository</Link>
         </div>
 
         {pending.length > 0 && (
-          <div className="alert warn" style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <Icon name="shield" size={15} />
+          <div className="alert warn" style={{ alignItems: 'center' }}>
+            <Icon name="shield" />
             <span className="grow">
               {pending.length} agent run{pending.length === 1 ? '' : 's'} waiting on your approval.
             </span>
@@ -48,8 +48,10 @@ export function DashboardPage() {
             />
           </div>
         ) : (
-          <div className="stack">
-            {repos.data.repos.map((r) => <RepoCard key={r.id} repo={r} />)}
+          <div className="panel">
+            <div className="itemlist">
+              {repos.data.repos.map((r) => <RepoCard key={r.id} repo={r} />)}
+            </div>
           </div>
         ))}
       </div>
@@ -64,7 +66,7 @@ export function DashboardPage() {
           {runs.data?.runs.length ? (
             <div className="itemlist">
               {runs.data.runs.map((run) => (
-                <Link key={run.id} to={`/runs/${run.id}`} className="itemrow" style={{ color: 'inherit' }}>
+                <Link key={run.id} to={`/runs/${run.id}`} className="itemrow compact">
                   <Avatar name={run.agent_name ?? 'agent'} size="sm" agent />
                   <div className="grow">
                     <div className="tiny truncate">{run.task}</div>
@@ -90,7 +92,7 @@ export function DashboardPage() {
                 <div key={e.id} className="ev">
                   <span className="ts">{timeAgo(e.ts).replace(' ago', '')}</span>
                   <span className="msg">
-                    <span style={{ color: e.actor_kind === 'agent' ? 'var(--accent-light)' : 'var(--accent)' }}>
+                    <span className={`actor${e.actor_kind === 'agent' ? ' agent' : ''}`}>
                       {e.actor_name}
                     </span>{' '}
                     {e.action} {e.detail && <span className="faint">{e.detail}</span>}

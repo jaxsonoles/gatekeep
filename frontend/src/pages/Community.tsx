@@ -25,11 +25,11 @@ export function CommunityPage() {
   }
 
   return (
-    <div style={{ maxWidth: 900, margin: '0 auto' }}>
+    <div className="page-mid">
       <div className="section-head">
         <div>
           <h1 className="h1">Community Tools</h1>
-          <p className="muted tiny" style={{ margin: '4px 0 0', maxWidth: 560 }}>
+          <p className="lede-text">
             Tools other people on this gitit chose to share. Everyone here has an
             account, so you know who built each one — open it to read the code,
             clone it, or tell them what broke.
@@ -63,8 +63,10 @@ export function CommunityPage() {
                 hint="A repo shows up here once its owner publishes it from Settings. Yours are not listed to you — they are already on your dashboard." />
             </div>
           ) : (
-            <div className="stack">
-              {catalog.data.repos.map((r) => <RepoCard key={r.id} repo={r} onTopic={setTopic} />)}
+            <div className="panel">
+              <div className="itemlist">
+                {catalog.data.repos.map((r) => <RepoCard key={r.id} repo={r} onTopic={setTopic} />)}
+              </div>
             </div>
           )}
         </>

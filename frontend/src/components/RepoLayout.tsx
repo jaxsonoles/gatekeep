@@ -55,24 +55,28 @@ export function RepoLayout() {
 
   return (
     <div className="shell">
-      <TopBar />
+      <TopBar context={
+        <>
+          <span>{data.owner}</span>
+          <span className="sep">/</span>
+          <NavLink to={base}><b>{data.name}</b></NavLink>
+        </>
+      } />
 
       <div className="repo-head">
         <div className="repo-head-inner">
           <div className="grow" style={{ minWidth: 0 }}>
             <div className="row wrap">
               <h1 className="repo-title">
+                <Icon name={data.is_private ? 'lock' : 'repo'} />
                 <span className="owner">{data.owner}</span>
                 <span className="slash">/</span>
                 <NavLink to={base}>{data.name}</NavLink>
               </h1>
-              <span className="badge plain">
-                {data.is_private ? <><Icon name="lock" size={11} /> private</> : 'internal'}
-
-              </span>
+              <span className="badge plain">{data.is_private ? 'Private' : 'Internal'}</span>
               {data.agent_approval && (
                 <span className="badge amber" title="Agent runs against this repo wait for your approval">
-                  <Icon name="shield" size={11} /> approval gate
+                  <Icon name="shield" /> approval gate
                 </span>
               )}
               {!data.agent_write && (
@@ -83,22 +87,22 @@ export function RepoLayout() {
             </div>
             {data.description && <p className="repo-desc">{data.description}</p>}
           </div>
-          <div className="row tiny faint" style={{ gap: 14 }}>
-            <span><Icon name="commit" size={12} /> {data.commit_count ?? 0} commits</span>
-            <span><Icon name="branch" size={12} /> {data.branches?.length ?? 0} branches</span>
+          <div className="repo-stats">
+            <span><Icon name="commit" size={14} /> {data.commit_count ?? 0} commits</span>
+            <span><Icon name="branch" size={14} /> {data.branches?.length ?? 0} branches</span>
             <span>{bytes(data.size_bytes)}</span>
           </div>
         </div>
 
         <nav className="rail">
           <NavLink to={base} end><Icon name="code" /> Code</NavLink>
-          <NavLink to={withRef(`${base}/commits`)}><Icon name="commit" /> Commits</NavLink>
+          <NavLink to={withRef(`${base}/commits`)}><Icon name="history" /> Commits</NavLink>
           <NavLink to={`${base}/branches`}>
             <Icon name="branch" /> Branches
             <span className="count">{data.branches?.length ?? 0}</span>
           </NavLink>
           <NavLink to={`${base}/issues`}>
-            <Icon name="issue" /> Issues
+            <Icon name="issue-open" /> Issues
             <span className="count">{data.open_issues}</span>
           </NavLink>
           <NavLink to={`${base}/pulls`}>

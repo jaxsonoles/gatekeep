@@ -15,11 +15,11 @@ export function RunsPage() {
     [status])
 
   return (
-    <div style={{ maxWidth: 900, margin: '0 auto' }}>
+    <div className="page-mid">
       <div className="section-head">
         <div>
           <h1 className="h1">Runs</h1>
-          <p className="muted tiny" style={{ margin: '4px 0 0', maxWidth: 560 }}>
+          <p className="lede-text">
             Every piece of work an agent takes on, with the approval gate in front
             of it. Nothing an agent starts on a gated repo proceeds until you say so.
           </p>

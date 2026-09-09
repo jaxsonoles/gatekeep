@@ -36,9 +36,9 @@ export function AgentDetailPage() {
   }
 
   return (
-    <div style={{ maxWidth: 900, margin: '0 auto' }}>
+    <div className="page-mid">
       <div className="section-head">
-        <Avatar name={agent.name} size="lg" agent />
+        <Avatar name={agent.name} size="xl" agent />
         <div className="grow">
           <h1 className="h1 mono">{agent.name}</h1>
           <div className="muted tiny">{agent.description || 'No description'}</div>
@@ -63,7 +63,7 @@ export function AgentDetailPage() {
             <div className="row wrap tiny faint" style={{ marginTop: 12, gap: 8 }}>
               <span>Use it as the password when pushing:</span>
             </div>
-            <pre className="codeblock" style={{ padding: '10px 12px', borderRadius: 6, margin: '6px 0 0', fontSize: 12 }}>
+            <pre className="codeblock">
 {`git remote add gitit http://${agent.name}:${minted.token}@${window.location.host}/git/<owner>/<repo>.git`}
             </pre>
             <div className="row" style={{ marginTop: 12 }}>
@@ -93,9 +93,9 @@ export function AgentDetailPage() {
         ) : (
           <div className="itemlist">
             {runs.map((run) => (
-              <Link key={run.id} to={`/runs/${run.id}`} className="itemrow" style={{ color: 'inherit' }}>
+              <Link key={run.id} to={`/runs/${run.id}`} className="itemrow compact">
                 <div className="grow">
-                  <div className="title truncate" style={{ fontSize: 13.5 }}>{run.task}</div>
+                  <div className="title truncate">{run.task}</div>
                   <div className="meta">
                     {run.repo_name ? `${run.repo_name} · ` : ''}
                     {run.branch ? <span className="mono">{run.branch}</span> : 'no branch'} ·{' '}

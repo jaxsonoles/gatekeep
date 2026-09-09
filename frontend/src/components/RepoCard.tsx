@@ -1,50 +1,49 @@
 import { Link } from 'react-router-dom'
 import { Repo } from '../lib/api'
 import { timeAgo } from '../lib/format'
-import { Avatar, Icon } from './ui'
+import { Icon } from './ui'
 
+/** One row in a repository list. Sits inside a `.panel > .itemlist`. */
 export function RepoCard({ repo, onTopic }: { repo: Repo; onTopic?: (t: string) => void }) {
   return (
-    <div className="card">
-      <div className="row wrap">
-        <Avatar name={repo.owner} />
-        <Link to={`/${repo.owner}/${repo.name}`} className="mono"
-          style={{ fontSize: 15, fontWeight: 600 }}>
-          {repo.owner}<span className="faint">/</span>{repo.name}
-        </Link>
-        <span className="badge plain">
-          {repo.is_private ? <><Icon name="lock" size={11} /> private</> : 'internal'}
-        </span>
-        {repo.published && <span className="badge violet">published</span>}
-        {repo.agent_approval && <span className="badge amber"><Icon name="shield" size={11} /> gated</span>}
-        <span className="grow" />
-        <span className="tiny faint">{timeAgo(repo.updated_at)}</span>
-      </div>
-
-      {repo.description && <p className="muted tiny" style={{ margin: '8px 0 0' }}>{repo.description}</p>}
-
-      {repo.topics.length > 0 && (
-        <div className="row wrap" style={{ gap: 6, marginTop: 8 }}>
-          {repo.topics.map((t) => onTopic
-            ? <button key={t} className="badge plain linkish" onClick={() => onTopic(t)}>{t}</button>
-            : <span key={t} className="badge plain">{t}</span>)}
+    <div className="itemrow">
+      <span className="state-icon draft"><Icon name={repo.is_private ? 'lock' : 'repo'} /></span>
+      <div className="grow">
+        <div className="row wrap" style={{ gap: 8 }}>
+          <Link to={`/${repo.owner}/${repo.name}`} className="title">
+            {repo.owner}<span className="faint" style={{ fontWeight: 400 }}>/</span>{repo.name}
+          </Link>
+          <span className="badge plain">{repo.is_private ? 'Private' : 'Internal'}</span>
+          {repo.published && <span className="badge violet">published</span>}
+          {repo.agent_approval && <span className="badge amber"><Icon name="shield" /> gated</span>}
+          {repo.empty && <span className="badge plain">empty</span>}
         </div>
-      )}
 
-      <div className="row tiny faint" style={{ marginTop: 10, gap: 16 }}>
-        <span><Icon name="star" size={12} /> {repo.stars}</span>
-        <Link to={`/${repo.owner}/${repo.name}/issues`} className="faint">
-          <Icon name="issue" size={12} /> {repo.open_issues} open
-        </Link>
-        <Link to={`/${repo.owner}/${repo.name}/pulls`} className="faint">
-          <Icon name="pull" size={12} /> {repo.open_pulls} open
-        </Link>
-        {repo.last_commit && (
-          <span className="truncate">
-            <Icon name="commit" size={12} /> {repo.last_commit.subject}
-          </span>
+        {repo.description && <p className="muted" style={{ margin: '4px 0 0' }}>{repo.description}</p>}
+
+        {repo.topics.length > 0 && (
+          <div className="row wrap" style={{ gap: 6, marginTop: 8 }}>
+            {repo.topics.map((t) => onTopic
+              ? <button key={t} className="badge plain linkish" onClick={() => onTopic(t)}>{t}</button>
+              : <span key={t} className="badge plain">{t}</span>)}
+          </div>
         )}
-        {repo.empty && <span className="badge plain">empty</span>}
+
+        <div className="meta row wrap" style={{ gap: 16, marginTop: 8 }}>
+          <span className="row" style={{ gap: 4 }}><Icon name="star" size={14} /> {repo.stars}</span>
+          <Link to={`/${repo.owner}/${repo.name}/issues`} className="row" style={{ gap: 4 }}>
+            <Icon name="issue-open" size={14} /> {repo.open_issues} open
+          </Link>
+          <Link to={`/${repo.owner}/${repo.name}/pulls`} className="row" style={{ gap: 4 }}>
+            <Icon name="pull" size={14} /> {repo.open_pulls} open
+          </Link>
+          <span>Updated {timeAgo(repo.updated_at)}</span>
+          {repo.last_commit && (
+            <span className="truncate" style={{ maxWidth: 360 }}>
+              <Icon name="commit" size={14} /> {repo.last_commit.subject}
+            </span>
+          )}
+        </div>
       </div>
     </div>
   )

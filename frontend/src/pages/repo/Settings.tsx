@@ -140,14 +140,14 @@ export function RepoSettingsPage() {
         </div>
       </div>
 
-      <div className="panel" style={{ borderColor: 'rgba(248,113,113,.35)' }}>
-        <div className="panel-head" style={{ color: 'var(--red)' }}>
-          <Icon name="x" size={13} /> <b>Danger zone</b>
+      <div className="panel danger-zone">
+        <div className="panel-head">
+          <Icon name="alert" /> <b>Danger zone</b>
         </div>
 
         <div className="panel-body row wrap">
           <div className="grow">
-            <b className="tiny">Delete this repository</b>
+            <b>Delete this repository</b>
             <div className="hint">
               Removes the database record and the bare repo on disk. There is no undo.
             </div>

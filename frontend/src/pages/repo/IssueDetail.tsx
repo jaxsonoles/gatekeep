@@ -35,9 +35,9 @@ export function IssueDetailPage() {
   const { issue, comments } = data.data
 
   return (
-    <div style={{ maxWidth: 820 }}>
-      <h1 className="h1" style={{ marginBottom: 8 }}>
-        {issue.title} <span className="faint" style={{ fontWeight: 400 }}>#{issue.number}</span>
+    <div style={{ maxWidth: 900 }}>
+      <h1 className="h1" style={{ marginBottom: 8, fontSize: 32, fontWeight: 400 }}>
+        {issue.title} <span className="faint">#{issue.number}</span>
       </h1>
       <div className="row wrap" style={{ marginBottom: 20 }}>
         <StateBadge state={issue.state} />
@@ -66,7 +66,7 @@ export function IssueDetailPage() {
                   onClick={() => act(async () => {
                     await api.patch(path, { state: issue.state === 'open' ? 'closed' : 'open' })
                   })}>
-                  <Icon name={issue.state === 'open' ? 'check' : 'issue'} size={13} />
+                  <Icon name={issue.state === 'open' ? 'issue-closed' : 'issue-open'} />
                   {issue.state === 'open' ? 'Close issue' : 'Reopen issue'}
                 </button>
               )}
@@ -92,7 +92,7 @@ function CommentCard({ author, at, body }:
       <div className="panel-head">
         <Avatar name={author.name} size="sm" agent={author.kind === 'agent'} />
         <b>{author.name}</b>
-        {author.kind === 'agent' && <span className="badge amber">agent</span>}
+        {author.kind === 'agent' && <span className="badge plain">agent</span>}
         <span className="grow" />
         <span className="tiny faint">{timeAgo(at)}</span>
       </div>

@@ -1,6 +1,6 @@
 import { FormEvent, useState } from 'react'
 import { useSession } from '../lib/session'
-import { Alert, Spinner } from '../components/ui'
+import { Alert, Mark, Spinner } from '../components/ui'
 
 export function LoginPage() {
   const { login } = useSession()
@@ -24,20 +24,10 @@ export function LoginPage() {
 
   return (
     <div className="signin">
+      <span className="wordmark"><Mark /></span>
+      <h1>Sign in to gitit</h1>
+      {error && <div style={{ width: 340 }}><Alert>{error}</Alert></div>}
       <form className="signin-card" onSubmit={submit}>
-        <div className="row">
-          <span className="wordmark" style={{ fontSize: 26 }}>
-            <span className="mark" style={{ width: 26, height: 26 }} />gitit
-          </span>
-          <span className="mono tiny faint" style={{ marginLeft: 'auto' }}>
-            {window.location.host}
-          </span>
-        </div>
-        <p className="muted tiny" style={{ margin: 0 }}>
-          A local git forge for working with coding agents. No cloud, no account —
-          sign in to the machine.
-        </p>
-        {error && <Alert>{error}</Alert>}
         <div className="field" style={{ marginBottom: 0 }}>
           <label htmlFor="u">Username</label>
           <input id="u" className="input" value={username} autoComplete="username"
@@ -49,16 +39,16 @@ export function LoginPage() {
             autoComplete="current-password" autoFocus
             onChange={(e) => setPassword(e.target.value)} />
         </div>
-        <button className="btn primary" style={{ height: 38, justifyContent: 'center' }}
-          disabled={busy || !password}>
+        <button className="btn primary" disabled={busy || !password}>
           {busy ? <Spinner /> : 'Sign in'}
         </button>
-        <p className="signin-note">
-          First run uses <code>local</code> / <code>gitit</code> unless you set{' '}
-          <code>GITIT_USER</code> and <code>GITIT_PASSWORD</code>. Change the
-          password before exposing this anywhere.
-        </p>
       </form>
+      <p className="signin-note">
+        First run uses <code>local</code> / <code>gitit</code> unless you set{' '}
+        <code>GITIT_USER</code> and <code>GITIT_PASSWORD</code>. Change the
+        password before exposing this anywhere.
+      </p>
+      <span className="signin-host">{window.location.host} · a local git forge for coding agents</span>
     </div>
   )
 }
