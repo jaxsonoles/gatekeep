@@ -25,6 +25,14 @@ BOOTSTRAP_EMAIL = os.environ.get("GITIT_EMAIL", "local@gitit.local")
 
 SESSION_TTL_DAYS = int(os.environ.get("GITIT_SESSION_TTL_DAYS", "30"))
 
+# Whether a request with no session or token gets anything at all. On by
+# default: a repo that is not private is *internal* — readable by every account
+# on this instance — not public to whoever reaches the port. Turning this off
+# restores anonymous reads of non-private repos, and guard_exposure() refuses to
+# combine that with a non-loopback bind.
+REQUIRE_LOGIN = os.environ.get("GITIT_REQUIRE_LOGIN", "1") not in ("0", "false", "no")
+
+
 # Blobs larger than this are never sent to the browser as text.
 MAX_BLOB_BYTES = int(os.environ.get("GITIT_MAX_BLOB_BYTES", str(2 * 1024 * 1024)))
 

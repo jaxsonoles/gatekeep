@@ -16,9 +16,11 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 
-from .. import gitcmd
+from .. import config, gitcmd
 from ..access import git_dir, load_repo
-from ..auth import Actor, agent_for_token, audit, user_for_session, verify_password
+from ..auth import (SESSION_COOKIE, Actor, agent_for_token, audit,
+                    user_for_session, verify_password)
+
 from ..db import get_db, now
 
 router = APIRouter(prefix="/git", tags=["git"])
@@ -40,7 +42,8 @@ def _basic_actor(request: Request, conn: sqlite3.Connection) -> Actor | None:
     header = request.headers.get("authorization", "")
     if not header.lower().startswith("basic "):
         # Fall back to a browser session so the UI can hit these URLs too.
-        token = request.cookies.get("gitit_session")
+        token = request.cookies.get(SESSION_COOKIE)
+
         if token:
             user = user_for_session(conn, token)
             if user:
@@ -58,18 +61,23 @@ def _basic_actor(request: Request, conn: sqlite3.Connection) -> Actor | None:
                          tuple(s.strip() for s in row["scopes"].split(",") if s.strip()),
                          row["repo_id"])
         return None
-    user = conn.execute("SELECT * FROM users WHERE username = ?", (username,)).fetchone()
+    user = conn.execute("SELECT * FROM users WHERE username = ? AND disabled = 0",
+                        (username,)).fetchone()
     if user and verify_password(password, user["password_hash"]):
+
         return Actor("user", user["id"], user["username"], user["id"])
     return None
 
 
 def _authorize(repo: sqlite3.Row, actor: Actor | None, need: str) -> None:
     if need == "read":
+        if actor is None and (repo["is_private"] or config.REQUIRE_LOGIN):
+            # 401, not 404, so git prompts for credentials; the 404 for a
+            # private repo comes once we know who is asking (rule 4).
+            raise HTTPException(status_code=401, detail="authentication required")
         if not repo["is_private"]:
             return
-        if actor is None:
-            raise HTTPException(status_code=401, detail="authentication required")
+
         if actor.user_id != repo["owner_id"] or not actor.may_touch_repo(repo["id"]):
             raise HTTPException(status_code=404, detail="repository not found")
         if actor.kind == "agent" and not actor.can("repo:read"):

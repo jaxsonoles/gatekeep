@@ -92,16 +92,16 @@ def test_no_preview_scope_was_added(user):
     assert not [s for s in ALL_SCOPES if "preview" in s]
 
 
-def test_start_command_is_owner_only_in_the_repo_payload(user, previewable, client):
+def test_start_command_is_owner_only_in_the_repo_payload(user, previewable, second_user):
     """Same treatment as verify_cmd: it can name local paths."""
     owner_view = user.get(
         f"/api/repos/{previewable['owner']}/{previewable['name']}").json()
     assert owner_view["preview_cmd"] == SERVE
 
-    user.post("/api/logout")
-    public = client.get(f"/api/repos/{previewable['owner']}/{previewable['name']}")
-    assert public.status_code == 200
-    assert "preview_cmd" not in public.json()
+    other = second_user.get(f"/api/repos/{previewable['owner']}/{previewable['name']}")
+    assert other.status_code == 200
+    assert "preview_cmd" not in other.json()
+
 
 
 def test_starting_without_a_command_is_refused(user, repo):
@@ -331,18 +331,20 @@ def test_the_log_is_owner_only(user, previewable, agent_token, as_agent):
         stop(user, previewable, started["id"])
 
 
-def test_the_proxy_refuses_anyone_but_the_owner(user, previewable, client):
-    """A live process is not repository content — a public repo does not
-    publish the server, and an unknown viewer gets a 404, not a 403 (rule 4)."""
+def test_the_proxy_refuses_anyone_but_the_owner(user, previewable, client, second_user):
+    """A live process is not repository content — an internal repo does not
+    publish the server. Another account gets a 404, not a 403 (rule 4); no
+    account at all is refused before the preview is looked up."""
     started = start(user, previewable)
     try:
         wait_running(user, previewable, started["id"])
+        assert second_user.get(f"/preview/{started['id']}/").status_code == 404
         user.post("/api/logout")
-        res = client.get(f"/preview/{started['id']}/")
-        assert res.status_code == 404
+        assert client.get(f"/preview/{started['id']}/").status_code == 401
     finally:
         client.post("/api/login", json={"username": "tester", "password": "hunter2"})
         stop(client, previewable, started["id"])
+
 
 
 # --------------------------------------------------------------------------- #

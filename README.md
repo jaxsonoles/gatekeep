@@ -338,21 +338,38 @@ it owns the root does not have to be told otherwise.
 
 ## Accounts
 
-First boot creates one account from `GITIT_USER` / `GITIT_PASSWORD` (default
-`local` / `gitit`) and never touches it again.
+First boot creates one **admin** account from `GITIT_USER` / `GITIT_PASSWORD`
+(default `local` / `gitit`) and never touches it again.
 
 **Setting `GITIT_PASSWORD` later does nothing** — the bootstrap only runs when
-the `users` table is empty. To change the password on an existing database:
+the `users` table is empty. To change a password on an existing database, use
+the top-right avatar → *Account* in the UI, or from the box:
 
 ```bash
-cd backend && .venv/bin/python - <<'PY'
-from gitit.auth import hash_password
-from gitit.db import cursor
-with cursor() as c:
-    c.execute("UPDATE users SET password_hash=? WHERE username='local'",
-              (hash_password("your-new-password"),))
-PY
+cd backend && .venv/bin/python -m gitit passwd local
 ```
+
+### More than one person
+
+An admin adds accounts under **People** in the top bar. A new account gets a
+starting password and is asked to replace it on first sign-in. Accounts are
+disabled, never deleted — everything a person built stays attributed to them,
+and disabling ends their sessions and their agents' tokens at once.
+
+**Everything needs a login.** A repo that is not private is *internal*: every
+account on this gitit can read it, and nobody without one can read anything.
+There is no anonymous access to an internal repo, over the API or over `git`.
+`GITIT_REQUIRE_LOGIN=0` restores anonymous reads of non-private repos, and
+gitit refuses to combine that with a bind address other than loopback.
+
+Admin means one thing — managing accounts. It does not grant a read on anyone
+else's private repo, and it is not something an agent token can carry.
+
+gitit is multi-*account*, not multi-*tenant*: it runs as one OS user, and every
+account's repos, runs and previews live in that user's data directory. That is
+the right shape for a home server or a small team, and the wrong one for
+strangers.
+
 
 ---
 
@@ -393,6 +410,8 @@ a systemd unit, or a container.
 | `GITIT_DB_PATH` | `$DATA_DIR/gitit.db` | SQLite file |
 | `GITIT_USER` / `GITIT_PASSWORD` | `local` / `gitit` | first-boot account only |
 | `GITIT_SESSION_TTL_DAYS` | `30` | session cookie lifetime |
+| `GITIT_REQUIRE_LOGIN` | `1` | `0` allows anonymous reads of non-private repos (loopback only) |
+
 | `GITIT_WORKER` | off | `1` enables run execution |
 | `GITIT_WORKER_POLL` | `3` | seconds between queue checks |
 | `GITIT_AGENT_CLI` | `claude` | the coding-agent binary |
@@ -433,7 +452,7 @@ settings, and the worker is off in the shipped copy.
 cd backend && .venv/bin/python -m pytest
 ```
 
-262 tests, ~135 seconds, no network and no tokens spent — the coding-agent CLI is
+286 tests, ~140 seconds, no network and no tokens spent — the coding-agent CLI is
 replaced by a stub that speaks the same stream-json protocol, so the whole
 worker pipeline (worktree, streaming, commit, card movement, cleanup) is covered
 without calling a model.

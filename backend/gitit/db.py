@@ -17,8 +17,13 @@ CREATE TABLE IF NOT EXISTS users (
     password_hash TEXT NOT NULL,
     accent        TEXT NOT NULL DEFAULT 'violet',
     is_admin      INTEGER NOT NULL DEFAULT 0,
+    -- Disabled, never deleted: users(id) cascades into repos, agents and roles,
+    -- so removing an account would take its work with it.
+    disabled      INTEGER NOT NULL DEFAULT 0,
+    must_change_password INTEGER NOT NULL DEFAULT 0,
     created_at    TEXT NOT NULL
 );
+
 
 CREATE TABLE IF NOT EXISTS sessions (
     token      TEXT PRIMARY KEY,
@@ -379,7 +384,10 @@ MIGRATIONS: tuple[tuple[str, str, str], ...] = (
     ("board_columns", "open_pull", "INTEGER NOT NULL DEFAULT 0"),
     ("repos", "preview_cmd", "TEXT NOT NULL DEFAULT ''"),
     ("previews", "kind", "TEXT NOT NULL DEFAULT 'pending'"),
+    ("users", "disabled", "INTEGER NOT NULL DEFAULT 0"),
+    ("users", "must_change_password", "INTEGER NOT NULL DEFAULT 0"),
 )
+
 
 
 def _migrate(conn: sqlite3.Connection) -> None:

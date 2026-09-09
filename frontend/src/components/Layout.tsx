@@ -18,7 +18,9 @@ export function TopBar() {
         <NavLink to="/agents">Agents</NavLink>
         <NavLink to="/roles">Roles</NavLink>
         <NavLink to="/runs">Runs</NavLink>
+        {user?.is_admin && <NavLink to="/people">People</NavLink>}
       </nav>
+
       <span className="spacer" />
       <form
         className="searchbox"
@@ -40,10 +42,16 @@ export function TopBar() {
         <Icon name="plus" size={14} /> New
       </NavLink>
       {user && (
-        <button className="btn ghost" onClick={() => void logout()} title={`Sign out ${user.username}`}>
-          <Avatar name={user.username} size="sm" />
-        </button>
+        <>
+          <NavLink to="/account" className="btn ghost" title={`Signed in as ${user.username}`}>
+            <Avatar name={user.username} size="sm" />
+          </NavLink>
+          <button className="btn ghost" onClick={() => void logout()} title="Sign out">
+            <Icon name="logout" size={14} />
+          </button>
+        </>
       )}
+
     </header>
   )
 }

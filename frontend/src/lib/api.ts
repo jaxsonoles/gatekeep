@@ -52,7 +52,9 @@ export const qs = (params: Record<string, string | number | undefined>) => {
 export interface User {
   id: number; username: string; email: string
   display_name: string; accent: string; is_admin: boolean
+  disabled: boolean; must_change_password: boolean; created_at: string
 }
+
 
 export interface Commit {
   sha: string; short_sha: string
