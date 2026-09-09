@@ -20,10 +20,10 @@ export function TopBar({ context }: { context?: ReactNode }) {
 
   return (
     <header className="topbar">
-      <Link to="/" className="wordmark" aria-label="gitit home">
-        <Mark />{!context && 'gitit'}
+      <Link to="/" className="wordmark" title="Home">
+        <Mark />gitit
       </Link>
-      {context && <div className="context">{context}</div>}
+      {context && <div className="context"><span className="sep">/</span>{context}</div>}
 
       <span className="spacer" />
       <form

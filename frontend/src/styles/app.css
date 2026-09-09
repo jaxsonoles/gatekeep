@@ -278,7 +278,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .wordmark .mark svg { width: 18px; height: 18px; }
 
 /* owner / repo beside the mark, on repo pages. */
-.topbar .context { display: flex; align-items: center; gap: 6px; font-size: 16px; min-width: 0; }
+.topbar .context { display: flex; align-items: center; gap: 6px; font-size: 16px; min-width: 0; margin-left: -6px; }
 .topbar .context a { color: var(--fg); white-space: nowrap; }
 .topbar .context a:hover { text-decoration: underline; }
 .topbar .context .sep { color: var(--fg-muted); }
