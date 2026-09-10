@@ -11,30 +11,43 @@ export function Avatar({ name, size = 'md', agent = false }:
 // hand-placed copies that drift apart the first time anyone tunes the shape.
 const ARMS = [0, 45, 90, 135, 180, 225, 270, 315]
 
-/** The gitit mark: an octopus. One `currentColor` silhouette — the eyes are
- *  knocked out with a mask rather than painted, so the mark reads on whatever
- *  ground `.mark` gives it and needs no second colour in either theme. */
-export function Mark() {
+/** The gitit mark: mark 11 from the Owl & Octopus exploration — radial, eight
+ *  arms as a hub. The geometry is the handoff SVG's, unchanged.
+ *
+ *  One `currentColor` silhouette, so light and dark need no separate variant.
+ *
+ *  `eyes` is the handoff's own rule rather than a preference: the cutouts are
+ *  legible down to about 40px and close up below it, at which point a solid
+ *  head reads better than two grey smudges. The header is 32px in a 56px bar
+ *  and cannot grow, so it passes `false`; the sign-in mark has the room. The
+ *  favicon drops them too, for the same reason.
+ */
+export function Mark({ eyes = true }: { eyes?: boolean } = {}) {
   // The header and the sign-in page both render a Mark, and two elements
   // sharing a mask id would make one of them reference the other's.
-  const eyes = useId()
+  const maskId = useId()
+  const body = (
+    <>
+      {ARMS.map((deg) => (
+        <g key={deg} transform={`rotate(${deg} 50 50)`}>
+          <rect x="47.5" y="16" width="5" height="22" rx="2.5" />
+          <circle cx="50" cy="12" r="4.5" />
+        </g>
+      ))}
+      <circle cx="50" cy="50" r="16" />
+    </>
+  )
   return (
     <span className="mark" aria-hidden="true">
       <svg viewBox="0 0 100 100" fill="currentColor">
-        <mask id={eyes}>
-          <rect width="100" height="100" fill="#fff" />
-          <circle cx="42.5" cy="51" r="4" fill="#000" />
-          <circle cx="57.5" cy="51" r="4" fill="#000" />
-        </mask>
-        <g mask={`url(#${eyes})`}>
-          {ARMS.map((deg) => (
-            <g key={deg} transform={`rotate(${deg} 50 50)`}>
-              <rect x="45" y="17" width="10" height="17" rx="5" />
-              <circle cx="50" cy="13" r="7" />
-            </g>
-          ))}
-          <circle cx="50" cy="50" r="24" />
-        </g>
+        {eyes && (
+          <mask id={maskId}>
+            <rect width="100" height="100" fill="#fff" />
+            <circle cx="45" cy="49" r="3" fill="#000" />
+            <circle cx="55" cy="49" r="3" fill="#000" />
+          </mask>
+        )}
+        {eyes ? <g mask={`url(#${maskId})`}>{body}</g> : body}
       </svg>
     </span>
   )

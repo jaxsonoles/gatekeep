@@ -273,7 +273,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 /* No disc behind the mark: the octopus is already a round silhouette, and
    insetting it in one shrinks the arms until it reads as a snowflake. */
 .wordmark .mark {
-  width: 26px; height: 26px; flex: none;
+  width: 32px; height: 32px; flex: none;
   display: inline-flex; align-items: center; justify-content: center;
   color: var(--fg);
 }

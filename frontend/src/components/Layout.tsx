@@ -21,7 +21,7 @@ export function TopBar({ context }: { context?: ReactNode }) {
   return (
     <header className="topbar">
       <Link to="/" className="wordmark" title="Home">
-        <Mark />gitit
+        <Mark eyes={false} />gitit
       </Link>
       {context && <div className="context"><span className="sep">/</span>{context}</div>}
 
