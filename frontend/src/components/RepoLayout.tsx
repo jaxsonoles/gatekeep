@@ -117,6 +117,9 @@ export function RepoLayout() {
             <NavLink to={withRef(`${base}/preview`)}><Icon name="preview" /> Quick start</NavLink>
           )}
           <NavLink to={`${base}/ask`}><Icon name="ask" /> Ask</NavLink>
+          {mine && data.empty && (
+            <NavLink to={`${base}/plan`}><Icon name="board" /> Plan</NavLink>
+          )}
           {mine && <>
             <NavLink to={withRef(`${base}/preview`)}><Icon name="preview" /> Preview</NavLink>
 

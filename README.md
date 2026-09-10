@@ -258,6 +258,57 @@ speaks `-p` plus stream-json on stdout will work.
 
 ---
 
+## Plan
+
+Tick **Plan it with an agent first** when you create a repository and you land in
+a conversation instead of an empty page. The repo is made straight away with no
+commits — the planner is going to propose the README, so seeding one would only
+be something to overwrite.
+
+It behaves like a colleague who has watched a lot of projects go wrong the same
+few ways. It asks one or two questions at a time and follows your answers rather
+than a checklist; it tells you when the scope is three projects wearing one coat,
+when the thing already exists and is free, and when the hard part is not the part
+you are excited about. It gives recommendations with the reason and the cost, and
+takes your disagreement.
+
+When more questions would not change what it writes, it says so and proposes the
+setup: a README, one `docs/` file for the decisions you made and why, and five to
+eight cards for your board — ordered so the first is the smallest slice that
+actually runs. Deliberately small. No CONTRIBUTING, no CHANGELOG, no roadmap, no
+placeholder headings for sections it has nothing to put in.
+
+You see the whole thing before anything exists — every file expandable, every
+card listed — and then approve it, or ask for changes and get a new proposal.
+
+```
+Plan >  A tool that shortens URLs, for me and a few friends.
+
+        Before the shape: is the interesting part the shortening, or is it
+        the analytics you mentioned second? Those are different projects...
+```
+
+### What keeps this safe
+
+- **gitit makes the commit, not the agent.** The planner has no tools that
+  write; it proposes text, and a person pressing Approve is what turns that into
+  a commit. This is the same act `create_repo` already performs when it seeds a
+  README — which is why a plan can land on the default branch without touching
+  rule 6.
+- **The default branch is only ever the target for the first commit.** A
+  repository with history gets a `plan/setup-N` branch and a pull request
+  instead, and there is a test asserting the default branch does not move.
+- **Documentation only, refused whole.** A proposal naming a source file, an
+  absolute path, something above the repository root, or `.claude/**` is rejected
+  entirely rather than filtered — a plan that proposes source is one that needs
+  redoing, not one to quietly take half of.
+- **Only the newest proposal can be approved.** Talking the planner into a
+  different setup marks the previous block superseded, so the stale one cannot be
+  applied from further up the page.
+- **Approving is human-only and audited**, like every other write.
+
+---
+
 ## Ask
 
 Every repo has an **Ask** tab: a conversation with a supervisor that reads the
@@ -281,8 +332,9 @@ Ask >  What is not working right now?
        Tuesday with no pull request opened...
 ```
 
-The supervisor is an ordinary role — `Supervisor` in your role library — so you
-can edit its instructions, model and budget like any other. Editing it clears
+The supervisor is an ordinary role — `Supervisor` in your role library, beside
+the `Planner` above — so you can edit its instructions, model and budget like any
+other. Editing it clears
 `source_sha`, which is how your version survives the next boot's re-seed.
 
 ### What keeps this safe
@@ -627,6 +679,7 @@ backend/gitit/
   worker.py       run execution — worktree, CLI, commit, cleanup
   pipeline.py     board mechanics the worker needs too — prompts, runs, handoff
   chat.py         conversations — the status brief, the prompt, the turn
+                  and a plan's proposal
   roles.py        the role library, and the write scope the worker enforces
   roles/*.md      the shipped roles: spec, plan, implement, review, …
   routers/

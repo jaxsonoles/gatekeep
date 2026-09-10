@@ -9,6 +9,7 @@ export function NewRepoPage() {
   const [description, setDescription] = useState('')
   const [isPrivate, setIsPrivate] = useState(false)
   const [initialize, setInitialize] = useState(true)
+  const [plan, setPlan] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
 
@@ -18,9 +19,12 @@ export function NewRepoPage() {
     setError(null)
     try {
       const repo = await api.post<Repo>('/api/repos', {
-        name, description, is_private: isPrivate, initialize,
+        // A planned repo starts with no commits: the planner proposes the
+        // README, and a seeded one would have to be overwritten to take it.
+        name, description, is_private: isPrivate,
+        initialize: plan ? false : initialize,
       })
-      navigate(`/${repo.owner}/${repo.name}`)
+      navigate(`/${repo.owner}/${repo.name}${plan ? '/plan' : ''}`)
     } catch (err: any) {
       setError(err.message ?? 'Could not create the repository')
       setBusy(false)
@@ -64,11 +68,29 @@ export function NewRepoPage() {
           </div>
 
           <div className="checkline">
-            <input id="init" type="checkbox" checked={initialize}
+            <input id="plan" type="checkbox" checked={plan}
+              onChange={(e) => setPlan(e.target.checked)} />
+            <label htmlFor="plan" className="body">
+              <b>Plan it with an agent first</b>
+              <span>
+                Talks the project through with you — what it is, what is in the
+                first version, what it thinks of the idea — then proposes the
+                README, a decisions doc and your first cards. You approve before
+                anything is written.
+              </span>
+            </label>
+          </div>
+
+          <div className="checkline">
+            <input id="init" type="checkbox" checked={initialize} disabled={plan}
               onChange={(e) => setInitialize(e.target.checked)} />
             <label htmlFor="init" className="body">
               <b>Add a README</b>
-              <span>Creates an initial commit so the repo is clonable right away.</span>
+              <span>
+                {plan
+                  ? 'The planner will propose one instead.'
+                  : 'Creates an initial commit so the repo is clonable right away.'}
+              </span>
             </label>
           </div>
 

@@ -7,8 +7,10 @@ bare repos you can clone, fsck, or `git gc` by hand.
 from __future__ import annotations
 
 import mimetypes
+import os
 import re
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -42,9 +44,11 @@ def run(
     stdin: bytes | None = None,
     text: bool = True,
     check: bool = True,
+    env: dict[str, str] | None = None,
 ) -> Any:
     cmd = ["git", "--git-dir", str(git_dir), *args]
-    proc = subprocess.run(cmd, input=stdin, capture_output=True, check=False)
+    proc = subprocess.run(cmd, input=stdin, capture_output=True, check=False,
+                          env={**os.environ, **env} if env else None)
     if check and proc.returncode != 0:
         msg = proc.stderr.decode("utf-8", "replace").strip() or "git failed"
         raise GitError(msg, proc.returncode)
@@ -94,6 +98,43 @@ def seed_initial_commit(
     sha = proc.stdout.decode().strip()
     run(git_dir, "update-ref", f"refs/heads/{branch}", sha)
     run(git_dir, "symbolic-ref", "HEAD", f"refs/heads/{branch}")
+    return sha
+
+
+def commit_files(git_dir: Path, branch: str, files: dict[str, str],
+                 author: str, email: str, message: str,
+                 parent: str = "") -> str:
+    """Commit `files` onto `branch` with plumbing only — no worktree.
+
+    The generalisation of `seed_initial_commit`, which can only ever write a
+    root commit: `mktree` builds one flat tree, so a path containing a slash has
+    nowhere to go. This stages through a scratch index instead, which is what
+    makes `docs/overview.md` land in a `docs` tree rather than fail.
+
+    `parent` empty writes a root commit. Otherwise the parent's tree is read in
+    first, so the result is that commit plus these files rather than a tree
+    holding only them.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        env = {"GIT_INDEX_FILE": str(Path(tmp) / "index")}
+        if parent:
+            run(git_dir, "read-tree", parent, env=env)
+        for rel, content in files.items():
+            blob = run(git_dir, "hash-object", "-w", "--stdin",
+                       stdin=content.encode()).strip()
+            run(git_dir, "update-index", "--add", "--cacheinfo",
+                f"100644,{blob},{rel}", env=env)
+        tree = run(git_dir, "write-tree", env=env).strip()
+
+    args = ["-c", f"user.name={author}", "-c", f"user.email={email}",
+            "--git-dir", str(git_dir), "commit-tree", tree, "-m", message]
+    if parent:
+        args += ["-p", parent]
+    proc = subprocess.run(["git", *args], capture_output=True, check=False)
+    if proc.returncode != 0:
+        raise GitError(proc.stderr.decode("utf-8", "replace").strip())
+    sha = proc.stdout.decode().strip()
+    run(git_dir, "update-ref", f"refs/heads/{branch}", sha)
     return sha
 
 

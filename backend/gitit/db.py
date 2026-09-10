@@ -372,6 +372,14 @@ CREATE TABLE IF NOT EXISTS conversation_messages (
     cost_usd        REAL,
     num_turns       INTEGER,
     duration_ms     INTEGER,
+    -- A plan conversation's proposal, as the JSON the agent emitted. Kept on
+    -- the message that proposed it rather than in a table of its own: it is
+    -- part of what was said, and superseding one is just a later message.
+    proposal        TEXT NOT NULL DEFAULT '',
+    -- '' none | open | applied | superseded. Only the newest open proposal in
+    -- a conversation can be applied, so an old block cannot be approved after
+    -- the asker has already talked the agent out of it.
+    proposal_state  TEXT NOT NULL DEFAULT '',
     created_at      TEXT NOT NULL,
     UNIQUE (conversation_id, seq)
 );
@@ -467,6 +475,8 @@ MIGRATIONS: tuple[tuple[str, str, str], ...] = (
     ("agent_roles", "topics", "TEXT NOT NULL DEFAULT ''"),
     ("agents", "published", "INTEGER NOT NULL DEFAULT 0"),
     ("agents", "topics", "TEXT NOT NULL DEFAULT ''"),
+    ("conversation_messages", "proposal", "TEXT NOT NULL DEFAULT ''"),
+    ("conversation_messages", "proposal_state", "TEXT NOT NULL DEFAULT ''"),
 )
 
 

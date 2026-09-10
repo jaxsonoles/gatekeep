@@ -19,6 +19,7 @@ import { CommunityPage } from './pages/Community'
 import { AccountPage } from './pages/Account'
 
 import { AskPage } from './pages/repo/Ask'
+import { PlanPage } from './pages/repo/Plan'
 import { BoardPage } from './pages/repo/Board'
 import { CodePage } from './pages/repo/Code'
 import { BlobPage } from './pages/repo/Blob'
@@ -94,6 +95,7 @@ export function App() {
         <Route path="preview" element={<PreviewPage />} />
         <Route path="board" element={<BoardPage />} />
         <Route path="ask" element={<AskPage />} />
+        <Route path="plan" element={<PlanPage />} />
         <Route path="issues" element={<IssuesPage />} />
         <Route path="issues/new" element={<NewIssuePage />} />
         <Route path="issues/:number" element={<IssueDetailPage />} />

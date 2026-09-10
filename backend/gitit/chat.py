@@ -33,7 +33,7 @@ import sqlite3
 import subprocess
 import threading
 import time
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from . import config, gitcmd, pipeline, roles
@@ -46,6 +46,17 @@ from .worker import (_kill_group, _pump, agent_env, build_command, final_text,
                      result_stats)
 
 KINDS = ("ask", "plan")
+
+# What a planner emits when it has heard enough. A fenced block rather than a
+# tool call, because a conversation has no tools that write and this has to
+# survive being read as prose by a person too.
+PROPOSAL_FENCE = "gitit-plan"
+
+# Bounds on what one proposal may be. A planner is asked for two files and a
+# handful of cards; these exist so a runaway answer cannot become a commit.
+MAX_PROPOSAL_FILES = 12
+MAX_PROPOSAL_BYTES = 64 * 1024
+MAX_PROPOSAL_CARDS = 24
 
 # Enough of each list to characterise the repository without turning the brief
 # into the repository. A supervisor that needs the sixth-oldest card can go and
@@ -219,6 +230,115 @@ def build_prompt(question: str, brief: str, history: list[sqlite3.Row],
         f"your role:      {policy.get('slug') or '(none)'}",
     ]))
     return "\n\n".join(out)
+
+
+# --------------------------------------------------------------------------- #
+# proposals
+# --------------------------------------------------------------------------- #
+
+def split_proposal(text: str) -> tuple[str, dict[str, Any] | None]:
+    """Pull a `gitit-plan` block out of a reply.
+
+    Returns the prose with the block removed, and the parsed proposal if there
+    was a well-formed one. The last block wins: an agent asked for a change
+    sends a whole new one, and only the newest can be approved.
+
+    A malformed block is left in the prose rather than swallowed. The person
+    reading needs to see that something was attempted and did not parse — a
+    reply that silently loses its proposal looks like the agent forgot.
+    """
+    opener = f"```{PROPOSAL_FENCE}"
+    if opener not in text:
+        return text, None
+
+    head, _, rest = text.rpartition(opener)
+    body, fence, tail = rest.partition("\n```")
+    if not fence:
+        return text, None                    # unterminated: not a block at all
+    try:
+        parsed = json.loads(body)
+    except ValueError:
+        return text, None
+    if not isinstance(parsed, dict):
+        return text, None
+    return (head.rstrip() + "\n\n" + tail.strip()).strip(), parsed
+
+
+def _clean_files(raw: Any) -> dict[str, str]:
+    if not isinstance(raw, dict):
+        return {}
+    return {str(k): v for k, v in raw.items() if isinstance(v, str)}
+
+
+def _clean_cards(raw: Any) -> list[dict[str, str]]:
+    if not isinstance(raw, list):
+        return []
+    out = []
+    for item in raw:
+        if isinstance(item, dict) and isinstance(item.get("title"), str):
+            out.append({"title": item["title"][:250],
+                        "body": item.get("body") if isinstance(item.get("body"), str) else ""})
+    return out
+
+
+def proposal_errors(proposal: dict[str, Any]) -> list[str]:
+    """Everything wrong with a proposal, or an empty list.
+
+    Checked here and again at apply: the endpoint is the authority, and this is
+    also what lets the page grey the button out with a reason rather than
+    letting somebody press it into a 400.
+    """
+    files = _clean_files(proposal.get("files"))
+    cards = _clean_cards(proposal.get("cards"))
+    errors: list[str] = []
+
+    if not files and not cards:
+        errors.append("the proposal contains no files and no cards")
+    if len(files) > MAX_PROPOSAL_FILES:
+        errors.append(f"{len(files)} files proposed, more than the "
+                      f"{MAX_PROPOSAL_FILES} allowed")
+    if len(cards) > MAX_PROPOSAL_CARDS:
+        errors.append(f"{len(cards)} cards proposed, more than the "
+                      f"{MAX_PROPOSAL_CARDS} allowed")
+
+    for path, content in files.items():
+        # Checked before the glob rules rather than left to them. A path that
+        # escapes the repository must be refused because it escapes, not
+        # incidentally because `../x.md` fails to match `*.md`.
+        pure = PurePosixPath(path)
+        if (path.startswith("/") or pure.is_absolute() or ".." in pure.parts
+                or not path.strip() or "\\" in path):
+            errors.append(f"{path}: not a path inside the repository")
+            continue
+        if len(content.encode()) > MAX_PROPOSAL_BYTES:
+            errors.append(f"{path}: larger than "
+                          f"{MAX_PROPOSAL_BYTES // 1024}KB")
+
+    ok, refused = roles.partition_paths(
+        [p for p in files if p.strip()], "docs")
+    for path in refused:
+        if not any(path in e for e in errors):
+            errors.append(f"{path}: a plan may only write documentation")
+    return errors
+
+
+def proposal_json(raw: str) -> dict[str, Any] | None:
+    """A stored proposal, normalised for the API and the apply path."""
+    if not raw:
+        return None
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        return None
+    if not isinstance(parsed, dict):
+        return None
+    files = _clean_files(parsed.get("files"))
+    return {
+        "summary": parsed.get("summary") if isinstance(parsed.get("summary"), str) else "",
+        "files": files,
+        "cards": _clean_cards(parsed.get("cards")),
+        "errors": proposal_errors(parsed),
+    }
 
 
 # --------------------------------------------------------------------------- #
@@ -411,11 +531,25 @@ def answer(message_id: int) -> None:
     cost = stats.get("cost_usd")
     with cursor() as conn:
         if reply:
+            proposal = None
+            if convo["kind"] == "plan":
+                reply, proposal = split_proposal(reply)
+            if proposal is not None:
+                # Approving a stale block after talking the agent out of it is
+                # the mistake this forecloses: the newest open one is the only
+                # one the apply endpoint will accept.
+                conn.execute(
+                    """UPDATE conversation_messages SET proposal_state='superseded'
+                       WHERE conversation_id=? AND proposal_state='open'""",
+                    (convo["id"],))
             conn.execute(
                 """UPDATE conversation_messages
-                   SET state='done', body=?, cost_usd=?, num_turns=?, duration_ms=?
+                   SET state='done', body=?, cost_usd=?, num_turns=?,
+                       duration_ms=?, proposal=?, proposal_state=?
                    WHERE id=?""",
                 (reply, cost, stats.get("num_turns"), stats.get("duration_ms"),
+                 json.dumps(proposal) if proposal is not None else "",
+                 "open" if proposal is not None else "",
                  message_id))
         else:
             conn.execute(
