@@ -11,14 +11,17 @@ from __future__ import annotations
 import sqlite3
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
+from .. import community
 from .. import roles as rolelib
 from ..auth import Actor, audit, current_actor, require_human
 from ..db import get_db, now
 
 router = APIRouter(prefix="/api/roles", tags=["roles"])
+
+SCOPES = ("mine", "community")
 
 
 class RoleBody(BaseModel):
@@ -75,18 +78,86 @@ def _load(conn: sqlite3.Connection, role_id: int, actor: Actor) -> sqlite3.Row:
     return row
 
 
-def role_json(row: sqlite3.Row) -> dict[str, Any]:
+def _readable(conn: sqlite3.Connection, role_id: int, actor: Actor) -> sqlite3.Row:
+    """A role you own, or one somebody published. Read only — every write path
+    still goes through `_load`.
+
+    An unpublished role belonging to someone else 404s rather than 403s, the
+    same reasoning as rule 4: a status code must not say that it exists.
+    """
+    row = conn.execute(
+        """SELECT r.*, u.username AS owner_name, u.accent AS owner_accent
+           FROM agent_roles r JOIN users u ON u.id = r.owner_id
+           WHERE r.id = ?""", (role_id,)).fetchone()
+    if row is None or (row["owner_id"] != actor.user_id and not row["published"]):
+        raise HTTPException(status_code=404, detail="role not found")
+    return row
+
+
+def role_json(row: sqlite3.Row, *, mine: bool = True,
+              light: bool = False) -> dict[str, Any]:
     data = dict(row)
     data.pop("owner_id", None)
     # Not "is this the shipped text" but "may the next boot still update it" —
     # a human edit clears the sha, and the UI needs to say which it is.
     data["edited"] = bool(row["builtin"]) and not row["source_sha"]
+    data["published"] = bool(row["published"])
+    data["topics"] = community.split_topics(row["topics"])
+    data["mine"] = mine
+    if light:
+        # The instructions are by far the biggest column on the row, and the
+        # catalog lists every published role on the instance. Reading one is a
+        # click away, and reading one before adopting it is the point.
+        data.pop("system_prompt", None)
     return data
+
+
+def _catalog(conn: sqlite3.Connection, actor: Actor, q: str,
+             topic: str) -> dict[str, Any]:
+    """Roles other accounts published, plus the ones you published yourself.
+
+    Yours are handed back separately rather than mixed in, the same shape the
+    repo catalog settled on: withholding them entirely reads as a failed
+    publish on an instance where you are the only account.
+    """
+    if actor.kind != "user":
+        # A token does not browse what other people shared — the same stance
+        # `repos._visible` takes, where an agent actor sees only its owner's.
+        return {"roles": [], "topics": [], "yours": []}
+    if topic and not community.TOPIC_RE.match(topic):
+        return {"roles": [], "topics": [], "yours": []}
+
+    where = ["r.published = 1", "r.owner_id != ?"]
+    args: list[Any] = [actor.user_id]
+    if topic:
+        where.append(community.topic_clause("r"))
+        args.append(f"%,{topic},%")
+    rows = conn.execute(
+        f"""SELECT r.*, u.username AS owner_name, u.accent AS owner_accent
+            FROM agent_roles r JOIN users u ON u.id = r.owner_id
+            WHERE {' AND '.join(where)} ORDER BY r.updated_at DESC""",
+        args).fetchall()
+    if q:
+        rows = [r for r in rows if community.matches(r, q, "name", "description")]
+    yours = conn.execute(
+        """SELECT r.*, u.username AS owner_name, u.accent AS owner_accent
+           FROM agent_roles r JOIN users u ON u.id = r.owner_id
+           WHERE r.owner_id = ? AND r.published = 1 ORDER BY r.slug""",
+        (actor.user_id,)).fetchall()
+    return {"roles": [role_json(r, mine=False, light=True) for r in rows],
+            "topics": community.topic_counts(rows),
+            "yours": [role_json(r, light=True) for r in yours]}
 
 
 @router.get("")
 def list_roles(actor: Actor = Depends(current_actor),
-               conn: sqlite3.Connection = Depends(get_db)):
+               conn: sqlite3.Connection = Depends(get_db),
+               scope: str = Query(default="mine"), q: str = Query(default=""),
+               topic: str = Query(default="")):
+    if scope not in SCOPES:
+        raise HTTPException(status_code=400, detail=f"scope must be one of {SCOPES}")
+    if scope == "community":
+        return _catalog(conn, actor, q, topic)
     rows = conn.execute(
         """SELECT r.*, (SELECT COUNT(*) FROM agents a WHERE a.role_id = r.id)
                         AS agent_count
@@ -143,7 +214,58 @@ def import_role(body: ImportBody, actor: Actor = Depends(require_human),
 @router.get("/{role_id}")
 def get_role(role_id: int, actor: Actor = Depends(current_actor),
              conn: sqlite3.Connection = Depends(get_db)):
-    return role_json(_load(conn, role_id, actor))
+    row = _readable(conn, role_id, actor)
+    return role_json(row, mine=row["owner_id"] == actor.user_id)
+
+
+@router.put("/{role_id}/publish")
+def publish_role(role_id: int, body: community.PublishBody,
+                 actor: Actor = Depends(require_human),
+                 conn: sqlite3.Connection = Depends(get_db)):
+    """List (or delist) this role under Community Tools.
+
+    Its own human-only endpoint rather than a field on the PATCH, the same shape
+    a repo's publish takes and for a stronger reason: a listed role hands every
+    other account the instructions and the tool policy their runs would execute
+    under. That is authority leaving this account, so it does not ride in on a
+    general edit.
+    """
+    role = _load(conn, role_id, actor)
+    if body.published and role["builtin"] and role["source_sha"]:
+        # Still the shipped text: seeding already put this exact role in every
+        # account on the instance, so listing it would only be noise.
+        raise HTTPException(
+            status_code=400,
+            detail="this is a built-in role, and every account here already has "
+                   "it — edit it first, then publish your version")
+    topics = community.normalise_topics(body.topics)
+    conn.execute(
+        "UPDATE agent_roles SET published=?, topics=?, updated_at=? WHERE id=?",
+        (int(body.published), ",".join(topics), now(), role_id))
+    audit(conn, actor, "role.publish" if body.published else "role.unpublish",
+          None, f"{role['slug']}: {', '.join(topics)}" if topics else role["slug"])
+    return role_json(conn.execute("SELECT * FROM agent_roles WHERE id=?",
+                                  (role_id,)).fetchone())
+
+
+@router.post("/{role_id}/adopt", status_code=201)
+def adopt_role(role_id: int, actor: Actor = Depends(require_human),
+               conn: sqlite3.Connection = Depends(get_db)):
+    """Copy a published role into your own library.
+
+    Human-only because the result is a role, and writing a role is deciding what
+    an agent may do (rule 1). What lands is a copy, closed the way an import is
+    — commits nothing, pre-approves nothing — so a stranger's file never decides
+    what your runs are allowed to leave behind.
+    """
+    src = _readable(conn, role_id, actor)
+    if src["owner_id"] == actor.user_id:
+        raise HTTPException(status_code=409, detail="this role is already yours")
+    new_id = rolelib.adopt(conn, actor.user_id, src)
+    row = conn.execute("SELECT * FROM agent_roles WHERE id=?", (new_id,)).fetchone()
+    audit(conn, actor, "role.adopt", None,
+          f"{row['slug']} from {src['owner_name']} (writes nothing)")
+    return role_json(row)
 
 
 @router.post("", status_code=201)

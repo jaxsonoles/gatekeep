@@ -385,6 +385,35 @@ no agent token — whatever its scopes — can do it on your behalf.
 Shared means readable, not vetted. Everyone on the instance has an account, so
 you always know *who* built a tool; you still read it before you run it.
 
+### Sharing roles and agents
+
+The catalog has three tabs, because a repo is not the only thing worth handing
+to the next person. A **role** you got right — the instructions, the model, the
+budget, the scope — and the **agent** you wired up around it both publish the
+same way: *the role's page → Community Tools*, *the agent's page → Community
+Tools*, human-only, up to eight topics. A built-in role is refused until you
+edit it; seeding already put that exact role in every account here.
+
+What comes back is a **copy**, not a link. Copying a shared role puts it in your
+own library, and the author can edit or delist theirs afterwards without
+touching yours. The copy arrives closed, exactly the way a pasted subagent file
+does:
+
+- **it commits nothing** — whatever the original's write scope was;
+- **it pre-approves nothing** — `allowed-tools` *grants* auto-approval, so
+  carrying the author's list across would let them decide what your runs never
+  stop to ask about;
+- the denials, the instructions and the limits come across as written.
+
+Widening it is a separate, deliberate edit, made by you, after you have read it.
+
+Copying an **agent** copies the recipe — provider, model, role — and nothing
+else. An agent is an account, so this cannot hand one over: no token comes with
+it, the copy starts idle with no runs behind it, and the listing itself never
+shows what the original has spent or how many credentials it holds. Its role
+comes along only if the owner published that too, closed the same way; an agent
+whose role was kept private arrives with no role rather than a borrowed one.
+
 ### Quick-starting someone else's tool
 
 A published tool gets a **Quick start** button for everyone, and pressing it

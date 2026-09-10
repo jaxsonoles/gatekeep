@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react'
-import { useParams, Link } from 'react-router-dom'
+import { useNavigate, useParams, Link } from 'react-router-dom'
 import { api, AgentRole, WriteScope } from '../lib/api'
 import { useAsync } from '../lib/useAsync'
-import { Alert, Icon, Loading, ScopeBadge, Spinner } from '../components/ui'
+import { Alert, Avatar, Icon, Loading, ScopeBadge, Spinner } from '../components/ui'
 
 const SCOPES: { id: WriteScope; label: string; hint: string }[] = [
   { id: 'none', label: 'Nothing', hint: 'The run commits no files at all. Its report is the run summary.' },
@@ -13,13 +13,96 @@ const SCOPES: { id: WriteScope; label: string; hint: string }[] = [
 export function RoleDetailPage() {
   const { roleId } = useParams()
   const role = useAsync(() => api.get<AgentRole>(`/api/roles/${roleId}`), [roleId])
+  const mine = role.data?.mine !== false
   return (
     <div style={{ maxWidth: 820, margin: '0 auto' }}>
-      <Link to="/roles" className="muted tiny">← Roles</Link>
+      <Link to={mine ? '/roles' : '/community?tab=roles'} className="muted tiny">
+        ← {mine ? 'Roles' : 'Community Tools'}
+      </Link>
       {role.loading && !role.data && <Loading />}
       {role.error && <Alert>{role.error}</Alert>}
-      {role.data && <RoleEditor role={role.data} onSaved={role.reload} />}
+      {role.data && (mine
+        ? <RoleEditor role={role.data} onSaved={role.reload} />
+        : <SharedRole role={role.data} />)}
     </div>
+  )
+}
+
+/** Somebody else's role, shared. Read it, then take a copy — the copy is what
+ *  you edit, because editing theirs is not a thing that can happen. */
+function SharedRole({ role }: { role: AgentRole }) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const navigate = useNavigate()
+
+  async function adopt() {
+    setBusy(true); setError(null)
+    try {
+      const copy = await api.post<AgentRole>(`/api/roles/${role.id}/adopt`)
+      navigate(`/roles/${copy.id}`)
+    } catch (e: any) { setError(e.message ?? 'Could not copy it'); setBusy(false) }
+  }
+
+  return (
+    <>
+      <div className="section-head">
+        <div>
+          <h1 className="h1"><Icon name="role" size={18} /> {role.name}</h1>
+          <p className="muted tiny" style={{ margin: '4px 0 0' }}>
+            <span className="mono">{role.slug}</span>
+            {role.owner_name && <> · shared by <Avatar name={role.owner_name} /> {role.owner_name}</>}
+          </p>
+        </div>
+        <span className="grow" />
+        <ScopeBadge scope={role.write_scope} />
+        <button className="btn primary" onClick={adopt} disabled={busy}>
+          {busy ? <Spinner /> : <><Icon name="copy" size={13} /> Copy to my roles</>}
+        </button>
+      </div>
+
+      {error && <Alert>{error}</Alert>}
+      <p className="muted tiny" style={{ marginTop: 0 }}>
+        Your copy arrives able to commit nothing and pre-approving nothing,
+        whatever this one is set to — {role.owner_name || 'its author'} does not
+        get to decide what your runs may leave behind. Widen it yourself once you
+        have read it.
+      </p>
+
+      <div className="panel">
+        <div className="panel-head"><b>What it is for</b></div>
+        <div className="panel-body">
+          <p className="muted" style={{ marginTop: 0 }}>{role.description || 'No description.'}</p>
+          <div className="row wrap tiny faint" style={{ gap: 14 }}>
+            <span className="mono">{role.model || 'default model'}</span>
+            {role.effort && <span className="mono">{role.effort} effort</span>}
+            {role.max_budget_usd > 0 && <span className="mono">${role.max_budget_usd.toFixed(2)} cap</span>}
+            {role.timeout_seconds > 0 && <span className="mono">{role.timeout_seconds}s timeout</span>}
+            {!!role.restricted && <span>restricted</span>}
+          </div>
+        </div>
+      </div>
+
+      <div className="panel">
+        <div className="panel-head"><b>Instructions</b></div>
+        <div className="panel-body">
+          <pre className="codeblock">{role.system_prompt}</pre>
+        </div>
+      </div>
+
+      <div className="panel">
+        <div className="panel-head"><b>Tools it asks for</b></div>
+        <div className="panel-body">
+          <p className="tiny muted" style={{ marginTop: 0 }}>
+            Available: <span className="mono">{role.tools || 'the CLI default'}</span><br />
+            Denied: <span className="mono">{role.disallowed_tools || 'nothing beyond Task'}</span><br />
+            Pre-approved: <span className="mono">{role.allowed_tools || 'nothing'}</span>
+            {role.allowed_tools && (
+              <> — <b>dropped from your copy.</b> Pre-approval grants, it never narrows.</>
+            )}
+          </p>
+        </div>
+      </div>
+    </>
   )
 }
 
@@ -90,7 +173,7 @@ function RoleEditor({ role, onSaved }: { role: AgentRole; onSaved: () => void })
           </div>
           <div className="field">
             <label htmlFor="rp">Instructions</label>
-            <textarea id="rp" className="input mono" rows={16} value={draft.system_prompt}
+            <textarea id="rp" className="input mono" rows={16} value={draft.system_prompt ?? ''}
               onChange={(e) => set('system_prompt', e.target.value)} />
             <span className="hint">
               Appended to the agent's system prompt. Nothing from a card, issue or
@@ -187,6 +270,77 @@ function RoleEditor({ role, onSaved }: { role: AgentRole; onSaved: () => void })
           </label>
         </div>
       </div>
+
+      <SharePanel role={role} onSaved={onSaved} />
     </>
+  )
+}
+
+/** Listing a role hands every other account on this gitit the instructions and
+ *  the tool policy their runs would work under. Its own panel and its own save,
+ *  the way a repo's is, so it is never a checkbox somebody flips on the way past. */
+function SharePanel({ role, onSaved }: { role: AgentRole; onSaved: () => void }) {
+  const [published, setPublished] = useState(role.published)
+  const [topics, setTopics] = useState(role.topics.join(', '))
+  const [busy, setBusy] = useState(false)
+  const [saved, setSaved] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const shipped = role.builtin === 1 && !role.edited
+
+  useEffect(() => {
+    setPublished(role.published); setTopics(role.topics.join(', ')); setSaved(false)
+  }, [role])
+
+  async function save() {
+    setBusy(true); setError(null); setSaved(false)
+    try {
+      const got = await api.put<AgentRole>(`/api/roles/${role.id}/publish`, {
+        published, topics: topics.split(',').map((t) => t.trim()).filter(Boolean),
+      })
+      setTopics(got.topics.join(', '))
+      setSaved(true)
+      onSaved()
+    } catch (e: any) {
+      setError(e.message ?? 'Could not save')
+    } finally { setBusy(false) }
+  }
+
+  return (
+    <div className="panel">
+      <div className="panel-head"><Icon name="globe" size={13} /> <b>Community Tools</b></div>
+      <div className="panel-body">
+        {error && <Alert>{error}</Alert>}
+        {saved && (
+          <Alert kind="ok">
+            {published
+              ? 'Shared. Everyone else on this gitit can read it and take a copy — your own roles are never listed back to you there.'
+              : 'Unlisted. Copies people already took are theirs and stay as they are.'}
+          </Alert>
+        )}
+        <div className="checkline">
+          <input id="rpub" type="checkbox" checked={published} disabled={shipped}
+            onChange={(e) => { setPublished(e.target.checked); setSaved(false) }} />
+          <label htmlFor="rpub" className="body">
+            <b>Share this role</b>
+            <span>
+              {shipped
+                ? 'A shipped role — every account here already has it. Edit it first, and your version becomes shareable.'
+                : 'Lists it for everyone on this gitit. They can read the instructions and copy it; what they get commits nothing until they widen it themselves.'}
+            </span>
+          </label>
+        </div>
+        <div className="field">
+          <label htmlFor="rtop">Topics</label>
+          <input id="rtop" className="input mono" value={topics} placeholder="spec, review, docs"
+            onChange={(e) => { setTopics(e.target.value); setSaved(false) }} />
+          <span className="hint">
+            Comma-separated, up to eight. Lowercase letters, digits and dashes — anything else is dropped.
+          </span>
+        </div>
+        <button className="btn primary" onClick={save} disabled={busy || shipped}>
+          {busy ? <Spinner /> : 'Save'}
+        </button>
+      </div>
+    </div>
   )
 }

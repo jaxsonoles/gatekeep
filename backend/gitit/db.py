@@ -142,6 +142,11 @@ CREATE TABLE IF NOT EXISTS agent_roles (
     -- Hash of the shipped markdown this was seeded from. A human edit clears
     -- it, which is how an edited built-in survives the next boot's re-seed.
     source_sha       TEXT NOT NULL DEFAULT '',
+    -- Listed under Community Tools. Opt-in and human-only, for a sharper
+    -- reason than a repo's: what is published here is the system prompt and
+    -- the tool policy somebody else's runs will execute under.
+    published        INTEGER NOT NULL DEFAULT 0,
+    topics           TEXT NOT NULL DEFAULT '',    -- comma-joined, normalised
     created_at       TEXT NOT NULL,
     updated_at       TEXT NOT NULL,
     UNIQUE (owner_id, slug)
@@ -156,6 +161,11 @@ CREATE TABLE IF NOT EXISTS agents (
     model       TEXT NOT NULL DEFAULT '',
     role_id     INTEGER REFERENCES agent_roles(id) ON DELETE SET NULL,
     status      TEXT NOT NULL DEFAULT 'idle',
+    -- Listed under Community Tools. What gets shared is the recipe — provider,
+    -- model, role — never the account: tokens are not part of a listing and an
+    -- adopter is never handed one.
+    published   INTEGER NOT NULL DEFAULT 0,
+    topics      TEXT NOT NULL DEFAULT '',
     created_at  TEXT NOT NULL,
     UNIQUE (owner_id, name)
 );
@@ -402,6 +412,10 @@ MIGRATIONS: tuple[tuple[str, str, str], ...] = (
     ("repos", "topics", "TEXT NOT NULL DEFAULT ''"),
     ("previews", "sandboxed", "INTEGER NOT NULL DEFAULT 0"),
     ("previews", "start_time", "INTEGER"),
+    ("agent_roles", "published", "INTEGER NOT NULL DEFAULT 0"),
+    ("agent_roles", "topics", "TEXT NOT NULL DEFAULT ''"),
+    ("agents", "published", "INTEGER NOT NULL DEFAULT 0"),
+    ("agents", "topics", "TEXT NOT NULL DEFAULT ''"),
 )
 
 

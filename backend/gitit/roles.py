@@ -208,17 +208,20 @@ def importable() -> list[dict[str, Any]]:
     return found
 
 
-def import_role(text: str, slug: str) -> dict[str, Any]:
-    """Parse a foreign subagent file into a role, closed as far as it will go.
+def close_role(role: dict[str, Any]) -> dict[str, Any]:
+    """Shut a role that came from outside this library as far as it will go.
 
-    A standard subagent file has no `gitit-write-scope`, and inferring one from
-    the tools it lists — "it asked for Write, so let it write source" — would
-    hand an imported file authority nobody granted it. So an import starts able
-    to commit nothing and denied the tools that do damage. Widening it is a
-    separate, deliberate, human-only edit.
+    Both doors in share the one fact that matters — somebody else wrote it. A
+    standard subagent file has no `gitit-write-scope`, and inferring one from
+    the tools it lists ("it asked for Write, so let it write source") would hand
+    foreign text authority nobody granted it. `allowed_tools` is worse than
+    that: it *grants* auto-approval, so carrying the author's copy across would
+    let them decide what your runs never stop to ask about. So what arrives can
+    commit nothing, pre-approves nothing, and has the damaging tools denied.
+    Widening any of it is a separate, deliberate, human-only edit.
     """
-    role = parse_role_file(text, slug)
     role["write_scope"] = "none"
+    role["allowed_tools"] = ""
     role["builtin"] = 0
     role["source_sha"] = ""              # never re-seeded over
     if not role["disallowed_tools"]:
@@ -228,6 +231,42 @@ def import_role(text: str, slug: str) -> dict[str, Any]:
     if not role["timeout_seconds"]:
         role["timeout_seconds"] = 600
     return role
+
+
+def import_role(text: str, slug: str) -> dict[str, Any]:
+    """Parse a foreign subagent file into a role, closed as far as it will go."""
+    return close_role(parse_role_file(text, slug))
+
+
+def free_slug(conn: sqlite3.Connection, owner_id: int, slug: str) -> str:
+    """The given slug, or the first numbered variant this owner does not use.
+
+    A copy taken from the catalog must not collide with a role of the same name
+    already in the library — most often the built-in the author started from.
+    """
+    base = slugify(slug)[:44]
+    candidate, n = base, 2
+    while conn.execute("SELECT 1 FROM agent_roles WHERE owner_id=? AND slug=?",
+                       (owner_id, candidate)).fetchone():
+        candidate = f"{base}-{n}"
+        n += 1
+    return candidate
+
+
+def adopt(conn: sqlite3.Connection, owner_id: int, src: sqlite3.Row) -> int:
+    """Copy a published role into another account's library. Returns the new id.
+
+    The copy is a copy, not a link: the author can edit or delist theirs
+    afterwards and yours is untouched. It lands closed — see `close_role` — and
+    unpublished, because whether to share it on is the new owner's decision.
+    """
+    role = close_role({c: src[c] for c in COLUMNS})
+    role["slug"] = free_slug(conn, owner_id, src["slug"])
+    cols = ", ".join(("owner_id", *COLUMNS, "created_at", "updated_at"))
+    marks = ", ".join("?" * (len(COLUMNS) + 3))
+    cur = conn.execute(f"INSERT INTO agent_roles ({cols}) VALUES ({marks})",
+                       (owner_id, *(role[c] for c in COLUMNS), now(), now()))
+    return int(cur.lastrowid)
 
 
 # --------------------------------------------------------------------------- #
