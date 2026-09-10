@@ -11,8 +11,11 @@ const THEMES: { id: Theme; label: string; icon: string }[] = [
 ]
 
 /** The global header. `context` is the owner / repo crumb a repo page adds
- *  beside the mark; everything else is the same on every screen. */
-export function TopBar({ context }: { context?: ReactNode }) {
+ *  beside the mark; `tabs` is the global rail, which rides in the bar itself
+ *  rather than in a band underneath it. A repo page passes `context` and no
+ *  tabs — it has its own rail in the repo head — so the two never collide.
+ *  Everything else is the same on every screen. */
+export function TopBar({ context, tabs }: { context?: ReactNode; tabs?: ReactNode }) {
   const { user, worker, logout } = useSession()
   const navigate = useNavigate()
   const [q, setQ] = useState('')
@@ -21,10 +24,11 @@ export function TopBar({ context }: { context?: ReactNode }) {
   return (
     <header className="topbar">
       <Link to="/" className="wordmark" title="Home">
-        <Mark />gitit
+        <Mark eyes={false} />gitit
       </Link>
       {context && <div className="context"><span className="sep">/</span>{context}</div>}
 
+      {tabs}
       <span className="spacer" />
       <form
         className="searchbox"
@@ -88,24 +92,21 @@ export function TopBar({ context }: { context?: ReactNode }) {
 function GlobalTabs() {
   const { user } = useSession()
   return (
-    <div className="subnav">
-      <nav className="rail">
-        <NavLink to="/" end><Icon name="repo" /> Repositories</NavLink>
-        <NavLink to="/community"><Icon name="globe" /> Community</NavLink>
-        <NavLink to="/agents"><Icon name="agent" /> Agents</NavLink>
-        <NavLink to="/roles"><Icon name="role" /> Roles</NavLink>
-        <NavLink to="/runs"><Icon name="run" /> Runs</NavLink>
-        {user?.is_admin && <NavLink to="/people"><Icon name="people" /> People</NavLink>}
-      </nav>
-    </div>
+    <nav className="rail inbar">
+      <NavLink to="/" end><Icon name="repo" /> Repositories</NavLink>
+      <NavLink to="/community"><Icon name="globe" /> Community</NavLink>
+      <NavLink to="/agents"><Icon name="agent" /> Agents</NavLink>
+      <NavLink to="/roles"><Icon name="role" /> Roles</NavLink>
+      <NavLink to="/runs"><Icon name="run" /> Runs</NavLink>
+      {user?.is_admin && <NavLink to="/people"><Icon name="people" /> People</NavLink>}
+    </nav>
   )
 }
 
 export function Layout() {
   return (
     <div className="shell">
-      <TopBar />
-      <GlobalTabs />
+      <TopBar tabs={<GlobalTabs />} />
       <div className="page"><Outlet /></div>
     </div>
   )

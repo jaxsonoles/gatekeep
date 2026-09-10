@@ -260,22 +260,31 @@ button, input, select, textarea { font: inherit; color: inherit; }
 /* ---------- global header ---------- */
 /* Header, tab row and repo head all sit on the inset ground, so they read as
    one block; the page below is the lighter canvas. */
+/* Full-bleed ground, content on the same 1280 grid as .page and .rail — the
+   padding does what an inner wrapper would, without the extra element. Before
+   this the bar was the one thing in the app that ignored the grid, so the
+   wordmark sat 80px left of every heading under it. */
 .topbar {
   display: flex; align-items: center; gap: 16px;
-  height: 56px; padding: 0 32px;
+  height: 64px;
+  padding-left: max(32px, calc((100% - 1280px) / 2 + 32px));
+  padding-right: max(32px, calc((100% - 1280px) / 2 + 32px));
   background: var(--canvas-inset);
+  border-bottom: 1px solid var(--border);
 }
 .wordmark {
   display: inline-flex; align-items: center; gap: 10px;
   font-size: 16px; font-weight: 600; color: var(--fg);
 }
 .wordmark:hover { color: var(--fg); text-decoration: none; }
+/* No disc behind the mark: the octopus is already a round silhouette, and
+   insetting it in one shrinks the arms until it reads as a snowflake. */
 .wordmark .mark {
   width: 32px; height: 32px; flex: none;
   display: inline-flex; align-items: center; justify-content: center;
-  background: var(--fg); color: var(--canvas); border-radius: var(--radius-full);
+  color: var(--fg);
 }
-.wordmark .mark svg { width: 18px; height: 18px; }
+.wordmark .mark svg { width: 100%; height: 100%; }
 
 /* owner / repo beside the mark, on repo pages. */
 .topbar .context { display: flex; align-items: center; gap: 6px; font-size: 16px; min-width: 0; margin-left: -6px; }
@@ -311,11 +320,39 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .avatar-btn:hover { box-shadow: 0 0 0 3px var(--neutral-muted); }
 
 /* ---------- tab rows ---------- */
-.subnav { background: var(--canvas-inset); border-bottom: 1px solid var(--border); }
 .rail {
   display: flex; gap: 8px;
   width: 100%; max-width: 1280px; margin: 0 auto; padding: 0 24px;
   overflow-x: auto;
+}
+/* The same rail, riding inside the top bar instead of a band of its own.
+   `flex: 0 1 auto` so it keeps its natural width and the spacer collapses
+   first; it only shrinks — and only then scrolls — once everything else has
+   already given up its slack, which keeps the right-hand controls on screen
+   instead of pushing them off the end. */
+.rail.inbar {
+  width: auto; max-width: none; margin: 0; padding: 0;
+  flex: 0 1 auto; min-width: 0;
+  align-self: stretch; align-items: stretch;
+  scrollbar-width: none;
+}
+.rail.inbar::-webkit-scrollbar { display: none; }
+.rail.inbar { gap: 4px; }
+.rail.inbar a { line-height: normal; padding: 0 8px; }
+
+/* Below these widths the bar runs out of room and the rail would start eating
+   its own tabs. Give up the two things that are readable elsewhere — the
+   search box shrinks, then the worker lamp's label goes — before a nav item
+   disappears with no way to reach it. */
+/* The bar's content box is capped at 1280 by the grid, so a wider window
+   gives it no more room: these are the widths at which the children stop
+   fitting, not the widths of the window. */
+.topbar .searchbox { min-width: 224px; }
+@media (max-width: 1360px) {
+  .topbar .searchbox { min-width: 200px; }
+}
+@media (max-width: 1180px) {
+  .topbar .worker-state { display: none; }
 }
 .rail a {
   position: relative;
@@ -367,8 +404,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 /* ---------- sign in ---------- */
 .signin { display: flex; flex-direction: column; align-items: center; min-height: 100vh; padding: 48px 20px; background: var(--canvas); }
 .signin .wordmark { flex-direction: column; gap: 14px; margin-bottom: 8px; }
-.signin .wordmark .mark { width: 48px; height: 48px; }
-.signin .wordmark .mark svg { width: 26px; height: 26px; }
+.signin .wordmark .mark { width: 44px; height: 44px; }
 .signin h1 { font-size: 24px; font-weight: 300; margin: 0 0 16px; text-align: center; }
 .signin-card {
   width: 340px; padding: 16px;

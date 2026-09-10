@@ -1,4 +1,4 @@
-import { ReactNode, useEffect, useRef, useState } from 'react'
+import { ReactNode, useEffect, useId, useRef, useState } from 'react'
 import { initials } from '../lib/format'
 
 export function Avatar({ name, size = 'md', agent = false }:
@@ -7,13 +7,47 @@ export function Avatar({ name, size = 'md', agent = false }:
   return <span className={cls} title={name}>{initials(name)}</span>
 }
 
-/** The gitit mark: a chevron in a disc. Inherits the wordmark's colours. */
-export function Mark() {
+// Eight arms, 45° apart: one arm drawn once and rotated, rather than eight
+// hand-placed copies that drift apart the first time anyone tunes the shape.
+const ARMS = [0, 45, 90, 135, 180, 225, 270, 315]
+
+/** The gitit mark: mark 11 from the Owl & Octopus exploration — radial, eight
+ *  arms as a hub. The geometry is the handoff SVG's, unchanged.
+ *
+ *  One `currentColor` silhouette, so light and dark need no separate variant.
+ *
+ *  `eyes` is the handoff's own rule rather than a preference: the cutouts are
+ *  legible down to about 40px and close up below it, at which point a solid
+ *  head reads better than two grey smudges. The header is 32px in a 56px bar
+ *  and cannot grow, so it passes `false`; the sign-in mark has the room. The
+ *  favicon drops them too, for the same reason.
+ */
+export function Mark({ eyes = true }: { eyes?: boolean } = {}) {
+  // The header and the sign-in page both render a Mark, and two elements
+  // sharing a mask id would make one of them reference the other's.
+  const maskId = useId()
+  const body = (
+    <>
+      {ARMS.map((deg) => (
+        <g key={deg} transform={`rotate(${deg} 50 50)`}>
+          <rect x="47.5" y="16" width="5" height="22" rx="2.5" />
+          <circle cx="50" cy="12" r="4.5" />
+        </g>
+      ))}
+      <circle cx="50" cy="50" r="16" />
+    </>
+  )
   return (
     <span className="mark" aria-hidden="true">
-      <svg viewBox="0 0 32 32" fill="none" stroke="currentColor" strokeWidth="3.2"
-        strokeLinecap="round" strokeLinejoin="round">
-        <path d="M10 22V11l6 5.5 6-5.5v11" />
+      <svg viewBox="0 0 100 100" fill="currentColor">
+        {eyes && (
+          <mask id={maskId}>
+            <rect width="100" height="100" fill="#fff" />
+            <circle cx="45" cy="49" r="3" fill="#000" />
+            <circle cx="55" cy="49" r="3" fill="#000" />
+          </mask>
+        )}
+        {eyes ? <g mask={`url(#${maskId})`}>{body}</g> : body}
       </svg>
     </span>
   )
