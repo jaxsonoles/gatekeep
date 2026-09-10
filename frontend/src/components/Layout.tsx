@@ -10,11 +10,12 @@ const THEMES: { id: Theme; label: string; icon: string }[] = [
   { id: 'dark', label: 'Dark', icon: 'moon' },
 ]
 
-/** The global header. `context` is the owner / repo crumb a repo page adds
- *  beside the mark; `tabs` is the global rail, which rides in the bar itself
- *  rather than in a band underneath it. A repo page passes `context` and no
- *  tabs — it has its own rail in the repo head — so the two never collide.
- *  Everything else is the same on every screen. */
+/** The global header. `tabs` is the rail, which rides in the bar itself rather
+ *  than in a band underneath it — and it is the rail *for where you are*: the
+ *  global sections everywhere else, the repo's own tabs once you are inside a
+ *  repo, so the top of the window always navigates the thing you are looking
+ *  at. `context` is the owner / repo crumb, for the states that have no tabs
+ *  to show. Everything else is the same on every screen. */
 export function TopBar({ context, tabs }: { context?: ReactNode; tabs?: ReactNode }) {
   const { user, worker, logout } = useSession()
   const navigate = useNavigate()
@@ -88,7 +89,7 @@ export function TopBar({ context, tabs }: { context?: ReactNode; tabs?: ReactNod
   )
 }
 
-/** Tabs under the header on every non-repo page. */
+/** The rail outside a repo: gitit's own sections. */
 function GlobalTabs() {
   const { user } = useSession()
   return (
