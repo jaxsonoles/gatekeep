@@ -83,19 +83,27 @@ def as_agent(client):
 
 
 @pytest.fixture()
-def second_user(user):
-    """A second, non-admin account, signed in on its own client.
+def new_user(user):
+    """Factory: another non-admin account, signed in on its own client.
 
     Its own TestClient on purpose: `user` and `client` share one cookie jar, so
     logging in here would silently replace the first session instead of
     standing beside it.
     """
     import uuid
-    name = f"u{uuid.uuid4().hex[:8]}"
-    res = user.post("/api/users", json={"username": name, "password": "correct horse"})
-    assert res.status_code == 201, res.text
-    other = TestClient(app)
-    res = other.post("/api/login", json={"username": name, "password": "correct horse"})
-    assert res.status_code == 200, res.text
-    other.username = name  # type: ignore[attr-defined]
-    return other
+
+    def make():
+        name = f"u{uuid.uuid4().hex[:8]}"
+        res = user.post("/api/users", json={"username": name, "password": "correct horse"})
+        assert res.status_code == 201, res.text
+        other = TestClient(app)
+        res = other.post("/api/login", json={"username": name, "password": "correct horse"})
+        assert res.status_code == 200, res.text
+        other.username = name  # type: ignore[attr-defined]
+        return other
+    return make
+
+
+@pytest.fixture()
+def second_user(new_user):
+    return new_user()

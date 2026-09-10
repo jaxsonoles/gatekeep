@@ -7,7 +7,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field, field_validator
 
-from .. import gitcmd
+from .. import community, gitcmd
 from ..access import check_read, check_write, git_dir, load_repo, repo_json
 from ..auth import Actor, audit, current_actor, optional_actor, require_human
 from ..db import get_db, now
@@ -46,27 +46,6 @@ class VerifyCmdBody(BaseModel):
     verify_cmd: str = Field(default="", max_length=500)
 
 
-# A topic is a single token, the same stance rule 13 takes with a script name:
-# a name that does not fit is dropped, not escaped. Topics land in URLs and in
-# the catalog's filter chips, and never anywhere a shell could see them.
-_TOPIC_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,23}$")
-MAX_TOPICS = 8
-
-
-def normalise_topics(raw: list[str]) -> list[str]:
-    out: list[str] = []
-    for t in raw:
-        t = t.strip().lower()
-        if _TOPIC_RE.match(t) and t not in out:
-            out.append(t)
-    return out[:MAX_TOPICS]
-
-
-class PublishBody(BaseModel):
-    published: bool
-    topics: list[str] = Field(default_factory=list, max_length=32)
-
-
 SCOPES = ("mine", "community", "all")
 
 
@@ -91,8 +70,7 @@ def _visible(conn: sqlite3.Connection, actor: Actor | None,
         where.append("r.published = 1 AND r.is_private = 0 AND r.owner_id != ?")
         args.append(actor.user_id if actor else -1)
     if topic:
-        # Comma-fenced so `ai` does not match `ai-agents`.
-        where.append("(',' || r.topics || ',') LIKE ?"); args.append(f"%,{topic},%")
+        where.append(community.topic_clause("r")); args.append(f"%,{topic},%")
     sql = f"""SELECT r.*, u.username AS owner_name, u.accent AS owner_accent
               FROM repos r JOIN users u ON u.id = r.owner_id
               WHERE {' AND '.join(where)} ORDER BY r.updated_at DESC"""
@@ -141,24 +119,15 @@ def list_repos(actor: Actor | None = Depends(optional_actor),
                topic: str = Query(default="")):
     if scope not in SCOPES:
         raise HTTPException(status_code=400, detail=f"scope must be one of {SCOPES}")
-    if topic and not _TOPIC_RE.match(topic):
+    if topic and not community.TOPIC_RE.match(topic):
         return {"repos": [], "topics": []}
     rows = _visible(conn, actor, scope, topic)
     if q:
-        needle = q.lower()
-        rows = [r for r in rows
-                if needle in r["name"].lower() or needle in r["description"].lower()
-                or needle in r["topics"]]
+        rows = [r for r in rows if community.matches(r, q, "name", "description")]
     light = scope == "community"
-    counts: dict[str, int] = {}
-    for r in rows:
-        for t in r["topics"].split(","):
-            if t:
-                counts[t] = counts.get(t, 0) + 1
     out: dict[str, Any] = {
         "repos": [_summary(conn, r, actor, light) for r in rows],
-        "topics": sorted(({"name": k, "count": v} for k, v in counts.items()),
-                         key=lambda t: (-t["count"], t["name"]))}
+        "topics": community.topic_counts(rows)}
     if scope == "community" and actor is not None and actor.kind == "user":
         # The catalog deliberately withholds your own repos, which reads as a
         # failed publish on an instance where you are the only account. Hand
@@ -266,7 +235,7 @@ def update_repo(owner: str, name: str, body: UpdateRepoBody,
 
 
 @router.put("/{owner}/{name}/publish")
-def publish(owner: str, name: str, body: PublishBody,
+def publish(owner: str, name: str, body: community.PublishBody,
             actor: Actor = Depends(require_human),
             conn: sqlite3.Connection = Depends(get_db)):
     """List (or delist) this repo under Community Tools.
@@ -281,7 +250,7 @@ def publish(owner: str, name: str, body: PublishBody,
         raise HTTPException(status_code=400,
                             detail="a private repository cannot be published — "
                                    "make it internal first")
-    topics = normalise_topics(body.topics)
+    topics = community.normalise_topics(body.topics)
     conn.execute("UPDATE repos SET published=?, topics=?, updated_at=? WHERE id=?",
                  (int(body.published), ",".join(topics), now(), repo["id"]))
     audit(conn, actor, "repo.publish" if body.published else "repo.unpublish",

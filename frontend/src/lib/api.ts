@@ -142,11 +142,27 @@ export interface Agent {
   id: number; owner_id: number; name: string; description: string
   provider: string; model: string; status: string; created_at: string
   role_id: number | null
+  /** Listed under Community Tools. Owner-set, and human-only to set. */
+  published: boolean; topics: string[]
   runs?: number; pending?: number; tokens?: number
   /** Everything this agent's runs have reported spending. */
   spend?: number | null
   role_slug?: string | null; role_name?: string | null
   role_write_scope?: WriteScope | null
+}
+
+/** A published agent as the catalog shows it: the recipe, never the account.
+ *  No tokens, no runs, no spend — those stay with the owner, and adopting one
+ *  never hands over a credential. */
+export interface SharedAgent {
+  id: number; name: string; description: string
+  provider: string; model: string; created_at: string
+  topics: string[]; published: boolean; mine: boolean
+  owner_name: string; owner_accent: string
+  role_id: number | null; role_slug: string | null; role_name: string | null
+  role_write_scope: WriteScope | null
+  /** Whether adopting brings the role along. An unpublished role stays put. */
+  role_published: boolean
 }
 
 /** What a run may leave behind. Enforced by the worker when it stages the
@@ -155,7 +171,10 @@ export type WriteScope = 'none' | 'docs' | 'code'
 
 export interface AgentRole {
   id: number; slug: string; name: string; description: string
-  system_prompt: string; model: string; effort: string
+  /** Absent from a catalog listing, which trims the biggest column on the row
+   *  — the detail page carries it, and reading it before adopting is the point. */
+  system_prompt?: string
+  model: string; effort: string
   /** The hard allowlist of tools that exist for this role. */
   tools: string
   /** GRANTS auto-approval — it widens, it does not restrict. */
@@ -167,6 +186,12 @@ export interface AgentRole {
   builtin: number
   /** A shipped role a human has edited, so re-seeding leaves it alone. */
   edited: boolean
+  /** Listed under Community Tools. Human-only to set, and refused while the
+   *  role is still the shipped text — every account here already has that. */
+  published: boolean; topics: string[]
+  /** False for a role you are only reading because its owner shared it. */
+  mine: boolean
+  owner_name?: string; owner_accent?: string
   created_at: string; updated_at: string
   agent_count?: number
 }

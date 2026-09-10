@@ -21,6 +21,9 @@ export function AgentsPage() {
           </p>
         </div>
         <span className="grow" />
+        <Link to="/community?tab=agents" className="btn">
+          <Icon name="globe" size={13} /> Browse shared
+        </Link>
         <button className="btn primary" onClick={() => setCreating(!creating)}>
           <Icon name="plus" size={13} /> New agent
         </button>
@@ -55,6 +58,7 @@ export function AgentsPage() {
                     <span><Icon name="shield" size={12} /> {a.tokens} token{a.tokens === 1 ? '' : 's'}</span>
                     <span><Icon name="run" size={12} /> {a.runs} run{a.runs === 1 ? '' : 's'}</span>
                     {a.spend != null && <span className="mono">${a.spend.toFixed(2)} spent</span>}
+                    {a.published && <span className="badge violet tiny">shared</span>}
                     <span>created {timeAgo(a.created_at)}</span>
                   </div>
                 </div>

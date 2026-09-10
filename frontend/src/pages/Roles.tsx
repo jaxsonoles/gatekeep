@@ -21,6 +21,9 @@ export function RolesPage() {
           </p>
         </div>
         <span className="grow" />
+        <Link to="/community?tab=roles" className="btn">
+          <Icon name="globe" size={13} /> Browse shared
+        </Link>
         <button className="btn" onClick={() => setImporting(!importing)}>
           <Icon name="plus" size={13} /> Import
         </button>
@@ -63,6 +66,7 @@ function RoleCard({ role }: { role: AgentRole }) {
           <span className="faint">{role.agent_count} agent{role.agent_count === 1 ? '' : 's'}</span>
         ) : null}
         {role.edited && <span className="faint">edited</span>}
+        {role.published && <span className="badge violet tiny">shared</span>}
       </div>
     </Link>
   )

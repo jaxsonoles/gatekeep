@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { api, Agent, AgentRole, AgentToken, Repo, Run } from '../lib/api'
 import { useAsync } from '../lib/useAsync'
@@ -49,6 +49,9 @@ export function AgentDetailPage() {
       </div>
 
       <RolePicker agent={agent} roles={roles.data?.roles ?? []} onSaved={data.reload} />
+
+      <SharePanel agent={agent} role={roles.data?.roles.find((r) => r.id === agent.role_id)}
+        onSaved={data.reload} />
 
       {error && <Alert>{error}</Alert>}
 
@@ -275,6 +278,83 @@ function RolePicker({ agent, roles, onSaved }: {
             ? current.description
             : 'Without a role this agent gets no instructions, no budget and may commit anything.'}
         </p>
+      </div>
+    </div>
+  )
+}
+
+/** Sharing an agent shares the recipe, not the account. Its own panel and its
+ *  own save, like a repo's and a role's — and the note about tokens is the
+ *  point of the panel, not decoration on it. */
+function SharePanel({ agent, role, onSaved }: {
+  agent: Agent; role?: AgentRole; onSaved: () => void
+}) {
+  const [published, setPublished] = useState(agent.published)
+  const [topics, setTopics] = useState(agent.topics.join(', '))
+  const [busy, setBusy] = useState(false)
+  const [saved, setSaved] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  useEffect(() => {
+    setPublished(agent.published); setTopics(agent.topics.join(', ')); setSaved(false)
+  }, [agent])
+
+  async function save() {
+    setBusy(true); setError(null); setSaved(false)
+    try {
+      const got = await api.put<Agent>(`/api/agents/${agent.id}/publish`, {
+        published, topics: topics.split(',').map((t) => t.trim()).filter(Boolean),
+      })
+      setTopics(got.topics.join(', '))
+      setSaved(true)
+      onSaved()
+    } catch (e: any) {
+      setError(e.message ?? 'Could not save')
+    } finally { setBusy(false) }
+  }
+
+  return (
+    <div className="panel" style={{ marginBottom: 18 }}>
+      <div className="panel-head"><Icon name="globe" size={13} /> <b>Community Tools</b></div>
+      <div className="panel-body">
+        {error && <Alert>{error}</Alert>}
+        {saved && (
+          <Alert kind="ok">
+            {published
+              ? 'Shared. Others can copy the configuration into their own account — no token of yours goes with it.'
+              : 'Unlisted. Copies people already took are their own agents and keep working.'}
+          </Alert>
+        )}
+        <div className="checkline">
+          <input id="apub" type="checkbox" checked={published}
+            onChange={(e) => { setPublished(e.target.checked); setSaved(false) }} />
+          <label htmlFor="apub" className="body">
+            <b>Share this agent</b>
+            <span>
+              Lists the recipe — provider, model and role — for everyone on this
+              gitit. Your tokens, runs and spend are never part of it, and nobody
+              who copies it is handed a credential.
+            </span>
+          </label>
+        </div>
+        {role && !role.published && (
+          <p className="hint" style={{ marginTop: 0 }}>
+            <Icon name="info" size={12} /> <b>{role.name}</b> is not shared, so a
+            copy of this agent arrives with no role. Share the role too if you
+            mean people to get it.
+          </p>
+        )}
+        <div className="field">
+          <label htmlFor="atop">Topics</label>
+          <input id="atop" className="input mono" value={topics} placeholder="docs, triage"
+            onChange={(e) => { setTopics(e.target.value); setSaved(false) }} />
+          <span className="hint">
+            Comma-separated, up to eight. Lowercase letters, digits and dashes — anything else is dropped.
+          </span>
+        </div>
+        <button className="btn primary" onClick={save} disabled={busy}>
+          {busy ? <Spinner /> : 'Save'}
+        </button>
       </div>
     </div>
   )
