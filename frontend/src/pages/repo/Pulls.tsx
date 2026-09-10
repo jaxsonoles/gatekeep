@@ -2,10 +2,8 @@ import { Link, useSearchParams } from 'react-router-dom'
 import { api, Pull } from '../../lib/api'
 import { useAsync } from '../../lib/useAsync'
 import { useRepo } from '../../components/RepoLayout'
-import { Alert, Avatar, Empty, Icon, Loading } from '../../components/ui'
+import { Alert, Avatar, Empty, Icon, Loading, StateIcon } from '../../components/ui'
 import { timeAgo } from '../../lib/format'
-
-const TONE: Record<string, string> = { open: 'var(--accent)', merged: 'var(--text-faint)', closed: 'var(--text-faint)' }
 
 export function PullsPage() {
   const { repo } = useRepo()
@@ -24,7 +22,7 @@ export function PullsPage() {
         <h2 className="h1">Pull requests</h2>
         <span className="grow" />
         <Link className="btn primary" to={`${base}/pulls/new`}>
-          <Icon name="plus" size={13} /> New pull request
+          New pull request
         </Link>
       </div>
 
@@ -33,7 +31,8 @@ export function PullsPage() {
           {(['open', 'merged', 'closed'] as const).map((s) => (
             <button key={s} className={state === s ? 'on' : ''}
               onClick={() => setParams(s === 'open' ? {} : { state: s })}>
-              {data.data?.counts[s] ?? 0} {s}
+              <Icon name={s === 'open' ? 'pull' : s === 'merged' ? 'merge' : 'pull-closed'} />
+              {data.data?.counts[s] ?? 0} {s[0].toUpperCase() + s.slice(1)}
             </button>
           ))}
         </div>
@@ -49,7 +48,7 @@ export function PullsPage() {
           <div className="itemlist">
             {data.data.pulls.map((pull) => (
               <div className="itemrow" key={pull.id}>
-                <span style={{ color: TONE[pull.state] }}><Icon name="pull" /></span>
+                <StateIcon kind="pull" state={pull.state} />
                 <div className="grow">
                   <Link className="title" to={`${base}/pulls/${pull.number}`}>{pull.title}</Link>
                   <div className="meta">

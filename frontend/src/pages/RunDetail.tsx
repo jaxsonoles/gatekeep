@@ -68,7 +68,7 @@ export function RunDetailPage() {
         <span>/</span>
         <Link to={slug ? `/${slug}/runs` : '/runs'}>Runs</Link>
         <span>/</span>
-        <span className="mono" style={{ color: 'var(--text)' }}>#{run.id}</span>
+        <span className="mono" style={{ color: 'var(--fg)' }}>#{run.id}</span>
       </div>
 
       <div className="row" style={{ alignItems: 'flex-start', gap: 16 }}>
@@ -111,7 +111,7 @@ export function RunDetailPage() {
 
       {run.status === 'awaiting_approval' && (
         <div className="panel flagged">
-          <div className="panel-head"><Icon name="shield" size={13} /> <b>Waiting on you</b></div>
+          <div className="panel-head"><Icon name="shield" /> <b>Waiting on you</b></div>
           <div className="panel-body">
             <p className="tiny muted" style={{ marginTop: 0 }}>
               This repository has the approval gate on, so{' '}
@@ -134,7 +134,7 @@ export function RunDetailPage() {
       {landed && (
         <div className="review-grid">
           <div className="summary-card">
-            <div className="rail-label" style={{ color: 'var(--accent)' }}>Agent summary</div>
+            <div className="rail-label">Agent summary</div>
             {run.summary
               ? <div className="lede">{run.summary}</div>
               : <div className="lede muted">This run finished without reporting a summary.</div>}
@@ -198,8 +198,8 @@ export function RunDetailPage() {
                 Run <span className="mono faint" style={{ fontSize: 14 }}>#{run.id}</span>
               </span>
               {live && (
-                <span className="row tiny" style={{ gap: 6, color: 'var(--accent)' }}>
-                  <span className="dot-ind" style={{ animation: 'pulse 1.4s ease-in-out infinite' }} />
+                <span className="live-ind">
+                  <span className="dot-ind" />
                   live · {events.length} events
                 </span>
               )}
@@ -262,7 +262,7 @@ export function RunDetailPage() {
                 {run.approved_at
                   ? fullDate(run.approved_at)
                   : run.status === 'awaiting_approval'
-                    ? <span style={{ color: 'var(--accent-light)' }}>pending your decision</span>
+                    ? <span style={{ color: 'var(--attention)' }}>pending your decision</span>
                     : <span className="faint">not required</span>}
               </dd>
               <dt>Cost</dt>
@@ -303,7 +303,7 @@ export function RunDetailPage() {
             <div className="rail-label">Blast radius</div>
             <span>
               The agent only ever saw a disposable worktree. Only{' '}
-              <span className="mono" style={{ color: 'var(--text)' }}>
+              <span className="mono strong">
                 {run.branch || 'its own branch'}
               </span>{' '}
               could be written — no default-branch writes, nothing force-pushed —

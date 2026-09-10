@@ -59,7 +59,7 @@ export function CodePage() {
         </nav>
         <QuickStartButton repo={repo} refName={ref} />
         <Link className="btn" to={`${base}/commits${refQuery}`}>
-          <Icon name="commit" size={13} /> History
+          <Icon name="history" size={16} /> History
         </Link>
       </div>
 
@@ -121,8 +121,8 @@ export function CodePage() {
       )}
 
       {readme.data?.readme?.content && (
-        <div className="panel" style={{ marginTop: 18 }}>
-          <div className="panel-head"><Icon name="book" size={13} /> <b>README.md</b></div>
+        <div className="panel" style={{ marginTop: 16 }}>
+          <div className="panel-head"><Icon name="book" /> <b>README.md</b></div>
           <div className="panel-body"><Markdown source={readme.data.readme.content} /></div>
         </div>
       )}
@@ -157,7 +157,7 @@ function EmptyRepo({ repo }: { repo: Repo }) {
         </div>
         <div>
           <label className="tiny" style={{ fontWeight: 600 }}>Push an existing repository</label>
-          <pre className="codeblock" style={{ padding: '12px 14px', borderRadius: 6, margin: '6px 0 0', fontSize: 12.5 }}>
+          <pre className="codeblock">
 {`git remote add origin ${url}
 git push -u origin ${repo.default_branch}`}
           </pre>

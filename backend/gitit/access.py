@@ -7,9 +7,15 @@ from typing import Any
 
 from fastapi import HTTPException
 
-from . import gitcmd
+from . import config, gitcmd
 from .auth import Actor
 from .db import now
+
+
+def _sandbox_available() -> bool:
+    from . import preview       # preview imports gitcmd and db; not this module
+    return preview.sandbox_available()
+
 
 
 def load_repo(conn: sqlite3.Connection, owner: str, name: str) -> sqlite3.Row:
@@ -29,14 +35,44 @@ def git_dir(repo: sqlite3.Row) -> Path:
 
 
 def check_read(repo: sqlite3.Row, actor: Actor | None) -> None:
-    if not repo["is_private"]:
-        return
+    """Who may see a repo.
+
+    A repo that is not private is internal: every signed-in *person* on this
+    instance can read it. An agent's world stays its owner's — a token minted
+    before a neighbour published something must not have grown to cover it
+    (rules 1 and 3), so an agent reads only its owner's repos, and only with
+    'repo:read'. Anonymous only gets here with REQUIRE_LOGIN off, and then
+    sees non-private repos as before.
+    """
     if actor is None:
+        if repo["is_private"]:
+            raise HTTPException(status_code=404, detail="repository not found")
+        return
+    if actor.kind == "agent":
+        if actor.user_id != repo["owner_id"] or not actor.may_touch_repo(repo["id"]):
+            raise HTTPException(status_code=404, detail="repository not found")
+        if not actor.can("repo:read"):
+            raise HTTPException(status_code=403, detail="token is missing 'repo:read'")
+        return
+    if repo["is_private"] and actor.user_id != repo["owner_id"]:
         raise HTTPException(status_code=404, detail="repository not found")
-    if actor.user_id != repo["owner_id"] or not actor.may_touch_repo(repo["id"]):
-        raise HTTPException(status_code=404, detail="repository not found")
-    if actor.kind == "agent" and not actor.can("repo:read"):
-        raise HTTPException(status_code=403, detail="token is missing 'repo:read'")
+
+
+def check_participate(repo: sqlite3.Row, actor: Actor) -> bool:
+    """Filing an issue on a repo you can read but do not own.
+
+    Returns whether the actor is the owner, so the caller can keep the owner's
+    full path. A visitor has to be a signed-in person: an agent Actor carries
+    its *owner's* user_id, so anything looser would let every token an account
+    minted file into a stranger's repo (the trap repo_json calls out).
+    """
+    check_read(repo, actor)
+    if actor.user_id == repo["owner_id"]:
+        return True
+    if actor.kind != "user":
+        raise HTTPException(status_code=403, detail="not your repository")
+    return False
+
 
 
 def check_write(repo: sqlite3.Row, actor: Actor, scope: str = "repo:write") -> None:
@@ -67,18 +103,30 @@ def repo_json(repo: sqlite3.Row, extra: dict[str, Any] | None = None,
         "description": repo["description"],
         "default_branch": repo["default_branch"],
         "is_private": bool(repo["is_private"]),
+        "published": bool(repo["published"]),
+        "topics": [t for t in repo["topics"].split(",") if t],
         "agent_write": bool(repo["agent_write"]),
+
         "agent_approval": bool(repo["agent_approval"]),
         "created_at": repo["created_at"],
         "updated_at": repo["updated_at"],
     }
     # kind == 'user' matters: an agent Actor carries its *owner's* user_id, so
     # comparing ids alone would hand the command to every token the owner minted.
-    if (actor is not None and actor.kind == "user"
-            and actor.user_id == repo["owner_id"]):
+    owner_view = (actor is not None and actor.kind == "user"
+                  and actor.user_id == repo["owner_id"])
+    if owner_view:
         data["verify_cmd"] = repo["verify_cmd"]
         data["preview_cmd"] = repo["preview_cmd"]
+    # Whether the button is worth drawing, without the command behind it. For
+    # a visitor that means published, and a sandbox this host can build.
+    data["can_quick_start"] = bool(repo["preview_cmd"]) and (
+        owner_view or (
+            actor is not None and actor.kind == "user"
+            and bool(repo["published"]) and not repo["is_private"]
+            and config.PREVIEW_SANDBOX != "off" and _sandbox_available()))
     if extra:
+
         data.update(extra)
     return data
 

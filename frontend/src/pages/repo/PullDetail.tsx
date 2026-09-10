@@ -37,11 +37,11 @@ export function PullDetailPage() {
 
   return (
     <>
-      <h1 className="h1" style={{ marginBottom: 8 }}>
-        {pull.title} <span className="faint" style={{ fontWeight: 400 }}>#{pull.number}</span>
+      <h1 className="h1" style={{ marginBottom: 8, fontSize: 32, fontWeight: 400 }}>
+        {pull.title} <span className="faint">#{pull.number}</span>
       </h1>
       <div className="row wrap" style={{ marginBottom: 18 }}>
-        <StateBadge state={pull.state} />
+        <StateBadge state={pull.state} kind="pull" />
         <span className="tiny faint">
           {pull.author.name}{pull.author.kind === 'agent' && ' (agent)'} wants to merge{' '}
           <span className="mono">{pull.head_branch}</span> into{' '}
@@ -103,7 +103,7 @@ export function PullDetailPage() {
                     <Avatar name={c.author.name} size="sm" />
                     <div className="grow">
                       <Link className="title truncate" to={`${base}/commit/${c.sha}`}
-                        style={{ display: 'block', fontSize: 13.5 }}>{c.subject}</Link>
+                        style={{ display: 'block', fontSize: 14 }}>{c.subject}</Link>
                       <div className="meta">{c.author.name} · {timeAgo(c.committed_at)}</div>
                     </div>
                     <span className="badge plain mono">{c.short_sha}</span>

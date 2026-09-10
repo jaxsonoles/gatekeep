@@ -75,14 +75,15 @@ def _authorize(repo: sqlite3.Row, actor: Actor | None, need: str) -> None:
             # 401, not 404, so git prompts for credentials; the 404 for a
             # private repo comes once we know who is asking (rule 4).
             raise HTTPException(status_code=401, detail="authentication required")
-        if not repo["is_private"]:
-            return
-
+        if actor is None or (actor.kind == "user" and not repo["is_private"]):
+            return                       # internal: any account may clone it
+        # Same rule as access.check_read: an agent clones only its owner's.
         if actor.user_id != repo["owner_id"] or not actor.may_touch_repo(repo["id"]):
             raise HTTPException(status_code=404, detail="repository not found")
         if actor.kind == "agent" and not actor.can("repo:read"):
             raise HTTPException(status_code=403, detail="token cannot read this repo")
         return
+
     # write
     if actor is None:
         raise HTTPException(status_code=401, detail="authentication required")

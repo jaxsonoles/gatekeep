@@ -33,7 +33,7 @@ export function AccountPage() {
   return (
     <div className="page-narrow">
       <div className="section-head">
-        <Avatar name={user.username} size="lg" />
+        <Avatar name={user.username} size="xl" />
         <div>
           <h1 className="h1">{user.display_name}</h1>
           <div className="muted tiny mono">{user.username}{user.is_admin && ' · admin'}</div>

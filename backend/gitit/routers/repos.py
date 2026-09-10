@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import sqlite3
 from typing import Any
 
@@ -45,24 +46,68 @@ class VerifyCmdBody(BaseModel):
     verify_cmd: str = Field(default="", max_length=500)
 
 
-def _visible(conn: sqlite3.Connection, actor: Actor | None) -> list[sqlite3.Row]:
+# A topic is a single token, the same stance rule 13 takes with a script name:
+# a name that does not fit is dropped, not escaped. Topics land in URLs and in
+# the catalog's filter chips, and never anywhere a shell could see them.
+_TOPIC_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,23}$")
+MAX_TOPICS = 8
+
+
+def normalise_topics(raw: list[str]) -> list[str]:
+    out: list[str] = []
+    for t in raw:
+        t = t.strip().lower()
+        if _TOPIC_RE.match(t) and t not in out:
+            out.append(t)
+    return out[:MAX_TOPICS]
+
+
+class PublishBody(BaseModel):
+    published: bool
+    topics: list[str] = Field(default_factory=list, max_length=32)
+
+
+SCOPES = ("mine", "community", "all")
+
+
+def _visible(conn: sqlite3.Connection, actor: Actor | None,
+             scope: str = "all", topic: str = "") -> list[sqlite3.Row]:
+    """Repos the actor may read, narrowed by scope.
+
+    mine       — owned by the actor (the dashboard)
+    community  — published by someone else (the catalog)
+    all        — everything readable, the pre-multi-account list
+    """
+    where, args = ["1"], []
     if actor is None:
-        sql = """SELECT r.*, u.username AS owner_name, u.accent AS owner_accent
-                 FROM repos r JOIN users u ON u.id = r.owner_id
-                 WHERE r.is_private = 0 ORDER BY r.updated_at DESC"""
-        return conn.execute(sql).fetchall()
-    sql = """SELECT r.*, u.username AS owner_name, u.accent AS owner_accent
-             FROM repos r JOIN users u ON u.id = r.owner_id
-             WHERE r.is_private = 0 OR r.owner_id = ?
-             ORDER BY r.updated_at DESC"""
-    return conn.execute(sql, (actor.user_id,)).fetchall()
+        where.append("r.is_private = 0")
+    elif actor.kind == "agent":
+        where.append("r.owner_id = ?"); args.append(actor.user_id)
+    else:
+        where.append("(r.is_private = 0 OR r.owner_id = ?)"); args.append(actor.user_id)
+    if scope == "mine":
+        where.append("r.owner_id = ?"); args.append(actor.user_id if actor else -1)
+    elif scope == "community":
+        where.append("r.published = 1 AND r.is_private = 0 AND r.owner_id != ?")
+        args.append(actor.user_id if actor else -1)
+    if topic:
+        # Comma-fenced so `ai` does not match `ai-agents`.
+        where.append("(',' || r.topics || ',') LIKE ?"); args.append(f"%,{topic},%")
+    sql = f"""SELECT r.*, u.username AS owner_name, u.accent AS owner_accent
+              FROM repos r JOIN users u ON u.id = r.owner_id
+              WHERE {' AND '.join(where)} ORDER BY r.updated_at DESC"""
+    return conn.execute(sql, args).fetchall()
 
 
 def _summary(conn: sqlite3.Connection, repo: sqlite3.Row,
-             actor: Actor | None = None) -> dict[str, Any]:
+             actor: Actor | None = None, light: bool = False) -> dict[str, Any]:
+    """One repo for a list. `light` skips the two git calls (is_empty, log) —
+    the catalog shows every published repo on the instance, and two processes
+    per card is the difference between a page and a fan spinning."""
     gd = git_dir(repo)
     stars = conn.execute("SELECT COUNT(*) FROM stars WHERE repo_id=?",
                          (repo["id"],)).fetchone()[0]
+
     issues = conn.execute(
         "SELECT COUNT(*) FROM issues WHERE repo_id=? AND state='open'",
         (repo["id"],)).fetchone()[0]
@@ -72,15 +117,17 @@ def _summary(conn: sqlite3.Connection, repo: sqlite3.Row,
     cards = conn.execute(
         """SELECT COUNT(*) FROM cards c JOIN boards b ON b.id = c.board_id
            WHERE b.repo_id = ?""", (repo["id"],)).fetchone()[0]
-    empty = not gd.exists() or gitcmd.is_empty(gd)
-    last = None
-    if not empty:
-        commits = gitcmd.log(gd, repo["default_branch"], limit=1)
-        last = commits[0] if commits else None
+    empty, last = None, None
+    if not light:
+        empty = not gd.exists() or gitcmd.is_empty(gd)
+        if not empty:
+            commits = gitcmd.log(gd, repo["default_branch"], limit=1)
+            last = commits[0] if commits else None
     return repo_json(repo, {
         "stars": stars, "open_issues": issues, "open_pulls": pulls,
         "card_count": cards, "empty": empty, "last_commit": last,
     }, actor)
+
 
 
 # --------------------------------------------------------------------------- #
@@ -90,13 +137,28 @@ def _summary(conn: sqlite3.Connection, repo: sqlite3.Row,
 @router.get("")
 def list_repos(actor: Actor | None = Depends(optional_actor),
                conn: sqlite3.Connection = Depends(get_db),
-               q: str = Query(default="")):
-    rows = _visible(conn, actor)
+               q: str = Query(default=""), scope: str = Query(default="all"),
+               topic: str = Query(default="")):
+    if scope not in SCOPES:
+        raise HTTPException(status_code=400, detail=f"scope must be one of {SCOPES}")
+    if topic and not _TOPIC_RE.match(topic):
+        return {"repos": [], "topics": []}
+    rows = _visible(conn, actor, scope, topic)
     if q:
         needle = q.lower()
         rows = [r for r in rows
-                if needle in r["name"].lower() or needle in r["description"].lower()]
-    return {"repos": [_summary(conn, r, actor) for r in rows]}
+                if needle in r["name"].lower() or needle in r["description"].lower()
+                or needle in r["topics"]]
+    light = scope == "community"
+    counts: dict[str, int] = {}
+    for r in rows:
+        for t in r["topics"].split(","):
+            if t:
+                counts[t] = counts.get(t, 0) + 1
+    return {"repos": [_summary(conn, r, actor, light) for r in rows],
+            "topics": sorted(({"name": k, "count": v} for k, v in counts.items()),
+                             key=lambda t: (-t["count"], t["name"]))}
+
 
 
 @router.post("", status_code=201)
@@ -182,12 +244,42 @@ def update_repo(owner: str, name: str, body: UpdateRepoBody,
                            f"refs/heads/{body.default_branch}")
             except gitcmd.GitError as e:
                 raise HTTPException(status_code=400, detail=str(e)) from e
+    if body.is_private and repo["published"]:
+        # Private and published contradict; going private wins, and the
+        # listing is dropped rather than left dangling.
+        fields.append("published = 0")
+
     if fields:
         values += [now(), repo["id"]]
         conn.execute(f"UPDATE repos SET {', '.join(fields)}, updated_at=? WHERE id=?",
                      values)
         audit(conn, actor, "repo.update", repo["id"], ", ".join(fields))
     return _summary(conn, load_repo(conn, owner, name), actor)
+
+
+@router.put("/{owner}/{name}/publish")
+def publish(owner: str, name: str, body: PublishBody,
+            actor: Actor = Depends(require_human),
+            conn: sqlite3.Connection = Depends(get_db)):
+    """List (or delist) this repo under Community Tools.
+
+    Its own human-only endpoint rather than a field on the PATCH, like
+    verify_cmd: publishing is what lets another account run this repo's start
+    command, so a token holding 'repo:write' must not be able to do it.
+    """
+    repo = load_repo(conn, owner, name)
+    check_write(repo, actor)
+    if body.published and repo["is_private"]:
+        raise HTTPException(status_code=400,
+                            detail="a private repository cannot be published — "
+                                   "make it internal first")
+    topics = normalise_topics(body.topics)
+    conn.execute("UPDATE repos SET published=?, topics=?, updated_at=? WHERE id=?",
+                 (int(body.published), ",".join(topics), now(), repo["id"]))
+    audit(conn, actor, "repo.publish" if body.published else "repo.unpublish",
+          repo["id"], ", ".join(topics))
+    return _summary(conn, load_repo(conn, owner, name), actor)
+
 
 
 @router.put("/{owner}/{name}/verify-cmd")

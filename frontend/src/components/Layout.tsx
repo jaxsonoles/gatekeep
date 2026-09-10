@@ -1,32 +1,36 @@
-import { NavLink, Outlet, useNavigate } from 'react-router-dom'
-import { useState } from 'react'
+import { Link, NavLink, Outlet, useNavigate } from 'react-router-dom'
+import { ReactNode, useState } from 'react'
 import { useSession } from '../lib/session'
-import { Avatar, Icon } from './ui'
+import { useTheme, Theme } from '../lib/theme'
+import { Avatar, Dropdown, Icon, Mark } from './ui'
 
-export function TopBar() {
+const THEMES: { id: Theme; label: string; icon: string }[] = [
+  { id: 'system', label: 'System', icon: 'monitor' },
+  { id: 'light', label: 'Light', icon: 'sun' },
+  { id: 'dark', label: 'Dark', icon: 'moon' },
+]
+
+/** The global header. `context` is the owner / repo crumb a repo page adds
+ *  beside the mark; everything else is the same on every screen. */
+export function TopBar({ context }: { context?: ReactNode }) {
   const { user, worker, logout } = useSession()
   const navigate = useNavigate()
   const [q, setQ] = useState('')
+  const [theme, setTheme] = useTheme()
 
   return (
     <header className="topbar">
-      <NavLink to="/" className="wordmark">
-        <span className="mark" />gitit
-      </NavLink>
-      <nav>
-        <NavLink to="/" end>Repositories</NavLink>
-        <NavLink to="/agents">Agents</NavLink>
-        <NavLink to="/roles">Roles</NavLink>
-        <NavLink to="/runs">Runs</NavLink>
-        {user?.is_admin && <NavLink to="/people">People</NavLink>}
-      </nav>
+      <Link to="/" className="wordmark" title="Home">
+        <Mark />gitit
+      </Link>
+      {context && <div className="context"><span className="sep">/</span>{context}</div>}
 
       <span className="spacer" />
       <form
         className="searchbox"
         onSubmit={(e) => { e.preventDefault(); navigate(`/?q=${encodeURIComponent(q)}`) }}
       >
-        <Icon name="search" size={14} />
+        <Icon name="search" size={16} />
         <input placeholder="Search repositories" value={q}
           onChange={(e) => setQ(e.target.value)} />
       </form>
@@ -38,21 +42,62 @@ export function TopBar() {
           <span className="lamp" />worker {worker ? 'on' : 'off'}
         </span>
       )}
-      <NavLink to="/new" className="btn primary">
-        <Icon name="plus" size={14} /> New
-      </NavLink>
+      <Link to="/new" className="btn" title="New repository">
+        <Icon name="plus" size={16} /> New
+      </Link>
       {user && (
-        <>
-          <NavLink to="/account" className="btn ghost" title={`Signed in as ${user.username}`}>
-            <Avatar name={user.username} size="sm" />
-          </NavLink>
-          <button className="btn ghost" onClick={() => void logout()} title="Sign out">
-            <Icon name="logout" size={14} />
-          </button>
-        </>
+        <Dropdown align="right" width={260}
+          trigger={(toggle) => (
+            <button className="avatar-btn" onClick={toggle} title={`Signed in as ${user.username}`}>
+              <Avatar name={user.username} size="lg" />
+            </button>
+          )}>
+          {(close) => (
+            <>
+              <div className="menu-heading">Signed in as <b>{user.username}</b></div>
+              <div className="menu-divider" />
+              <Link to="/account" className="menu-item" onClick={close}>
+                <Icon name="person" /> Your account
+              </Link>
+              <div className="menu-divider" />
+              <div className="menu-row">
+                <span>Theme</span>
+                <span className="segmented" role="radiogroup" aria-label="Theme">
+                  {THEMES.map((t) => (
+                    <button key={t.id} className={theme === t.id ? 'on' : ''} title={t.label}
+                      role="radio" aria-checked={theme === t.id}
+                      onClick={() => setTheme(t.id)}>
+                      <Icon name={t.icon} size={14} />
+                    </button>
+                  ))}
+                </span>
+              </div>
+              <div className="menu-divider" />
+              <button className="menu-item" onClick={() => { close(); void logout() }}>
+                <Icon name="logout" /> Sign out
+              </button>
+            </>
+          )}
+        </Dropdown>
       )}
-
     </header>
+  )
+}
+
+/** Tabs under the header on every non-repo page. */
+function GlobalTabs() {
+  const { user } = useSession()
+  return (
+    <div className="subnav">
+      <nav className="rail">
+        <NavLink to="/" end><Icon name="repo" /> Repositories</NavLink>
+        <NavLink to="/community"><Icon name="globe" /> Community</NavLink>
+        <NavLink to="/agents"><Icon name="agent" /> Agents</NavLink>
+        <NavLink to="/roles"><Icon name="role" /> Roles</NavLink>
+        <NavLink to="/runs"><Icon name="run" /> Runs</NavLink>
+        {user?.is_admin && <NavLink to="/people"><Icon name="people" /> People</NavLink>}
+      </nav>
+    </div>
   )
 }
 
@@ -60,6 +105,7 @@ export function Layout() {
   return (
     <div className="shell">
       <TopBar />
+      <GlobalTabs />
       <div className="page"><Outlet /></div>
     </div>
   )

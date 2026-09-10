@@ -82,13 +82,22 @@ export interface Repo {
   id: number; name: string; owner: string; full_name: string
   description: string; default_branch: string
   is_private: boolean; agent_write: boolean; agent_approval: boolean
+  /** Listed under Community Tools. Owner-set, never while private. */
+  published: boolean; topics: string[]
   /** Owner-only: absent for anyone else, since it can name local paths. */
+
   verify_cmd?: string
   /** Owner-only, same reason. How Quick start launches this repo. */
   preview_cmd?: string
+  /** Whether Quick start is worth offering to *this* viewer: the owner with a
+   *  command set, or a visitor to a published repo on a host that can sandbox. */
+  can_quick_start: boolean
+
   created_at: string; updated_at: string
   stars: number; open_issues: number; open_pulls: number; card_count: number
-  empty: boolean; last_commit: Commit | null
+  /** Null in a light listing (the catalog), which skips the git calls. */
+  empty: boolean | null; last_commit: Commit | null
+
   starred?: boolean
   branches?: Branch[]; tags?: Tag[]
   commit_count?: number; size_bytes?: number
@@ -227,6 +236,10 @@ export interface Preview {
   created_at: string; ready_at: string | null
   last_seen: string; stopped_at: string | null
   exit_code: number | null
+  /** Ran under bwrap: no repo store, no home, no other previews. */
+  sandboxed: boolean
+  started_by_id: number | null
+
 }
 
 export interface PreviewList {
@@ -235,7 +248,12 @@ export interface PreviewList {
   configured: boolean
   max: number
   idle_seconds: number
+  /** Whether the viewer owns the repo. A visitor sees only their own previews. */
+  mine: boolean
+  /** Whether a preview the viewer starts now would be sandboxed. */
+  sandboxed: boolean
 }
+
 
 export const LIVE_PREVIEW: PreviewStatus[] = ['starting', 'running']
 

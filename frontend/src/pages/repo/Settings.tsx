@@ -10,6 +10,11 @@ export function RepoSettingsPage() {
   const [description, setDescription] = useState(repo.description)
   const [isPrivate, setIsPrivate] = useState(repo.is_private)
   const [defaultBranch, setDefaultBranch] = useState(repo.default_branch)
+  const [published, setPublished] = useState(repo.published)
+  const [topics, setTopics] = useState(repo.topics.join(', '))
+  const [pubBusy, setPubBusy] = useState(false)
+  const [pubSaved, setPubSaved] = useState(false)
+
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [saved, setSaved] = useState(false)
@@ -31,7 +36,24 @@ export function RepoSettingsPage() {
     }
   }
 
+  async function savePublish() {
+    setPubBusy(true); setError(null); setPubSaved(false)
+    try {
+      const got = await api.put<typeof repo>(`/api/repos/${repo.owner}/${repo.name}/publish`, {
+        published, topics: topics.split(',').map((t) => t.trim()).filter(Boolean),
+      })
+      setTopics(got.topics.join(', '))
+      setPubSaved(true)
+      reload()
+    } catch (e: any) {
+      setError(e.message)
+    } finally {
+      setPubBusy(false)
+    }
+  }
+
   async function destroy() {
+
     const typed = prompt(`This deletes the repository and its git data permanently.\n\nType "${repo.name}" to confirm.`)
     if (typed !== repo.name) return
     try {
@@ -78,7 +100,7 @@ export function RepoSettingsPage() {
               onChange={(e) => { setIsPrivate(e.target.checked); setSaved(false) }} />
             <label htmlFor="pv" className="body">
               <b>Private</b>
-              <span>Anonymous clones and reads are refused.</span>
+              <span>Only you and your tokens can read it. Otherwise every account on this gitit can.</span>
             </label>
           </div>
 
@@ -88,13 +110,44 @@ export function RepoSettingsPage() {
         </div>
       </div>
 
-      <div className="panel" style={{ borderColor: 'rgba(248,113,113,.35)' }}>
-        <div className="panel-head" style={{ color: 'var(--red)' }}>
-          <Icon name="x" size={13} /> <b>Danger zone</b>
+      <div className="panel">
+        <div className="panel-head"><Icon name="star" size={13} /> <b>Community Tools</b></div>
+        <div className="panel-body">
+          {pubSaved && <Alert kind="ok">Saved.</Alert>}
+          <div className="checkline">
+            <input id="pub" type="checkbox" checked={published} disabled={repo.is_private}
+              onChange={(e) => { setPublished(e.target.checked); setPubSaved(false) }} />
+            <label htmlFor="pub" className="body">
+              <b>Publish to Community Tools</b>
+              <span>
+                {repo.is_private
+                  ? 'A private repository cannot be published — make it internal first.'
+                  : 'Lists it for everyone on this gitit as a tool worth trying. Every account can already read it; this says you meant them to.'}
+              </span>
+            </label>
+          </div>
+          <div className="field">
+            <label htmlFor="tp">Topics</label>
+            <input id="tp" className="input mono" value={topics} placeholder="cli, telegram, home-server"
+              onChange={(e) => { setTopics(e.target.value); setPubSaved(false) }} />
+            <span className="hint">
+              Comma-separated, up to eight. Lowercase letters, digits and dashes — anything else is dropped.
+            </span>
+          </div>
+          <button className="btn primary" onClick={savePublish} disabled={pubBusy}>
+            {pubBusy ? <Spinner /> : 'Save'}
+          </button>
         </div>
+      </div>
+
+      <div className="panel danger-zone">
+        <div className="panel-head">
+          <Icon name="alert" /> <b>Danger zone</b>
+        </div>
+
         <div className="panel-body row wrap">
           <div className="grow">
-            <b className="tiny">Delete this repository</b>
+            <b>Delete this repository</b>
             <div className="hint">
               Removes the database record and the bare repo on disk. There is no undo.
             </div>
