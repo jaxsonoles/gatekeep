@@ -82,6 +82,11 @@ export function RepoLayout() {
     ...(mine
       ? [
           { slug: 'ask', icon: 'ask', label: 'Ask', to: `${base}/ask`, divider: true },
+          // Only while the repo has no commits. Planning is a setup-time act,
+          // and one with history has been set up already — by this or by hand.
+          ...(data.empty
+            ? [{ slug: 'plan', icon: 'board', label: 'Plan', to: `${base}/plan` }]
+            : []),
           { slug: 'runs', icon: 'run', label: 'Runs', to: `${base}/runs` },
           { slug: 'agents', icon: 'agent', label: 'Agents', to: `${base}/agents` },
           { slug: 'audit', icon: 'shield', label: 'Audit', to: `${base}/audit` },

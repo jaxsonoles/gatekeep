@@ -339,6 +339,15 @@ export interface BoardData {
 
 /* ---------- conversations ---------- */
 
+export interface PlanProposal {
+  summary: string
+  /** path -> contents. Only documentation paths survive validation. */
+  files: Record<string, string>
+  cards: { title: string; body: string }[]
+  /** Non-empty means it cannot be applied, and says why. */
+  errors: string[]
+}
+
 export interface ConversationMessage {
   id: number
   seq: number
@@ -350,7 +359,19 @@ export interface ConversationMessage {
   cost_usd: number | null
   num_turns: number | null
   duration_ms: number | null
+  /** '' none | open | applied | superseded. Only an open one can be applied. */
+  proposal_state: string
+  proposal: PlanProposal | null
   created_at: string
+}
+
+export interface PlanApplied {
+  branch: string
+  sha: string
+  pull_number: number | null
+  cards: number[]
+  files: string[]
+  conversation: Conversation
 }
 
 export interface Conversation {

@@ -1167,3 +1167,52 @@ button.badge.linkish.violet { background: var(--accent-subtle); border-color: va
 
 .ask-suggestions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
 .ask-suggestions .btn { font-size: 12px; font-weight: 400; }
+
+/* ---- a plan's proposal --------------------------------------------------- */
+/* What the planner wants to write, before anybody has agreed to it. */
+
+.proposal-card {
+  display: flex; flex-direction: column; gap: 12px;
+  margin-top: 4px; padding: 14px;
+  background: var(--canvas-subtle);
+  border: 1px solid var(--accent-muted); border-radius: var(--radius);
+}
+.proposal-card.stale { opacity: 0.55; border-color: var(--border-muted); }
+
+.proposal-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 13px; }
+.proposal-head svg { color: var(--accent); }
+
+.proposal-group { display: flex; flex-direction: column; gap: 4px; }
+.proposal-label { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--fg-muted); }
+
+.proposal-file { border: 1px solid var(--border-muted); border-radius: var(--radius); background: var(--canvas); overflow: hidden; }
+.proposal-file-head {
+  display: flex; align-items: center; gap: 6px; width: 100%;
+  padding: 7px 10px; background: none; border: 0; font: inherit;
+  text-align: left; cursor: pointer;
+}
+.proposal-file-head:hover { background: var(--canvas-subtle); }
+.proposal-file-head code { font-size: 12px; color: var(--fg); }
+.proposal-file-head svg { color: var(--fg-muted); transition: transform 0.12s ease; }
+.proposal-file-head.open svg { transform: rotate(90deg); }
+.proposal-preview {
+  margin: 0; padding: 10px 12px; max-height: 320px; overflow: auto;
+  border-top: 1px solid var(--border-muted);
+  font-size: 12px; line-height: 1.5; white-space: pre-wrap; word-break: break-word;
+  color: var(--fg-muted);
+}
+
+.proposal-item {
+  display: flex; flex-direction: column; gap: 2px;
+  padding: 7px 10px; background: var(--canvas);
+  border: 1px solid var(--border-muted); border-radius: var(--radius);
+  font-size: 13px;
+}
+.proposal-item .muted { font-size: 12px; }
+
+.proposal-done {
+  padding: 8px 10px; font-size: 13px;
+  background: var(--success-subtle); border: 1px solid var(--success-muted);
+  border-radius: var(--radius);
+}
+.proposal-done code { font-size: 12px; }
