@@ -347,13 +347,37 @@ button, input, select, textarea { font: inherit; color: inherit; }
 /* The bar's content box is capped at 1280 by the grid, so a wider window
    gives it no more room: these are the widths at which the children stop
    fitting, not the widths of the window. */
-.topbar .searchbox { min-width: 224px; }
+.topbar .searchbox { min-width: 200px; }
 @media (max-width: 1360px) {
-  .topbar .searchbox { min-width: 200px; }
+  .topbar .searchbox { min-width: 180px; }
 }
 @media (max-width: 1180px) {
   .topbar .worker-state { display: none; }
+  /* Only on a repo page — the sibling combinator matches nothing without the
+     repo rail — where the tabs are worth more than a box that searches
+     something else. */
+  .topbar .rail-wrap ~ .searchbox { display: none; }
 }
+/* The overflow menu sits beside the rail rather than in it: the rail is a
+   scroll container, and a scroll container clips the panel that drops out of
+   it. The trigger still wears the tab's clothes — same height, same active
+   mark — so a section hiding behind it reads as the section you are in. */
+.rail-wrap {
+  display: flex; align-items: stretch; gap: 4px;
+  flex: 0 1 auto; min-width: 0; align-self: stretch;
+}
+.rail-wrap .more {
+  display: flex; align-items: center; gap: 8px; height: 100%;
+  padding: 0 8px; background: none; border: 0;
+  border-bottom: 2px solid transparent; border-radius: 0;
+  color: var(--fg); font-size: 14px; white-space: nowrap;
+  cursor: pointer;
+}
+.rail-wrap .more:hover { background: var(--action-hover); }
+.rail-wrap .more.active { font-weight: 600; border-bottom-color: var(--tab-active); }
+.rail-wrap .more svg { color: var(--fg-muted); flex: none; }
+.rail-wrap .more.active svg { color: var(--fg); }
+.rail-wrap .dropdown-host { align-self: stretch; }
 .rail a {
   position: relative;
   display: flex; align-items: center; gap: 8px;
@@ -386,7 +410,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 /* ---------- repo header ---------- */
 .repo-head { background: var(--canvas-inset); border-bottom: 1px solid var(--border); }
 .repo-head-inner {
-  width: 100%; max-width: 1280px; margin: 0 auto; padding: 16px 32px 8px;
+  width: 100%; max-width: 1280px; margin: 0 auto; padding: 16px 32px;
   display: flex; align-items: flex-start; gap: 16px; flex-wrap: wrap;
 }
 .repo-title { display: flex; align-items: center; gap: 8px; font-size: 20px; font-weight: 400; margin: 0; line-height: 1.25; }
@@ -397,7 +421,6 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .repo-desc { color: var(--fg-muted); font-size: 14px; margin: 6px 0 0; max-width: 720px; }
 .repo-stats { display: flex; align-items: center; gap: 16px; font-size: 12px; color: var(--fg-muted); padding-top: 6px; }
 .repo-stats span { display: inline-flex; align-items: center; gap: 5px; }
-.repo-head .rail { padding-left: 24px; padding-right: 24px; }
 
 .repo-layout { width: 100%; max-width: 1280px; margin: 0 auto; padding: 24px 32px 80px; }
 
@@ -642,7 +665,13 @@ a.itemrow:hover { color: inherit; }
 }
 .menu-item:hover { background: var(--action-hover); text-decoration: none; color: var(--fg); }
 .menu-item svg { color: var(--fg-muted); flex: none; }
-.menu-item.on { font-weight: 600; }
+.menu-item.on, .menu-item.active { font-weight: 600; }
+/* Counts follow the label in the rail; in a menu row they belong at the end. */
+.menu-item .count {
+  margin-left: auto; min-width: 20px; padding: 0 6px;
+  font-size: 12px; font-weight: 500; line-height: 18px; text-align: center;
+  background: var(--neutral-muted); color: var(--fg); border-radius: var(--radius-full);
+}
 .menu-item .check { width: 16px; flex: none; color: var(--fg); }
 .menu-item.mono { font-family: var(--mono); font-size: 12px; }
 .menu-item.danger { color: var(--danger); }
@@ -905,8 +934,11 @@ pre.codeblock {
 @media (max-width: 900px) {
   .grid-2, .review-grid { grid-template-columns: 1fr; }
   .topbar, .repo-head-inner, .repo-layout, .page { padding-left: 16px; padding-right: 16px; }
-  .rail, .repo-head .rail { padding-left: 8px; padding-right: 8px; }
+  .rail { padding-left: 8px; padding-right: 8px; }
   .searchbox { min-width: 0; }
+  /* Same trade as the search box one breakpoint up: on a repo page the tab row
+     is what the bar is for, so the control that is about some other repo goes. */
+  .topbar .rail-wrap ~ .btn { display: none; }
 }
 @media (max-width: 760px) {
   .searchbox, .worker-state, .topbar .context { display: none; }
