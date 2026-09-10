@@ -1,4 +1,4 @@
-import { ReactNode, useEffect, useRef, useState } from 'react'
+import { ReactNode, useEffect, useId, useRef, useState } from 'react'
 import { initials } from '../lib/format'
 
 export function Avatar({ name, size = 'md', agent = false }:
@@ -7,13 +7,34 @@ export function Avatar({ name, size = 'md', agent = false }:
   return <span className={cls} title={name}>{initials(name)}</span>
 }
 
-/** The gitit mark: a chevron in a disc. Inherits the wordmark's colours. */
+// Eight arms, 45° apart: one arm drawn once and rotated, rather than eight
+// hand-placed copies that drift apart the first time anyone tunes the shape.
+const ARMS = [0, 45, 90, 135, 180, 225, 270, 315]
+
+/** The gitit mark: an octopus. One `currentColor` silhouette — the eyes are
+ *  knocked out with a mask rather than painted, so the mark reads on whatever
+ *  ground `.mark` gives it and needs no second colour in either theme. */
 export function Mark() {
+  // The header and the sign-in page both render a Mark, and two elements
+  // sharing a mask id would make one of them reference the other's.
+  const eyes = useId()
   return (
     <span className="mark" aria-hidden="true">
-      <svg viewBox="0 0 32 32" fill="none" stroke="currentColor" strokeWidth="3.2"
-        strokeLinecap="round" strokeLinejoin="round">
-        <path d="M10 22V11l6 5.5 6-5.5v11" />
+      <svg viewBox="0 0 100 100" fill="currentColor">
+        <mask id={eyes}>
+          <rect width="100" height="100" fill="#fff" />
+          <circle cx="42.5" cy="51" r="4" fill="#000" />
+          <circle cx="57.5" cy="51" r="4" fill="#000" />
+        </mask>
+        <g mask={`url(#${eyes})`}>
+          {ARMS.map((deg) => (
+            <g key={deg} transform={`rotate(${deg} 50 50)`}>
+              <rect x="45" y="17" width="10" height="17" rx="5" />
+              <circle cx="50" cy="13" r="7" />
+            </g>
+          ))}
+          <circle cx="50" cy="50" r="24" />
+        </g>
       </svg>
     </span>
   )

@@ -270,12 +270,14 @@ button, input, select, textarea { font: inherit; color: inherit; }
   font-size: 16px; font-weight: 600; color: var(--fg);
 }
 .wordmark:hover { color: var(--fg); text-decoration: none; }
+/* No disc behind the mark: the octopus is already a round silhouette, and
+   insetting it in one shrinks the arms until it reads as a snowflake. */
 .wordmark .mark {
-  width: 32px; height: 32px; flex: none;
+  width: 26px; height: 26px; flex: none;
   display: inline-flex; align-items: center; justify-content: center;
-  background: var(--fg); color: var(--canvas); border-radius: var(--radius-full);
+  color: var(--fg);
 }
-.wordmark .mark svg { width: 18px; height: 18px; }
+.wordmark .mark svg { width: 100%; height: 100%; }
 
 /* owner / repo beside the mark, on repo pages. */
 .topbar .context { display: flex; align-items: center; gap: 6px; font-size: 16px; min-width: 0; margin-left: -6px; }
@@ -367,8 +369,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 /* ---------- sign in ---------- */
 .signin { display: flex; flex-direction: column; align-items: center; min-height: 100vh; padding: 48px 20px; background: var(--canvas); }
 .signin .wordmark { flex-direction: column; gap: 14px; margin-bottom: 8px; }
-.signin .wordmark .mark { width: 48px; height: 48px; }
-.signin .wordmark .mark svg { width: 26px; height: 26px; }
+.signin .wordmark .mark { width: 44px; height: 44px; }
 .signin h1 { font-size: 24px; font-weight: 300; margin: 0 0 16px; text-align: center; }
 .signin-card {
   width: 340px; padding: 16px;
