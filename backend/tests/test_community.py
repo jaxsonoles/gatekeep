@@ -104,6 +104,19 @@ class TestTopics:
         publish(second_user, theirs, topics=["telegram"])
         assert theirs["name"] in names(user, scope="community", q="telegr")
 
+    def test_the_catalog_hands_back_what_it_withheld_from_you(self, user, second_user):
+        """Withholding your own repos reads as a failed publish on an instance
+        where you are the only account, so the response carries them separately."""
+        mine = user.post("/api/repos", json={"name": f"m{uuid.uuid4().hex[:8]}"}).json()
+        data = user.get("/api/repos?scope=community").json()
+        assert mine["name"] not in [r["name"] for r in data["yours"]]
+
+        publish(user, mine)
+        data = user.get("/api/repos?scope=community").json()
+        assert mine["name"] not in [r["name"] for r in data["repos"]]
+        assert mine["name"] in [r["name"] for r in data["yours"]]
+        assert mine["name"] in names(second_user, scope="community")
+
 
 class TestCatalogCost:
     def test_the_catalog_never_shells_out_to_git(self, user, second_user, theirs, monkeypatch):

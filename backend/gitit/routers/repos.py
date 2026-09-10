@@ -155,9 +155,17 @@ def list_repos(actor: Actor | None = Depends(optional_actor),
         for t in r["topics"].split(","):
             if t:
                 counts[t] = counts.get(t, 0) + 1
-    return {"repos": [_summary(conn, r, actor, light) for r in rows],
-            "topics": sorted(({"name": k, "count": v} for k, v in counts.items()),
-                             key=lambda t: (-t["count"], t["name"]))}
+    out: dict[str, Any] = {
+        "repos": [_summary(conn, r, actor, light) for r in rows],
+        "topics": sorted(({"name": k, "count": v} for k, v in counts.items()),
+                         key=lambda t: (-t["count"], t["name"]))}
+    if scope == "community" and actor is not None and actor.kind == "user":
+        # The catalog deliberately withholds your own repos, which reads as a
+        # failed publish on an instance where you are the only account. Hand
+        # back what you published so the page can show it rather than deny it.
+        yours = [r for r in _visible(conn, actor, "mine") if r["published"]]
+        out["yours"] = [_summary(conn, r, actor, True) for r in yours]
+    return out
 
 
 

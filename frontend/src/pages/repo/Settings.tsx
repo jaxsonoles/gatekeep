@@ -113,7 +113,13 @@ export function RepoSettingsPage() {
       <div className="panel">
         <div className="panel-head"><Icon name="star" size={13} /> <b>Community Tools</b></div>
         <div className="panel-body">
-          {pubSaved && <Alert kind="ok">Saved.</Alert>}
+          {pubSaved && (
+            <Alert kind="ok">
+              {published
+                ? 'Published. It is listed in Community Tools for the other accounts on this gitit — your own repos are never listed back to you there, so the catalog looks unchanged from here.'
+                : 'Unlisted. It is out of Community Tools; every account on this gitit can still read it.'}
+            </Alert>
+          )}
           <div className="checkline">
             <input id="pub" type="checkbox" checked={published} disabled={repo.is_private}
               onChange={(e) => { setPublished(e.target.checked); setPubSaved(false) }} />
