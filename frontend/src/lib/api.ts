@@ -336,3 +336,36 @@ export interface BoardData {
   columns: BoardColumn[]
   cards: Card[]
 }
+
+/* ---------- conversations ---------- */
+
+export interface ConversationMessage {
+  id: number
+  seq: number
+  author: { kind: string; name: string; id: number | null }
+  body: string
+  /** pending while a thread is answering it, then done or failed. */
+  state: string
+  detail: string
+  cost_usd: number | null
+  num_turns: number | null
+  duration_ms: number | null
+  created_at: string
+}
+
+export interface Conversation {
+  id: number
+  number: number
+  /** ask (a question about the repo) | plan (setting a new one up) */
+  kind: string
+  title: string
+  status: string
+  cost_usd: number
+  /** What is left of the per-conversation ceiling. At zero, sending is refused. */
+  budget_left: number
+  budget_total: number
+  message_count: number
+  created_at: string
+  updated_at: string
+  messages?: ConversationMessage[]
+}

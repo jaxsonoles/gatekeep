@@ -81,7 +81,8 @@ export function RepoLayout() {
       : []),
     ...(mine
       ? [
-          { slug: 'runs', icon: 'run', label: 'Runs', to: `${base}/runs`, divider: true },
+          { slug: 'ask', icon: 'ask', label: 'Ask', to: `${base}/ask`, divider: true },
+          { slug: 'runs', icon: 'run', label: 'Runs', to: `${base}/runs` },
           { slug: 'agents', icon: 'agent', label: 'Agents', to: `${base}/agents` },
           { slug: 'audit', icon: 'shield', label: 'Audit', to: `${base}/audit` },
           { slug: 'settings', icon: 'settings', label: 'Settings', to: `${base}/settings` },

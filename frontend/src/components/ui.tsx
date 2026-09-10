@@ -244,6 +244,7 @@ const PATHS: Record<string, ReactNode> = {
   moon: <path d="M13.5 9.5A5.5 5.5 0 0 1 6.5 2.5a5.5 5.5 0 1 0 7 7z" />,
   monitor: <><rect x="1.8" y="3" width="12.4" height="8.5" rx="1.5" /><path d="M5.5 14h5M8 11.5V14" /></>,
   history: <><path d="M2.5 8a5.5 5.5 0 1 0 1.6-3.9" /><path d="M2.2 2.5v2.4h2.4M8 5v3.2l2.2 1.4" /></>,
+  ask: <><path d="M2.5 3.5h11v8h-6l-3 2.5V11.5h-2z" /><path d="M6 7h4M6 9h2.5" /></>,
   kebab: <><circle cx="8" cy="3" r="1.2" fill="currentColor" stroke="none" /><circle cx="8" cy="8" r="1.2" fill="currentColor" stroke="none" /><circle cx="8" cy="13" r="1.2" fill="currentColor" stroke="none" /></>,
 }
 

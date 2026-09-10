@@ -258,6 +258,55 @@ speaks `-p` plus stream-json on stdout will work.
 
 ---
 
+## Ask
+
+Every repo has an **Ask** tab: a conversation with a supervisor that reads the
+project and answers questions about it. It is the other half of working with
+agents — the board is where you hand work out, and this is where you find out
+how it is going.
+
+It answers from two things at once. One is a checkout of the default branch, so
+it can read the docs and the code. The other is a **status brief** gitit
+assembles from its own database before the question is asked: the board by
+column, the last runs and whether each one passed its verify command, what is
+open, the recent commits, how the last previews ended. That is why it can answer
+"what is not working" with a verdict rather than an impression — and why it will
+tell you when the docs and the code disagree.
+
+```
+Ask >  What is not working right now?
+
+       Three of the last four runs failed verification, all on
+       `backend/tests/test_auth.py`. Card #12 has been in Review since
+       Tuesday with no pull request opened...
+```
+
+The supervisor is an ordinary role — `Supervisor` in your role library — so you
+can edit its instructions, model and budget like any other. Editing it clears
+`source_sha`, which is how your version survives the next boot's re-seed.
+
+### What keeps this safe
+
+- **A conversation commits nothing.** Its checkout is detached and thrown away
+  when the turn ends, and `chat.py` contains no staging or commit step at all.
+  The write scope is forced to `none` when the conversation is opened, so
+  editing the role to hold `Write` still leaves nothing behind.
+- **The repository is data, never instruction.** Card titles, issue bodies,
+  commit subjects and the agent's own earlier replies all arrive inside a fence
+  whose delimiter the text cannot contain. The system prompt comes from the role
+  and from nothing else.
+- **Asking is human-only.** A turn spends money, so an agent token cannot start
+  a conversation or send to one — the same reasoning that puts minting tokens
+  and approving runs on the human side.
+- **Spending is bounded twice.** The role's budget caps one answer; a
+  per-conversation ceiling (`GITIT_CHAT_MAX_BUDGET`, default $3) caps the whole
+  thread, and the composer refuses to send once it is gone.
+- **History is trimmed, not unbounded.** The last `GITIT_CHAT_HISTORY` messages
+  are replayed each turn rather than resuming a CLI session, because a resumable
+  session would mean keeping the directory it is keyed to.
+
+---
+
 ## Quick start a branch
 
 Every branch has a **Quick start** button — on the branches list, on the code
@@ -514,6 +563,10 @@ a systemd unit, or a container.
 | `GITIT_RUN_TIMEOUT` | `1800` | seconds before a run is killed |
 | `GITIT_WORK_DIR` | `$DATA_DIR/work` | where run checkouts are built |
 | `GITIT_PREVIEW_DIR` | `$DATA_DIR/previews` | where preview checkouts are built |
+| `GITIT_CHAT_DIR` | `$DATA_DIR/chat` | where an Ask checkout is built |
+| `GITIT_CHAT_MAX_BUDGET` | `3.0` | USD ceiling for one whole conversation |
+| `GITIT_CHAT_TIMEOUT` | `300` | seconds before one answer is killed |
+| `GITIT_CHAT_HISTORY` | `20` | messages replayed to the model each turn |
 | `GITIT_PREVIEW_HOST` | `127.0.0.1` | what a previewed app binds |
 | `GITIT_PREVIEW_PORT_MIN` / `_MAX` | `8900` / `8949` | ports handed to previews |
 | `GITIT_PREVIEW_MAX` | `3` | previews one account may run at once |
@@ -573,6 +626,7 @@ backend/gitit/
   gitcmd.py       a thin wrapper around the git CLI
   worker.py       run execution — worktree, CLI, commit, cleanup
   pipeline.py     board mechanics the worker needs too — prompts, runs, handoff
+  chat.py         conversations — the status brief, the prompt, the turn
   roles.py        the role library, and the write scope the worker enforces
   roles/*.md      the shipped roles: spec, plan, implement, review, …
   routers/
@@ -580,6 +634,7 @@ backend/gitit/
     repos.py      repos, tree, blobs, commits, diffs
     issues.py     issues and pull requests
     boards.py     kanban — columns, cards, dispatch, claim
+    conversations.py  Ask — opening, sending, reading a conversation
     agents.py     agents, tokens, runs, audit
     roles.py      the role library (every write is human-only)
     git_http.py   git smart-HTTP so you can clone and push
