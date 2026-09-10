@@ -85,6 +85,31 @@ AGENT_GIT_EMAIL = os.environ.get("GITIT_AGENT_GIT_EMAIL", "agent@gitit.local")
 
 
 # --------------------------------------------------------------------------- #
+# chat — asking about a repository, rather than handing it work
+# --------------------------------------------------------------------------- #
+
+# Where a conversation's checkout is built. One per turn and removed after: the
+# reply is the product, so there is nothing to keep, and a directory that does
+# not persist cannot carry state from one question into the next.
+CHAT_DIR = Path(os.environ.get("GITIT_CHAT_DIR", DATA_DIR / "chat")).resolve()
+
+# What one whole conversation may spend, across every turn. The role's own
+# budget bounds a single answer; this is what bounds an afternoon of follow-ups,
+# and it is the reason a chat window is not an open tap.
+CHAT_MAX_BUDGET_USD = float(os.environ.get("GITIT_CHAT_MAX_BUDGET", "3.0"))
+
+# How much of the conversation is replayed to the model each turn. gitit carries
+# the history in the prompt rather than resuming the CLI's own session, because
+# a resumable session lives in a directory keyed to the checkout — and the
+# checkout is thrown away. Older turns fall off the front.
+CHAT_HISTORY_MESSAGES = int(os.environ.get("GITIT_CHAT_HISTORY", "20"))
+
+# How long one answer gets before it is killed, when its role sets no timeout
+# of its own. Shorter than a run's: somebody is sitting there waiting for this.
+CHAT_TIMEOUT_SECONDS = int(os.environ.get("GITIT_CHAT_TIMEOUT", "300"))
+
+
+# --------------------------------------------------------------------------- #
 # preview — runs a branch's own start command so you can look at the app
 # --------------------------------------------------------------------------- #
 
@@ -160,4 +185,5 @@ def ensure_dirs() -> None:
     REPOS_DIR.mkdir(parents=True, exist_ok=True)
     WORK_DIR.mkdir(parents=True, exist_ok=True)
     PREVIEW_DIR.mkdir(parents=True, exist_ok=True)
+    CHAT_DIR.mkdir(parents=True, exist_ok=True)
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)

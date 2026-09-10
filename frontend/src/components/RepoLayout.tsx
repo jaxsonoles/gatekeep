@@ -116,6 +116,7 @@ export function RepoLayout() {
           {!mine && data.can_quick_start && (
             <NavLink to={withRef(`${base}/preview`)}><Icon name="preview" /> Quick start</NavLink>
           )}
+          <NavLink to={`${base}/ask`}><Icon name="ask" /> Ask</NavLink>
           {mine && <>
             <NavLink to={withRef(`${base}/preview`)}><Icon name="preview" /> Preview</NavLink>
 

@@ -328,6 +328,57 @@ CREATE TABLE IF NOT EXISTS previews (
 CREATE INDEX IF NOT EXISTS idx_previews_repo ON previews(repo_id, id DESC);
 CREATE INDEX IF NOT EXISTS idx_previews_live ON previews(status);
 
+-- ---- conversations ---------------------------------------------------------
+-- Asking about a repository rather than handing it work. A run is one shot with
+-- a branch to show for it; a conversation is a back-and-forth that produces
+-- prose. Both drive the same CLI under the same role policy, and the split is
+-- deliberate: run_events is a log of what an agent did, and reducing a
+-- conversation to one would lose whose turn each message was.
+
+CREATE TABLE IF NOT EXISTS conversations (
+    id         INTEGER PRIMARY KEY,
+    repo_id    INTEGER NOT NULL REFERENCES repos(id) ON DELETE CASCADE,
+    number     INTEGER NOT NULL,
+    -- ask (a question about the repo) | plan (setting a new one up)
+    kind       TEXT NOT NULL DEFAULT 'ask',
+    title      TEXT NOT NULL DEFAULT '',
+    status     TEXT NOT NULL DEFAULT 'open',     -- open | closed
+    role_id    INTEGER REFERENCES agent_roles(id) ON DELETE SET NULL,
+    -- Snapshotted at the first turn, same contract as agent_runs.run_policy:
+    -- editing the role later must not rewrite what this conversation was
+    -- allowed to do.
+    run_policy TEXT NOT NULL DEFAULT '',
+    -- Running total across every turn. The per-turn ceiling is the role's; this
+    -- is what stops an afternoon of follow-ups from being unbounded.
+    cost_usd   REAL NOT NULL DEFAULT 0,
+    created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE (repo_id, number)
+);
+
+CREATE TABLE IF NOT EXISTS conversation_messages (
+    id              INTEGER PRIMARY KEY,
+    conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+    seq             INTEGER NOT NULL,
+    author_kind     TEXT NOT NULL DEFAULT 'user',   -- user | agent
+    author_id       INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    author_name     TEXT NOT NULL DEFAULT '',
+    body            TEXT NOT NULL DEFAULT '',
+    -- An agent's row is inserted empty and answered by a background thread, so
+    -- the page has something to show while it thinks. pending | done | failed
+    state           TEXT NOT NULL DEFAULT 'done',
+    detail          TEXT NOT NULL DEFAULT '',
+    cost_usd        REAL,
+    num_turns       INTEGER,
+    duration_ms     INTEGER,
+    created_at      TEXT NOT NULL,
+    UNIQUE (conversation_id, seq)
+);
+
+CREATE INDEX IF NOT EXISTS idx_conv_repo ON conversations(repo_id, id DESC);
+CREATE INDEX IF NOT EXISTS idx_conv_msgs ON conversation_messages(conversation_id, seq);
+
 CREATE INDEX IF NOT EXISTS idx_issues_repo   ON issues(repo_id, state);
 CREATE INDEX IF NOT EXISTS idx_pulls_repo    ON pulls(repo_id, state);
 CREATE INDEX IF NOT EXISTS idx_runs_agent    ON agent_runs(agent_id, created_at DESC);

@@ -10,13 +10,13 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import config, preview, roles as rolelib
+from . import chat, config, preview, roles as rolelib
 from .auth import hash_password, verify_password
 from .db import cursor, init_db, now
 from .gitcmd import GitError
 from .worker import Worker
-from .routers import (agents, auth, boards, git_http, issues, previews, repos,
-                      roles, users)
+from .routers import (agents, auth, boards, conversations, git_http, issues,
+                      previews, repos, roles, users)
 
 
 FRONTEND_DIST = config.ROOT / "frontend" / "dist"
@@ -85,6 +85,11 @@ async def lifespan(app: FastAPI):
     bootstrap_user()
     guard_exposure()
     seed_roles()
+    # Answers are produced on daemon threads, so none of them outlived the last
+    # process. Anything still pending is orphaned, whatever its timestamp says.
+    orphaned = chat.reconcile_pending()
+    if orphaned:
+        print(f"[gitit] failed {orphaned} unfinished answer(s) from a previous run")
     print(f"[gitit] data dir: {config.DATA_DIR}")
 
     worker = Worker() if config.WORKER_ENABLED else None
@@ -132,6 +137,7 @@ app.include_router(repos.router)
 
 app.include_router(issues.router)
 app.include_router(boards.router)
+app.include_router(conversations.router)
 app.include_router(agents.router)
 app.include_router(roles.router)
 app.include_router(git_http.router)
