@@ -3,21 +3,24 @@
 A local git forge built for developing with coding agents.
 
 gatekeep runs on your own machine and does three things a plain `git init --bare`
-doesn't: it gives you a **kanban board** to plan work on, it treats **agents as
-first-class accounts** with their own scoped credentials, and it **executes the
-work** — handing a card to an agent builds a throwaway worktree, drives Claude
-Code inside it, and brings the card back with a branch to review.
+doesn't: it gives you **issues and a board** to plan work on, it treats **agents
+as first-class accounts** with their own scoped credentials, and it **executes
+the work** — sending an issue to an agent builds a throwaway worktree, drives
+Claude Code inside it, has a second agent review the result, and brings it back
+as a pull request for you to merge.
 
 No API keys, no cloud, no new account: you sign in with your account on the
 server it runs on, and your agents run on that account's own Claude Code.
 
 ```
-  Backlog  →  Ready  →  In progress  →  Review  →  Done
-              ^^^^^     ^^^^^^^^^^^     ^^^^^^
-              agents    a run is        a branch is
-              pick up   in flight       waiting for you
-              from here
+  issue  →  spec (optional)  →  implement  →  review  →  pull request  →  you
+            posts a plan       writes the    approves     opened by      merge
+            on the issue       branch        or sends     gatekeep
+                                             it back
 ```
+
+You only ever need the **Issues** and **Pull requests** tabs. The board is
+where you watch it happen.
 
 ---
 
@@ -31,13 +34,14 @@ gatekeep makes each of those a real object:
 
 | The thing in your head | The thing in gatekeep |
 |---|---|
-| "next I should…" | a **card** on the board |
-| "go do this one" | a **run**, opened by dispatching the card |
+| "next I should…" | an **issue**, which is also a card on the board |
+| "go do this one" | a **run**, opened by sending the issue to a stage |
 | "what did it actually do?" | a **run log** of every tool call, streamed live |
-| "did I check it?" | a **branch** on the card, sitting in Review |
+| "is it any good?" | a **review**, posted on the issue by a second agent |
+| "did I check it?" | a **pull request**, opened only when the reviewer approved |
 | "what has it touched overall?" | the **audit log**, every write attributed |
 
-The board is the front door. Everything else hangs off a card.
+The issue is the front door. Everything else hangs off its card.
 
 ---
 
@@ -62,18 +66,24 @@ To keep it running on a server rather than in a terminal, see
 
 ### The loop
 
-1. **Add cards** to Backlog. The title is the ask; the body is the context the
-   agent gets — files to touch, constraints, what "done" means. It reaches the
-   agent fenced and labelled as data, not as instructions.
-2. **Assign an agent** to a card and drag it toward Ready.
-3. **Dispatch it.** That opens a run. The worker picks it up within a few
-   seconds.
-4. **Watch the run log.** Every tool call the agent makes streams into the card's
-   run, live.
-5. **Review the branch.** On success the card lands in Review with its branch
-   attached. Open a PR from it, or drag the card back to Ready to retry.
+1. **Open an issue.** The title is the ask; the body is what "done" looks like.
+   It lands in Backlog on the board as a card. The planner does the same when
+   you approve its first tasks. Everything the issue says reaches the agent
+   fenced and labelled as data, not as instructions.
+2. **Send it.** On the issue's page, press **Write a spec** for anything
+   bigger than a one-liner, or **Implement** to go straight to code. The card
+   moves to Ready (queued) and then In progress when the worker claims it.
+3. **A spec comes back on the issue** as a comment, and the card returns to
+   Backlog. Read it, edit the issue if it is wrong, press Implement.
+4. **An implement run is reviewed.** When it lands, gatekeep hands the branch to
+   your review agent. The review is posted on the issue. An explicit approve
+   opens a **pull request**; anything else sends the card back to Backlog with
+   the findings, which the next Implement run reads.
+5. **Merge the pull request.** The card moves to Done and the issue closes.
 
-A failed run hands the card back to Ready rather than stranding it in progress.
+Anything that does not succeed — a failed run, a failed check, a denied run, a
+closed pull — sends the card back to Backlog for you, with its branch kept.
+Nothing re-runs on its own.
 
 ---
 
@@ -94,8 +104,10 @@ them or write your own. A role carries three things:
   sonnet with a $1 cap; `implement` is the one that gets a real budget.
 - **A write scope** — `none`, `docs`, or `code`. This is the one that binds.
   gatekeep applies it when it stages the commit, not by asking the agent nicely, so
-  a spec agent that decides to implement the feature anyway still lands a branch
-  containing only its specification. Discarded paths are logged on the run.
+  a plan agent that decides to implement the feature anyway still lands a branch
+  containing only its plan. Discarded paths are logged on the run. `spec` and
+  `review` are `none`: their output is what they *say*, and gatekeep posts that on
+  the issue.
 
 Creating or editing a role is human-only, for the same reason minting a token
 is: a role decides what an agent may do, so an agent that could write one would
@@ -167,53 +179,48 @@ git clone http://agent:$TOKEN@127.0.0.1:8811/git/local/myrepo.git
 
 ---
 
-## Pipelines
+## The pipeline
 
-A column can run an agent by itself. Give it one, switch **auto-dispatch** on,
-and any card arriving there opens a run — whether the previous stage moved it or
-you dragged it. On success the card goes to the column's successor and that
-column's automation fires in turn.
+Every board has three stages, and the board's only setting is which agent runs
+each — **Pipeline**, top right of the board, owner-only.
 
 ```
-Backlog → Spec* → Plan* → Approved → Implement* → Review* → Done
-                          ^^^^^^^^
-                          no automation: the chain stops and waits for you
+issue → spec* → implement → review → pull request → you
+        ^^^^                ^^^^^^
+        optional            gatekeep's one hop on its own
 ```
 
-The gate before an expensive stage is not a special case. It is a column with
-the switch off. Dragging a card past it *is* the approval, because arrival is
-what triggers a column.
+- **spec** reads the code and posts a specification on the issue. It writes no
+  files and opens nothing. The card comes back to Backlog for you.
+- **implement** writes the change and its tests on the card's branch. When it
+  lands — and the repo's verify command passed — gatekeep hands the branch to
+  the review agent. With no review agent named, the pull request opens now.
+- **review** reads the diff and posts a verdict on the issue. The first line of
+  its report is `Verdict: approve` or `Verdict: request changes`. Only an
+  explicit approve opens the pull request; a hedged one ("ship with fixes"), a
+  request, or no verdict line at all sends the card back to Backlog with the
+  findings. The next Implement run reads them, on the same branch.
 
-Stages hand work along on the card's branch: the spec agent commits
-`docs/specs/card-12.md`, and the plan agent finds it in its worktree rather than
-re-deriving it. A card's branch belongs to the card, not to one run.
+The pull request is titled after the card, authored by the agent that wrote the
+branch, and carries that agent's own summary and the reviewer's report. One card
+has one branch, so it has one pull: a second pass updates it rather than
+opening another. Merging it moves the card to Done and closes the issue;
+closing it returns the card to Backlog.
 
-A column can also **open a pull request** when a card arrives. Set it on the
-column the chain stops at, and what waits for you is a diff rather than a branch
-name — titled after the card, authored by the agent that wrote the branch, with
-that agent's own summary in the body. One card has one branch, so it has one
-pull: a re-run updates it rather than opening another.
+**What bounds it.** The review handoff is the only run gatekeep opens without a
+person pressing something, it happens once per implement run, and the reviewer
+cannot write. Nothing loops: a rejected review waits for you. The role's write
+scope still applies at every stage, and a run only advances a card if the
+repository's verify command passed or was not set.
 
-**Off by default, and it stays that way until a human says otherwise.**
-Switching automation on is a human-only endpoint — deliberately not part of the
-general column PATCH, which needs only `board:write`, a scope agents hold. An
-agent that could set this could point a column at an implementing agent and
-grant itself an unattended loop.
-
-What bounds it:
-
-- Automation is off on every column of a new board.
-- A card may be handed on `GATEKEEP_MAX_AUTO_RUNS` times (6) before the chain stops
-  and says so in the audit log. Moving the card yourself resets the count.
-- A run only advances a card if the repo's verify command passed or was not set.
-  A failure holds the card where it is rather than handing a broken tree on.
-- The role's write scope still applies at every stage.
-
-Runs the pipeline opens are attributed to gatekeep itself, not to you and not to
-the previous agent. Nobody clicked anything, so claiming a person did would be
-false; attributing it to the agent would park it at the approval gate and stall
-every chain. The authority is real but it was granted earlier, when a human
-turned the column on — and that is in the audit log with their name on it.
+Naming a stage agent is a human-only endpoint — deliberately not part of the
+board or column PATCH, which need only `board:write`, a scope agents hold. An
+agent that could set it could name itself the reviewer of its own work. The
+handoff run is attributed to gatekeep itself, not to you and not to the previous
+agent: nobody clicked anything, so claiming a person did would be false, and
+attributing it to the agent would park it at the approval gate. The authority
+was granted earlier, when a person named the review agent — and that is in the
+audit log with their name on it.
 
 ---
 
@@ -239,7 +246,8 @@ When on, it polls for queued runs and, one at a time:
    the role's policy — its instructions, model, tool list and budget;
 3. streams each tool call into the run log;
 4. commits what the role's write scope allows onto the run's branch;
-5. moves the card to Review and deletes the worktree.
+5. hands the card on by its stage — a spec to the issue, an implement to the
+   reviewer, an approved review to a pull request — and deletes the worktree.
 
 ### What keeps this safe
 
@@ -312,8 +320,8 @@ message your phone over Telegram when:
 
 - **a run needs approval** — an agent queued one on a guarded repo, and nothing
   happens until somebody decides;
-- **work is ready for review** — a card landed in Review, or an agent opened a
-  pull request;
+- **work is ready for you** — a spec or a review landed on the issue, or a pull
+  request opened;
 - **a run failed** — it stopped, timed out, or the repository's check rejected it.
 
 Each message says which repository, which card, which agent, what happened and
@@ -854,7 +862,6 @@ a systemd unit, or a container.
 | `GATEKEEP_AGENT_CLI` | `claude` | the coding-agent binary |
 | `GATEKEEP_PERMISSION_MODE` | `acceptEdits` | passed to the CLI |
 | `GATEKEEP_RUN_MAX_BUDGET` | `5.0` | USD ceiling for a run whose role sets none |
-| `GATEKEEP_MAX_AUTO_RUNS` | `6` | automated runs one card may get before stopping |
 | `GATEKEEP_RUN_TIMEOUT` | `1800` | seconds before a run is killed |
 | `GATEKEEP_WORK_DIR` | `$DATA_DIR/work` | where run checkouts are built |
 | `GATEKEEP_PREVIEW_DIR` | `$DATA_DIR/previews` | where preview checkouts are built |

@@ -7,10 +7,10 @@ from pydantic import BaseModel, Field
 
 from .. import gitcmd
 from ..access import (check_participate, check_read, check_write, create_pull_row, git_dir,
-                      load_repo, next_number)
+                      load_repo)
 from ..auth import Actor, audit, current_actor, optional_actor
 from ..db import get_db, now, retry_on_conflict
-from ..pipeline import backlog_column, ensure_board, insert_card
+from ..pipeline import ensure_card, file_issue, settle_pull
 
 router = APIRouter(prefix="/api/repos/{owner}/{name}", tags=["issues"])
 
@@ -18,9 +18,11 @@ router = APIRouter(prefix="/api/repos/{owner}/{name}", tags=["issues"])
 class IssueBody(BaseModel):
     title: str = Field(min_length=1, max_length=250)
     body: str = Field(default="", max_length=20000)
-    # Planning the issue is a separate act from filing it, so it is opt-in and
-    # gated on board:write rather than riding along on issues:write.
-    add_to_board: bool = False
+    # None means "if you may": an owner's issue lands in Backlog, and so does an
+    # agent's when its token carries board:write. Putting work on the board is
+    # still a second write behind a second scope (rule 3) — issues:write alone
+    # files the issue and stops there, and asking for the card outright is a 403.
+    add_to_board: bool | None = None
 
 
 class IssuePatch(BaseModel):
@@ -47,6 +49,29 @@ def _row(r: sqlite3.Row) -> dict:
     return d
 
 
+def _cards_by_issue(conn: sqlite3.Connection, repo_id: int) -> dict[int, dict]:
+    """Where each issue's card is in the pipeline — enough for the Issues page
+    to show it without a trip to the board. Newest card wins if there are two."""
+    rows = conn.execute(
+        """SELECT c.id, c.issue_id, c.number, c.stage, c.branch, c.pull_number,
+                  c.run_id, c.agent_id, bc.role AS column_role, bc.name AS column_name,
+                  r.status AS run_status, r.verify_status, a.name AS agent_name,
+                  p.state AS pull_state
+           FROM cards c
+           JOIN boards b          ON b.id = c.board_id
+           JOIN board_columns bc  ON bc.id = c.column_id
+           LEFT JOIN agent_runs r ON r.id = c.run_id
+           LEFT JOIN agents a     ON a.id = c.agent_id
+           LEFT JOIN pulls p      ON p.repo_id = b.repo_id AND p.number = c.pull_number
+           WHERE b.repo_id=? AND c.issue_id IS NOT NULL ORDER BY c.id""",
+        (repo_id,)).fetchall()
+    out: dict[int, dict] = {}
+    for r in rows:
+        d = dict(r)
+        out[d.pop("issue_id")] = d
+    return out
+
+
 # --------------------------------------------------------------------------- #
 # issues
 # --------------------------------------------------------------------------- #
@@ -67,7 +92,13 @@ def list_issues(owner: str, name: str, state: str = Query(default="open"),
     counts = dict(conn.execute(
         "SELECT state, COUNT(*) FROM issues WHERE repo_id=? GROUP BY state",
         (repo["id"],)).fetchall())
-    return {"issues": [_row(r) for r in rows],
+    cards = _cards_by_issue(conn, repo["id"])
+    issues = []
+    for r in rows:
+        d = _row(r)
+        d["card"] = cards.get(r["id"])
+        issues.append(d)
+    return {"issues": issues,
             "counts": {"open": counts.get("open", 0), "closed": counts.get("closed", 0)}}
 
 
@@ -79,39 +110,24 @@ def create_issue(owner: str, name: str, body: IssueBody,
     repo = load_repo(conn, owner, name)
     if check_participate(repo, actor):
         check_write(repo, actor, "issues:write")
-        if body.add_to_board:
+        on_board = body.add_to_board
+        if on_board is None:
+            on_board = actor.kind == "user" or actor.can("board:write")
+        if on_board:
             check_write(repo, actor, "board:write")
     elif body.add_to_board:
         # Filing a bug is participation; putting work on someone else's board
         # is not.
         raise HTTPException(status_code=403, detail="not your board")
-    ts = now()
+    else:
+        on_board = False
 
-    number = next_number(conn, "issues", repo["id"])
-    cur = conn.execute(
-        """INSERT INTO issues (repo_id, number, title, body, state, author_id,
-                               author_kind, author_name, created_at, updated_at)
-           VALUES (?,?,?,?, 'open', ?,?,?,?,?)""",
-        (repo["id"], number, body.title, body.body,
-         actor.user_id if actor.kind == "user" else None,
-         actor.kind, actor.name, ts, ts),
-    )
-    audit(conn, actor, "issue.open", repo["id"], f"#{number} {body.title}")
-
-    card_number = None
-    if body.add_to_board:
-        board = ensure_board(conn, repo["id"])
-        col = backlog_column(conn, board["id"])
-        if col is None:
-            raise HTTPException(status_code=400, detail="board has no columns")
-        card = insert_card(conn, repo_id=repo["id"], board_id=board["id"],
-                           column_id=col["id"], title=body.title,
-                           body=body.body, actor=actor,
-                           issue_id=cur.lastrowid)
-        card_number = card["number"]
-
-    out = _row(conn.execute("SELECT * FROM issues WHERE id=?",
-                            (cur.lastrowid,)).fetchone())
+    try:
+        row, card_number = file_issue(conn, repo, actor, body.title, body.body,
+                                      on_board=on_board)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    out = _row(row)
     out["card_number"] = card_number
     return out
 
@@ -129,7 +145,28 @@ def get_issue(owner: str, name: str, number: int,
     comments = conn.execute(
         "SELECT * FROM issue_comments WHERE issue_id=? ORDER BY id",
         (row["id"],)).fetchall()
-    return {"issue": _row(row), "comments": [_row(c) for c in comments]}
+    issue = _row(row)
+    issue["card"] = _cards_by_issue(conn, repo["id"]).get(row["id"])
+    return {"issue": issue, "comments": [_row(c) for c in comments]}
+
+
+@router.post("/issues/{number}/card", status_code=201)
+def issue_to_board(owner: str, name: str, number: int,
+                   actor: Actor = Depends(current_actor),
+                   conn: sqlite3.Connection = Depends(get_db, scope="function")):
+    """Put an issue that was filed without a card — by a visitor, or by an agent
+    with only issues:write — onto the board. Idempotent."""
+    repo = load_repo(conn, owner, name)
+    check_write(repo, actor, "board:write")
+    row = conn.execute("SELECT * FROM issues WHERE repo_id=? AND number=?",
+                       (repo["id"], number)).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="issue not found")
+    try:
+        ensure_card(conn, repo, actor, row["id"], row["title"], row["body"])
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return _cards_by_issue(conn, repo["id"])[row["id"]]
 
 
 @router.patch("/issues/{number}")
@@ -283,6 +320,7 @@ def merge_pull(owner: str, name: str, number: int,
         (ts, ts, row["id"]))
     conn.execute("UPDATE repos SET updated_at=? WHERE id=?", (ts, repo["id"]))
     audit(conn, actor, "pull.merge", repo["id"], f"#{number} {head} -> {base}")
+    settle_pull(conn, repo, actor, row, "merged")
     return {"merged": True, "sha": head_sha}
 
 
@@ -304,4 +342,6 @@ def close_pull(owner: str, name: str, number: int, body: IssuePatch,
         conn.execute("UPDATE pulls SET state=?, updated_at=? WHERE id=?",
                      (body.state, now(), row["id"]))
         audit(conn, actor, f"pull.{body.state}", repo["id"], f"#{number}")
+        if body.state == "closed" and row["state"] == "open":
+            settle_pull(conn, repo, actor, row, "closed")
     return _row(conn.execute("SELECT * FROM pulls WHERE id=?", (row["id"],)).fetchone())

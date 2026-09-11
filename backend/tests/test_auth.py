@@ -190,7 +190,7 @@ class TestHumanOnlyControls:
     def test_agent_cannot_edit_a_role(self, user, agent_token, as_agent):
         token = agent_token(list(ALL_SCOPES))
         role = next(r for r in user.get("/api/roles").json()["roles"]
-                    if r["slug"] == "spec")
+                    if r["slug"] == "plan")
         res = user.patch(f"/api/roles/{role['id']}",
                          json={"write_scope": "code"}, headers=as_agent(token))
         assert res.status_code == 403

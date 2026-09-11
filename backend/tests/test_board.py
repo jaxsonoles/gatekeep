@@ -129,7 +129,8 @@ class TestDispatch:
         assert out["run"]["status"] == "queued"          # a human dispatched it
         assert out["run"]["card_id"] == card["id"]
         assert out["run"]["branch"].startswith("agent/card-1-add-a-contributing")
-        assert out["card"]["column_id"] == col(board, "doing")["id"]
+        # Queued, not in progress: the worker moves it on when it claims the run.
+        assert out["card"]["column_id"] == col(board, "ready")["id"]
 
     def test_the_task_carries_the_card_and_its_context(self, user, repo, agent, board):
         base = f"/api/repos/{repo['full_name']}/board"
@@ -267,8 +268,8 @@ class TestConcurrency:
 
 
 class TestIssueOntoBoard:
-    """Filing an issue can put it straight on the board, so planning does not
-    mean retyping the issue as a card."""
+    """Filing an issue puts it on the board: the card is the issue's shadow,
+    so planning never means retyping the issue as a card."""
 
     def _open(self, user, repo, **extra):
         res = user.post(f"/api/repos/{repo['full_name']}/issues",
@@ -276,11 +277,37 @@ class TestIssueOntoBoard:
         assert res.status_code == 201, res.text
         return res.json()
 
-    def test_plain_issue_makes_no_card(self, user, repo, board):
+    def test_an_owners_issue_lands_in_backlog_by_default(self, user, repo, board):
         issue = self._open(user, repo)
+        assert issue["card_number"] is not None
+        cards = user.get(f"/api/repos/{repo['full_name']}/board").json()["cards"]
+        assert len(cards) == 1
+        assert cards[0]["column_id"] == col(board, "backlog")["id"]
+
+    def test_opting_out_makes_no_card(self, user, repo, board):
+        issue = self._open(user, repo, add_to_board=False)
         assert issue["card_number"] is None
         cards = user.get(f"/api/repos/{repo['full_name']}/board").json()["cards"]
         assert cards == []
+
+    def test_an_issue_off_the_board_can_be_put_on_it_later(self, user, repo, board):
+        issue = self._open(user, repo, add_to_board=False)
+        path = f"/api/repos/{repo['full_name']}/issues/{issue['number']}/card"
+        first = user.post(path)
+        assert first.status_code == 201, first.text
+        again = user.post(path)
+        assert again.json()["number"] == first.json()["number"], "idempotent"
+        cards = user.get(f"/api/repos/{repo['full_name']}/board").json()["cards"]
+        assert len(cards) == 1
+
+    def test_the_issue_reports_its_cards_place(self, user, repo, board):
+        issue = self._open(user, repo)
+        listed = user.get(f"/api/repos/{repo['full_name']}/issues").json()["issues"][0]
+        assert listed["card"]["column_role"] == "backlog"
+        assert listed["card"]["stage"] == ""
+        detail = user.get(
+            f"/api/repos/{repo['full_name']}/issues/{issue['number']}").json()["issue"]
+        assert detail["card"]["number"] == issue["card_number"]
 
     def test_add_to_board_lands_a_card_in_backlog(self, user, repo, board):
         issue = self._open(user, repo, add_to_board=True)

@@ -220,7 +220,9 @@ CREATE TABLE IF NOT EXISTS agent_runs (
     -- filtered or joined on, so it stays one opaque column: what matters later
     -- is what this run was allowed to do, not what the role says today.
     -- '' means a run opened before roles existed; the worker treats it as none.
-    run_policy  TEXT NOT NULL DEFAULT ''
+    run_policy  TEXT NOT NULL DEFAULT '',
+    -- The card's stage when this run was opened: '' | spec | implement | review.
+    stage       TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS run_events (
@@ -253,6 +255,10 @@ CREATE TABLE IF NOT EXISTS boards (
     repo_id    INTEGER NOT NULL REFERENCES repos(id) ON DELETE CASCADE,
     name       TEXT NOT NULL DEFAULT 'Development',
     created_at TEXT NOT NULL,
+    -- The pipeline: which agent each stage runs. Human-set, never by a scope.
+    spec_agent_id      INTEGER REFERENCES agents(id) ON DELETE SET NULL,
+    implement_agent_id INTEGER REFERENCES agents(id) ON DELETE SET NULL,
+    review_agent_id    INTEGER REFERENCES agents(id) ON DELETE SET NULL,
     UNIQUE (repo_id, name)
 );
 
@@ -288,6 +294,9 @@ CREATE TABLE IF NOT EXISTS cards (
     -- Capped, and reset whenever a human touches the card: the cap is what
     -- stops a misconfigured board from looping a card forever.
     auto_runs   INTEGER NOT NULL DEFAULT 0,
+    -- The last stage this card was sent to: '' | spec | implement | review.
+    -- Written by gatekeep from what a run did, never edited by hand.
+    stage       TEXT NOT NULL DEFAULT '',
     created_at  TEXT NOT NULL,
     updated_at  TEXT NOT NULL,
     UNIQUE (board_id, number)
@@ -590,6 +599,11 @@ MIGRATIONS: tuple[tuple[str, str, str], ...] = (
     ("conversation_messages", "proposal", "TEXT NOT NULL DEFAULT ''"),
     ("conversation_messages", "proposal_state", "TEXT NOT NULL DEFAULT ''"),
     ("users", "os_user", "TEXT"),
+    ("boards", "spec_agent_id", "INTEGER REFERENCES agents(id) ON DELETE SET NULL"),
+    ("boards", "implement_agent_id", "INTEGER REFERENCES agents(id) ON DELETE SET NULL"),
+    ("boards", "review_agent_id", "INTEGER REFERENCES agents(id) ON DELETE SET NULL"),
+    ("cards", "stage", "TEXT NOT NULL DEFAULT ''"),
+    ("agent_runs", "stage", "TEXT NOT NULL DEFAULT ''"),
 )
 
 # Indexes over migrated columns. They cannot live in SCHEMA, which runs before

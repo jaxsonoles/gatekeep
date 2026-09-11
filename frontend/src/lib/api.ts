@@ -228,12 +228,23 @@ export interface Blob {
 
 export interface Author { kind: string; name: string; id: number | null }
 
+/** Where an issue's card is in the pipeline, as the Issues page shows it. */
+export interface IssueCard {
+  id: number; number: number; stage: Stage; branch: string
+  pull_number: number | null; pull_state: string | null
+  run_id: number | null; run_status: string | null; verify_status: VerifyStatus | null
+  agent_id: number | null; agent_name: string | null
+  column_role: ColumnRole; column_name: string
+}
+
 export interface Issue {
   id: number; repo_id: number; number: number
   title: string; body: string; state: string
   author: Author; created_at: string; updated_at: string; closed_at: string | null
   /** Set only on create, and only when the issue was put on the board. */
   card_number?: number | null
+  /** Null when the issue has no card — filed by a visitor, or off the board. */
+  card?: IssueCard | null
 }
 
 export interface Pull extends Issue {
@@ -313,6 +324,8 @@ export interface Run {
   verify_status: VerifyStatus
   verify_exit_code: number | null
   role_id: number | null
+  /** The card's stage when this run was opened; '' for a run with none. */
+  stage?: Stage
   /** The policy this run was executed under, snapshotted as JSON at dispatch. */
   run_policy: string
   /** What the run cost, as the CLI reported it. null is "not reported" — an
@@ -400,20 +413,24 @@ export interface PreviewSuggestions {
 
 /* ---------- kanban ---------- */
 
-export interface Board { id: number; repo_id: number; name: string; created_at: string }
+/** What a card can be sent to. Spec and implement are a person's choice;
+ *  review is the one hop gatekeep makes on its own. '' is a run with no stage. */
+export type Stage = '' | 'spec' | 'implement' | 'review'
+export const STAGES: Exclude<Stage, ''>[] = ['spec', 'implement', 'review']
+
+export interface Board {
+  id: number; repo_id: number; name: string; created_at: string
+  /** The pipeline: which agent each stage runs. Human-set. */
+  spec_agent_id: number | null
+  implement_agent_id: number | null
+  review_agent_id: number | null
+}
 
 export type ColumnRole = 'backlog' | 'ready' | 'doing' | 'review' | 'done' | 'plain'
 
 export interface BoardColumn {
   id: number; board_id: number; name: string
   position: number; role: ColumnRole; wip_limit: number; created_at: string
-  /** The agent a card arriving here is handed to, when auto_dispatch is on. */
-  agent_id: number | null
-  auto_dispatch: number
-  /** Where a successful run sends the card. Null means the next column along. */
-  on_success_column_id: number | null
-  /** Open a pull for the card's branch when it arrives here. */
-  open_pull: number
 }
 
 export interface Card {
@@ -421,15 +438,14 @@ export interface Card {
   title: string; body: string; position: number
   agent_id: number | null; issue_id: number | null; run_id: number | null
   pull_number: number | null; branch: string
+  /** The last stage this card was sent to. Written by gatekeep, never by hand. */
+  stage: Stage
   author: Author; created_at: string; updated_at: string
   agent_name: string | null
   run_status: string | null
   verify_status: VerifyStatus | null
   issue_number: number | null
   issue_state: string | null
-  /** Runs automation has handed this card, capped server-side. Reset whenever
-   *  a person moves it. */
-  auto_runs: number
   pull_state: string | null
 }
 

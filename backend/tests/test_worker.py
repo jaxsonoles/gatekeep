@@ -250,9 +250,10 @@ class TestExecute:
         assert detail["run"]["exit_code"] == 3
 
         board = user.get(f"/api/repos/{repo['full_name']}/board").json()
-        ready = next(c for c in board["columns"] if c["role"] == "ready")
+        backlog = next(c for c in board["columns"] if c["role"] == "backlog")
         moved = next(c for c in board["cards"] if c["number"] == card["number"])
-        assert moved["column_id"] == ready["id"], "a failed run hands the card back"
+        assert moved["column_id"] == backlog["id"], \
+            "a failed run hands the card back to a person, not to the queue"
 
     def test_a_run_that_changes_nothing_still_succeeds(
             self, user, repo, agent, tmp_path, monkeypatch):
@@ -315,8 +316,8 @@ class TestVerifyGate:
         assert detail["verify_exit_code"] == 7
         # The CLI itself succeeded: exit_code stays the agent's, never verify's.
         assert detail["exit_code"] == 0
-        assert self._role_of(user, repo, card) == "doing", \
-            "a rejected card must not go back to the agent pickup queue"
+        assert self._role_of(user, repo, card) == "backlog", \
+            "a rejected card waits for a person; 'ready' would mean it is queued"
 
     def test_a_rejected_branch_is_still_there_to_look_at(
             self, user, repo, agent, stub_cli):
@@ -369,8 +370,8 @@ class TestVerifyGate:
         assert detail["status"] == "failed"
         assert detail["exit_code"] == 3
         assert detail["verify_status"] == "", "verify was never reached"
-        assert self._role_of(user, repo, card) == "ready", \
-            "the work never happened, so the card is genuinely free again"
+        assert self._role_of(user, repo, card) == "backlog", \
+            "the work never happened, so the card is back with the person"
 
     def test_the_check_runs_inside_the_worktree(self, user, repo, agent, stub_cli):
         """STUB.md exists only in the run's worktree, nowhere else."""
@@ -407,7 +408,7 @@ class TestVerifyGate:
         assert detail["status"] == "failed"
         assert detail["verify_status"] == "timeout"
         assert detail["verify_exit_code"] == 124
-        assert self._role_of(user, repo, card) == "doing"
+        assert self._role_of(user, repo, card) == "backlog"
         assert elapsed < 15, (
             f"took {elapsed:.1f}s — the process group was not killed, "
             "only the shell was")
@@ -501,7 +502,7 @@ class TestVerifyGate:
         detail = user.get(f"/api/runs/{run['id']}").json()["run"]
         assert detail["status"] == "failed"
         assert "disk fell over" in detail["summary"]
-        assert self._role_of(user, repo, card) == "doing"
+        assert self._role_of(user, repo, card) == "backlog"
 
 
 

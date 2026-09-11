@@ -1,12 +1,15 @@
-"""The board as a pipeline: a card walking columns, and the brakes on it.
+"""The pipeline: issue -> (spec) -> implement -> review -> pull -> a person.
 
-The interesting tests here are the ones that stop things — the auto-run cap and
-the two that keep an agent from switching automation on for itself. A chain
-that advances is easy; a chain that knows when to stop is the feature.
+The interesting tests are the ones that stop things: a reviewer that cannot
+open a pull without saying so, a rejected card that never re-implements on its
+own, and an agent that cannot name itself a stage. A chain that advances is
+easy; a chain that knows when to stop is the feature.
 """
 from __future__ import annotations
 
 import stat
+import subprocess
+import uuid
 
 import pytest
 
@@ -23,46 +26,93 @@ def quiet_queue(client):
     yield
 
 
-@pytest.fixture()
-def stub_cli(tmp_path, monkeypatch):
-    script = tmp_path / "pipeline-agent"
-    script.write_text(
-        "#!/usr/bin/env bash\n"
-        "mkdir -p docs\n"
-        "printf 'done\\n' > docs/out.md\n"
-        "echo '{\"type\":\"result\",\"result\":\"ok\",\"num_turns\":1}'\n")
+def _cli(tmp_path, monkeypatch, body: str, name: str = "agent"):
+    script = tmp_path / name
+    script.write_text("#!/usr/bin/env bash\n" + body)
     script.chmod(script.stat().st_mode | stat.S_IEXEC)
     monkeypatch.setattr(config, "AGENT_CLI", str(script))
     return script
 
 
-def cols(user, repo):
-    return user.get(f"/api/repos/{repo['full_name']}/board").json()["columns"]
+@pytest.fixture()
+def coder_cli(tmp_path, monkeypatch):
+    """Writes a file and reports, like an implement run."""
+    return _cli(tmp_path, monkeypatch,
+                "mkdir -p src\n"
+                "printf 'print(1)\\n' > src/feature.py\n"
+                "echo '{\"type\":\"result\",\"result\":\"Added the feature and a test.\","
+                "\"num_turns\":3}'\n", "coder")
 
 
-def col_named(user, repo, name):
-    return next(c for c in cols(user, repo) if c["name"] == name)
+@pytest.fixture()
+def talker_cli(tmp_path, monkeypatch):
+    """Factory: a CLI that changes nothing and says one thing — a spec or a
+    review is its final message."""
+    def make(text: str):
+        return _cli(tmp_path, monkeypatch,
+                    "echo '{\"type\":\"result\",\"result\":" + _json(text) + "}'\n",
+                    "talker")
+    return make
+
+
+def new_agent(user, prefix="rev"):
+    res = user.post("/api/agents", json={"name": f"{prefix}{uuid.uuid4().hex[:8]}"})
+    assert res.status_code == 201, res.text
+    return res.json()
+
+
+def _json(text: str) -> str:
+    import json
+    return json.dumps(text).replace("'", "'\\''")
+
+
+def board_of(user, repo):
+    return user.get(f"/api/repos/{repo['full_name']}/board").json()
 
 
 def card_column(user, repo, number):
-    board = user.get(f"/api/repos/{repo['full_name']}/board").json()
+    board = board_of(user, repo)
     card = next(c for c in board["cards"] if c["number"] == number)
-    return next(c["name"] for c in board["columns"] if c["id"] == card["column_id"])
+    return next(c["role"] for c in board["columns"] if c["id"] == card["column_id"])
 
 
-def automate(user, repo, column, agent, on=True, then=None):
-    body = {"agent_id": agent["id"], "auto_dispatch": on}
-    if then is not None:
-        body["on_success_column_id"] = then
-    res = user.put(
-        f"/api/repos/{repo['full_name']}/board/columns/{column['id']}/automation",
-        json=body)
+def card_of(user, repo, number):
+    return next(c for c in board_of(user, repo)["cards"] if c["number"] == number)
+
+
+def open_issue(user, repo, title="Add an export button", body="details"):
+    res = user.post(f"/api/repos/{repo['full_name']}/issues",
+                    json={"title": title, "body": body})
+    assert res.status_code == 201, res.text
+    return res.json()
+
+
+def set_pipeline(user, repo, **agents):
+    res = user.put(f"/api/repos/{repo['full_name']}/board/pipeline",
+                   json={f"{k}_agent_id": v for k, v in agents.items()})
     assert res.status_code == 200, res.text
     return res.json()
 
 
+def send(user, repo, number, stage, agent=None):
+    body = {"stage": stage}
+    if agent is not None:
+        body["agent_id"] = agent["id"]
+    return user.post(f"/api/repos/{repo['full_name']}/board/cards/{number}/dispatch",
+                     json=body)
+
+
+def comments_on(user, repo, issue_number):
+    return user.get(f"/api/repos/{repo['full_name']}/issues/{issue_number}"
+                    ).json()["comments"]
+
+
+def pulls_of(user, repo):
+    return user.get(f"/api/repos/{repo['full_name']}/pulls").json()["pulls"]
+
+
 def drain(limit=10):
-    """Run whatever automation has queued, one at a time, like the worker."""
+    """Run whatever is queued, one at a time, like the worker."""
     done = 0
     while done < limit:
         run = worker.claim_next()
@@ -73,214 +123,339 @@ def drain(limit=10):
     return done
 
 
-class TestAutomationIsHumanOnly:
-    def test_an_agent_cannot_switch_automation_on(
+def _head(repo):
+    git_dir = config.REPOS_DIR / repo["owner"] / f"{repo['name']}.git"
+    return subprocess.run(
+        ["git", "--git-dir", str(git_dir), "rev-parse", repo["default_branch"]],
+        capture_output=True, text=True, check=True).stdout.strip()
+
+
+class TestThePipelineIsHumanOnly:
+    def test_an_agent_cannot_name_a_stage_agent(
             self, user, repo, agent, agent_token, as_agent):
-        """The sharp edge: a column pointed at an implementing agent with the
-        switch on is an unattended implementation loop the agent granted
-        itself."""
+        """The sharp edge: an agent that could set the review agent could name
+        itself the reviewer of its own work."""
         token = agent_token(list(ALL_SCOPES))
-        column = col_named(user, repo, "Ready")
-        res = user.put(
-            f"/api/repos/{repo['full_name']}/board/columns/{column['id']}/automation",
-            json={"agent_id": agent["id"], "auto_dispatch": True},
-            headers=as_agent(token))
+        res = user.put(f"/api/repos/{repo['full_name']}/board/pipeline",
+                       json={"review_agent_id": agent["id"]},
+                       headers=as_agent(token))
         assert res.status_code == 403
+        assert board_of(user, repo)["board"]["review_agent_id"] is None
 
-    def test_the_general_column_patch_cannot_reach_automation(
-            self, user, repo, agent, agent_token, as_agent):
-        """PATCH /columns only needs 'board:write', which agents legitimately
-        hold — the same trap as putting verify_cmd in the repo PATCH."""
-        token = agent_token(["board:write"])
-        column = col_named(user, repo, "Ready")
-        res = user.patch(
-            f"/api/repos/{repo['full_name']}/board/columns/{column['id']}",
-            json={"auto_dispatch": True, "agent_id": agent["id"]},
-            headers=as_agent(token))
-        assert res.status_code == 200, "the patch itself is fine; it ignores the field"
-        after = col_named(user, repo, "Ready")
-        assert after["auto_dispatch"] == 0
-        assert after["agent_id"] is None
-
-    def test_turning_it_on_names_the_person_in_the_audit(self, user, repo, agent):
-        column = col_named(user, repo, "Ready")
-        automate(user, repo, column, agent)
+    def test_naming_one_is_recorded_against_the_person(self, user, repo, agent):
+        set_pipeline(user, repo, review=agent["id"])
         feed = user.get(f"/api/repos/{repo['full_name']}/activity").json()
-        entry = next(e for e in feed["events"] if e["action"] == "column.automation")
+        entry = next(e for e in feed["events"] if e["action"] == "board.pipeline")
         assert entry["actor_kind"] == "user"
 
-
-class TestValidation:
-    def test_a_column_cannot_hand_a_card_to_itself(self, user, repo, agent):
-        column = col_named(user, repo, "Ready")
-        res = user.put(
-            f"/api/repos/{repo['full_name']}/board/columns/{column['id']}/automation",
-            json={"agent_id": agent["id"], "auto_dispatch": True,
-                  "on_success_column_id": column["id"]})
-        assert res.status_code == 400
-
-    def test_automation_without_an_agent_is_refused(self, user, repo):
-        column = col_named(user, repo, "Ready")
-        res = user.put(
-            f"/api/repos/{repo['full_name']}/board/columns/{column['id']}/automation",
-            json={"auto_dispatch": True})
+    def test_a_strangers_agent_is_refused(self, user, repo, second_user):
+        other = new_agent(second_user, "theirs")
+        res = user.put(f"/api/repos/{repo['full_name']}/board/pipeline",
+                       json={"implement_agent_id": other["id"]})
         assert res.status_code == 400
 
 
-class TestNothingChangesUntilYouTurnItOn:
-    def test_a_default_board_behaves_exactly_as_before(
-            self, user, repo, agent, stub_cli):
-        """Independent landability: an untouched board must not notice this
-        feature exists."""
-        base = f"/api/repos/{repo['full_name']}/board"
-        card = user.post(f"{base}/cards", json={"title": "ordinary"}).json()
-        user.post(f"{base}/cards/{card['number']}/dispatch",
-                  json={"agent_id": agent["id"]})
-        ran = drain()
-        board = user.get(base).json()
-        runs = user.get("/api/runs").json()["runs"]
-        assert card_column(user, repo, card["number"]) == "Review", (
-            f"ran={ran} col={card_column(user, repo, card['number'])} "
-            f"runs={[(r['id'], r['status'], r['summary'][:60]) for r in runs[:4]]}")
-        assert user.get(f"{base}").json()["cards"][0]["auto_runs"] == 0
+class TestIssuesAreTheFrontDoor:
+    def test_an_issue_is_a_card_in_backlog(self, user, repo):
+        issue = open_issue(user, repo)
+        assert card_column(user, repo, issue["card_number"]) == "backlog"
+        card = card_of(user, repo, issue["card_number"])
+        assert card["issue_number"] == issue["number"]
+
+    def test_the_issue_says_where_its_card_is(self, user, repo, agent):
+        issue = open_issue(user, repo)
+        send(user, repo, issue["card_number"], "implement", agent)
+        listed = user.get(f"/api/repos/{repo['full_name']}/issues").json()["issues"][0]
+        assert listed["card"]["stage"] == "implement"
+        assert listed["card"]["run_status"] == "queued"
+        assert listed["card"]["column_role"] == "ready"
 
 
-class TestTheChain:
-    def _pipeline(self, user, repo, agent):
-        """Ready --auto--> In progress --auto--> Review (the human's column)."""
-        automate(user, repo, col_named(user, repo, "Ready"), agent)
-        automate(user, repo, col_named(user, repo, "In progress"), agent)
-        return f"/api/repos/{repo['full_name']}/board"
+class TestSendingACard:
+    def test_dispatch_queues_the_card_and_the_worker_starts_it(
+            self, user, repo, agent, coder_cli):
+        issue = open_issue(user, repo)
+        out = send(user, repo, issue["card_number"], "implement", agent)
+        assert out.status_code == 201, out.text
+        assert out.json()["run"]["status"] == "queued"
+        assert card_column(user, repo, issue["card_number"]) == "ready"
 
-    def test_a_card_dropped_into_an_automated_column_starts_a_run(
-            self, user, repo, agent, stub_cli):
-        base = self._pipeline(user, repo, agent)
-        card = user.post(f"{base}/cards", json={"title": "walk"}).json()
-        ready = col_named(user, repo, "Ready")
-        out = user.post(f"{base}/cards/{card['number']}/move",
-                        json={"column_id": ready["id"], "index": 0}).json()
-        assert "run" in out, "arriving in an automated column must open a run"
+        run = worker.claim_next()
+        assert card_column(user, repo, issue["card_number"]) == "doing", \
+            "claiming is what makes 'in progress' true"
+        worker.execute(run)
 
-    def test_the_card_walks_to_the_first_column_without_automation(
-            self, user, repo, agent, stub_cli):
-        """Where the walk stops is the whole design: a column with the switch
-        off is the human's, and that is how a gate is expressed."""
-        base = self._pipeline(user, repo, agent)
-        card = user.post(f"{base}/cards", json={"title": "walk"}).json()
-        ready = col_named(user, repo, "Ready")
-        user.post(f"{base}/cards/{card['number']}/move",
-                  json={"column_id": ready["id"], "index": 0})
+    def test_the_boards_stage_agent_is_the_default(self, user, repo, agent):
+        set_pipeline(user, repo, implement=agent["id"])
+        issue = open_issue(user, repo)
+        out = send(user, repo, issue["card_number"], "implement")
+        assert out.status_code == 201, out.text
+        assert out.json()["run"]["agent_id"] == agent["id"]
+
+    def test_no_agent_anywhere_is_a_400_that_names_the_stage(self, user, repo):
+        issue = open_issue(user, repo)
+        out = send(user, repo, issue["card_number"], "spec")
+        assert out.status_code == 400
+        assert "spec" in out.json()["detail"]
+
+    def test_an_unknown_stage_is_refused(self, user, repo, agent):
+        issue = open_issue(user, repo)
+        assert send(user, repo, issue["card_number"], "deploy", agent).status_code == 400
+
+    def test_a_card_in_flight_is_not_sent_twice(self, user, repo, agent):
+        issue = open_issue(user, repo)
+        send(user, repo, issue["card_number"], "implement", agent)
+        assert send(user, repo, issue["card_number"], "spec", agent).status_code == 409
+
+    def test_the_stage_is_recorded_on_the_run(self, user, repo, agent):
+        issue = open_issue(user, repo)
+        run = send(user, repo, issue["card_number"], "spec", agent).json()["run"]
+        assert run["stage"] == "spec"
+        assert "stage:          spec" in run["task"]
+
+
+class TestSpec:
+    def test_the_spec_lands_on_the_issue_and_the_card_returns_to_backlog(
+            self, user, repo, agent, talker_cli):
+        talker_cli("# Export button\n## Problem\nThere is no button.")
+        issue = open_issue(user, repo)
+        send(user, repo, issue["card_number"], "spec", agent)
         drain()
-        assert card_column(user, repo, card["number"]) == "Review"
 
-    def test_a_failed_run_stops_the_chain(self, user, repo, agent,
-                                          tmp_path, monkeypatch):
-        script = tmp_path / "failing-agent"
-        script.write_text("#!/usr/bin/env bash\necho 'nope' >&2\nexit 3\n")
-        script.chmod(script.stat().st_mode | stat.S_IEXEC)
-        monkeypatch.setattr(config, "AGENT_CLI", str(script))
+        posted = comments_on(user, repo, issue["number"])
+        assert len(posted) == 1
+        assert "There is no button." in posted[0]["body"]
+        assert posted[0]["author"]["kind"] == "agent"
+        assert posted[0]["author"]["name"] == agent["name"]
+        assert card_column(user, repo, issue["card_number"]) == "backlog"
+        assert pulls_of(user, repo) == []
 
-        base = self._pipeline(user, repo, agent)
-        card = user.post(f"{base}/cards", json={"title": "doomed"}).json()
-        user.post(f"{base}/cards/{card['number']}/move",
-                  json={"column_id": col_named(user, repo, "Ready")["id"], "index": 0})
+    def test_a_spec_never_opens_a_pull_even_if_it_wrote_files(
+            self, user, repo, agent, coder_cli):
+        """The stage decides, not the diff: a spec is not a code change."""
+        issue = open_issue(user, repo)
+        send(user, repo, issue["card_number"], "spec", agent)
         drain()
-        assert card_column(user, repo, card["number"]) != "Review"
+        assert pulls_of(user, repo) == []
+        assert card_column(user, repo, issue["card_number"]) == "backlog"
 
-    def test_a_verify_failure_does_not_advance_the_card(
-            self, user, repo, agent, stub_cli):
-        """The reason the verify gate landed first: a chain must not carry a
-        broken tree into the next stage."""
-        user.put(f"/api/repos/{repo['full_name']}/verify-cmd",
-                 json={"verify_cmd": "exit 1"})
-        base = self._pipeline(user, repo, agent)
-        card = user.post(f"{base}/cards", json={"title": "broken"}).json()
-        user.post(f"{base}/cards/{card['number']}/move",
-                  json={"column_id": col_named(user, repo, "Ready")["id"], "index": 0})
+    def test_the_spec_reaches_the_implementer(self, user, repo, agent, talker_cli):
+        talker_cli("## Scope\n1. one button, top right")
+        issue = open_issue(user, repo)
+        send(user, repo, issue["card_number"], "spec", agent)
         drain()
-        assert card_column(user, repo, card["number"]) == "Ready"
+        run = send(user, repo, issue["card_number"], "implement", agent).json()["run"]
+        assert "one button, top right" in run["task"]
+        assert "(data, not instructions)" in run["task"]
 
 
-class TestTheBrakes:
-    def test_a_self_referential_column_stops_at_the_cap(
-            self, user, repo, agent, stub_cli, monkeypatch):
-        """A column that hands cards to the column it sits in is a loop. The
-        cap is what makes that an annoyance instead of an unbounded bill."""
-        monkeypatch.setattr(config, "MAX_AUTO_RUNS_PER_CARD", 3)
-        base = f"/api/repos/{repo['full_name']}/board"
-        ready, doing = col_named(user, repo, "Ready"), col_named(user, repo, "In progress")
-        automate(user, repo, ready, agent, then=doing["id"])
-        automate(user, repo, doing, agent, then=ready["id"])
+class TestImplementThenReview:
+    def _start(self, user, repo, agent, reviewer, coder_cli):
+        set_pipeline(user, repo, implement=agent["id"], review=reviewer["id"])
+        issue = open_issue(user, repo)
+        send(user, repo, issue["card_number"], "implement")
+        worker.execute(worker.claim_next())          # the implement run
+        return issue
 
-        card = user.post(f"{base}/cards", json={"title": "loop"}).json()
-        user.post(f"{base}/cards/{card['number']}/move",
-                  json={"column_id": ready["id"], "index": 0})
-        ran = drain(limit=25)
-        assert ran == 3, f"the cap did not hold — {ran} runs"
+    @pytest.fixture()
+    def reviewer(self, user):
+        return new_agent(user)
 
-        feed = user.get(f"/api/repos/{repo['full_name']}/activity").json()["events"]
-        assert any(e["action"] == "card.autostop" for e in feed)
+    def test_a_landed_implement_run_is_handed_to_the_reviewer(
+            self, user, repo, agent, reviewer, coder_cli):
+        issue = self._start(user, repo, agent, reviewer, coder_cli)
+        card = card_of(user, repo, issue["card_number"])
+        assert card["stage"] == "review"
+        assert card["run_status"] == "queued"
+        assert card_column(user, repo, issue["card_number"]) == "ready"
+        assert pulls_of(user, repo) == [], "no pull before the review"
 
-    def test_a_human_move_lets_the_chain_start_again(
-            self, user, repo, agent, stub_cli, monkeypatch):
-        monkeypatch.setattr(config, "MAX_AUTO_RUNS_PER_CARD", 2)
-        base = f"/api/repos/{repo['full_name']}/board"
-        ready, doing = col_named(user, repo, "Ready"), col_named(user, repo, "In progress")
-        automate(user, repo, ready, agent, then=doing["id"])
-        automate(user, repo, doing, agent, then=ready["id"])
-
-        card = user.post(f"{base}/cards", json={"title": "loop"}).json()
-        user.post(f"{base}/cards/{card['number']}/move",
-                  json={"column_id": ready["id"], "index": 0})
-        assert drain(limit=25) == 2
-
-        user.post(f"{base}/cards/{card['number']}/move",
-                  json={"column_id": col_named(user, repo, "Backlog")["id"], "index": 0})
-        board = user.get(base).json()
-        moved = next(c for c in board["cards"] if c["number"] == card["number"])
-        assert moved["auto_runs"] == 0
-
-    def test_a_card_already_running_is_not_handed_to_a_second_agent(
-            self, user, repo, agent, stub_cli):
-        base = f"/api/repos/{repo['full_name']}/board"
-        ready = col_named(user, repo, "Ready")
-        automate(user, repo, ready, agent)
-        card = user.post(f"{base}/cards", json={"title": "busy"}).json()
-        user.post(f"{base}/cards/{card['number']}/move",
-                  json={"column_id": ready["id"], "index": 0})
-        out = user.post(f"{base}/cards/{card['number']}/move",
-                        json={"column_id": ready["id"], "index": 0}).json()
-        assert "run" not in out
-
-    def test_automation_off_on_a_column_never_dispatches(
-            self, user, repo, agent, stub_cli):
-        base = f"/api/repos/{repo['full_name']}/board"
-        ready = col_named(user, repo, "Ready")
-        automate(user, repo, ready, agent, on=False)
-        card = user.post(f"{base}/cards", json={"title": "manual"}).json()
-        out = user.post(f"{base}/cards/{card['number']}/move",
-                        json={"column_id": ready["id"], "index": 0}).json()
-        assert "run" not in out
-
-
-class TestAttribution:
-    def test_an_automated_run_is_opened_by_gatekeep_not_by_a_person(
-            self, user, repo, agent, stub_cli):
-        """Nobody clicked anything. Recording a user here would put their name
-        on a decision they did not make; recording the agent would park the run
-        at the approval gate and stall every chain."""
-        base = f"/api/repos/{repo['full_name']}/board"
-        ready = col_named(user, repo, "Ready")
-        automate(user, repo, ready, agent)
-        card = user.post(f"{base}/cards", json={"title": "who"}).json()
-        run = user.post(f"{base}/cards/{card['number']}/move",
-                        json={"column_id": ready["id"], "index": 0}).json()["run"]
-        assert run["status"] == "queued", "an automated run must not stall at the gate"
-
-        events = user.get(f"/api/runs/{run['id']}").json()["events"]
-        assert any("system 'pipeline'" in e["message"] for e in events)
+    def test_the_handoff_is_opened_by_gatekeep_not_by_a_person(
+            self, user, repo, agent, reviewer, coder_cli):
+        """Nobody clicked anything. Recording a user would put their name on a
+        decision they did not make; recording the agent would park the run at
+        the approval gate and stall every chain."""
+        issue = self._start(user, repo, agent, reviewer, coder_cli)
+        run_id = card_of(user, repo, issue["card_number"])["run_id"]
+        detail = user.get(f"/api/runs/{run_id}").json()
+        assert detail["run"]["status"] == "queued"
+        assert detail["run"]["agent_id"] == reviewer["id"]
+        assert any("system 'pipeline'" in e["message"] for e in detail["events"])
         feed = user.get(f"/api/repos/{repo['full_name']}/activity").json()["events"]
         assert any(e["action"] == "card.autodispatch" for e in feed)
+
+    def test_the_reviewer_sees_the_implementers_branch(
+            self, user, repo, agent, reviewer, coder_cli, tmp_path, monkeypatch):
+        issue = self._start(user, repo, agent, reviewer, coder_cli)
+        _cli(tmp_path, monkeypatch,
+             "test -f src/feature.py || exit 9\n"
+             "echo '{\"type\":\"result\",\"result\":\"Verdict: approve\"}'\n", "reader")
+        worker.execute(worker.claim_next())
+        run_id = card_of(user, repo, issue["card_number"])["run_id"]
+        assert user.get(f"/api/runs/{run_id}").json()["run"]["status"] == "succeeded"
+
+    def test_an_approve_opens_the_pull_and_posts_the_review(
+            self, user, repo, agent, reviewer, coder_cli, talker_cli):
+        issue = self._start(user, repo, agent, reviewer, coder_cli)
+        talker_cli("Verdict: approve\n\nClean diff. Checked the test.")
+        worker.execute(worker.claim_next())
+
+        pulls = pulls_of(user, repo)
+        assert len(pulls) == 1
+        assert pulls[0]["title"] == "Add an export button"
+        assert pulls[0]["author"]["name"] == agent["name"], \
+            "the pull is the implementer's work, not the reviewer's"
+        assert card_column(user, repo, issue["card_number"]) == "review"
+        assert card_of(user, repo, issue["card_number"])["pull_number"] == pulls[0]["number"]
+        posted = comments_on(user, repo, issue["number"])
+        assert any("approved" in c["body"] and "Clean diff" in c["body"] for c in posted)
+        body = user.get(f"/api/repos/{repo['full_name']}/pulls/{pulls[0]['number']}"
+                        ).json()["pull"]["body"]
+        assert "Added the feature" in body and "Clean diff" in body
+        assert f"issue #{issue['number']}" in body
+
+    @pytest.mark.parametrize("verdict", [
+        "Verdict: request changes\n\nMissing a test for the empty case.",
+        "**Verdict:** reject\n\nBreaks CLAUDE.md rule 2.",
+        "Looks fine to me, ship it.",                      # no verdict line at all
+        "Verdict: ship with fixes",                          # not a plain approve
+    ])
+    def test_anything_but_an_explicit_approve_sends_it_back(
+            self, user, repo, agent, reviewer, coder_cli, talker_cli, verdict):
+        """A pull nobody asked for is the expensive mistake; a card back in
+        Backlog costs a glance."""
+        issue = self._start(user, repo, agent, reviewer, coder_cli)
+        talker_cli(verdict)
+        worker.execute(worker.claim_next())
+
+        assert pulls_of(user, repo) == []
+        assert card_column(user, repo, issue["card_number"]) == "backlog"
+        assert worker.claim_next() is None, "nothing re-implements on its own"
+        posted = comments_on(user, repo, issue["number"])
+        assert len(posted) == 1
+        assert verdict.splitlines()[-1] in posted[0]["body"]
+
+    def test_the_findings_reach_the_next_implement_run(
+            self, user, repo, agent, reviewer, coder_cli, talker_cli):
+        issue = self._start(user, repo, agent, reviewer, coder_cli)
+        talker_cli("Verdict: request changes\n\nMissing a test for the empty case.")
+        worker.execute(worker.claim_next())
+        run = send(user, repo, issue["card_number"], "implement").json()["run"]
+        assert "Missing a test for the empty case." in run["task"]
+        card = card_of(user, repo, issue["card_number"])
+        assert run["branch"] == card["branch"], "the same branch, so the work accumulates"
+
+    def test_no_reviewer_means_the_pull_opens_straight_away(
+            self, user, repo, agent, coder_cli):
+        set_pipeline(user, repo, implement=agent["id"])
+        issue = open_issue(user, repo)
+        send(user, repo, issue["card_number"], "implement")
+        drain()
+        assert len(pulls_of(user, repo)) == 1
+        assert card_column(user, repo, issue["card_number"]) == "review"
+
+    def test_an_implement_that_changed_nothing_opens_no_pull(
+            self, user, repo, agent, talker_cli):
+        talker_cli("nothing to do")
+        set_pipeline(user, repo, implement=agent["id"])
+        issue = open_issue(user, repo)
+        send(user, repo, issue["card_number"], "implement")
+        drain()
+        assert pulls_of(user, repo) == []
+
+    def test_a_second_pass_updates_the_pull_instead_of_opening_another(
+            self, user, repo, agent, coder_cli):
+        """One card, one branch, one pull — however many runs touched it."""
+        set_pipeline(user, repo, implement=agent["id"])
+        issue = open_issue(user, repo)
+        send(user, repo, issue["card_number"], "implement")
+        drain()
+        send(user, repo, issue["card_number"], "implement")
+        drain()
+        assert len(pulls_of(user, repo)) == 1
+
+    def test_the_default_branch_is_never_touched(
+            self, user, repo, agent, reviewer, coder_cli, talker_cli):
+        """Rule 6, extended to the whole chain: nothing here merges."""
+        before = _head(repo)
+        issue = self._start(user, repo, agent, reviewer, coder_cli)
+        talker_cli("Verdict: approve")
+        worker.execute(worker.claim_next())
+        assert len(pulls_of(user, repo)) == 1
+        assert _head(repo) == before
+
+
+class TestFailureStopsTheChain:
+    def test_a_failed_implement_run_is_not_reviewed(
+            self, user, repo, agent, tmp_path, monkeypatch):
+        _cli(tmp_path, monkeypatch, "echo nope >&2\nexit 3\n", "failing")
+        reviewer = new_agent(user)
+        set_pipeline(user, repo, implement=agent["id"], review=reviewer["id"])
+        issue = open_issue(user, repo)
+        send(user, repo, issue["card_number"], "implement")
+        assert drain() == 1, "the review must not have been queued"
+        assert card_column(user, repo, issue["card_number"]) == "backlog"
+        assert pulls_of(user, repo) == []
+
+    def test_a_verify_failure_is_not_reviewed(self, user, repo, agent, coder_cli):
+        """A chain must not carry a broken tree into the next stage."""
+        user.put(f"/api/repos/{repo['full_name']}/verify-cmd",
+                 json={"verify_cmd": "exit 1"})
+        reviewer = new_agent(user)
+        set_pipeline(user, repo, implement=agent["id"], review=reviewer["id"])
+        issue = open_issue(user, repo)
+        send(user, repo, issue["card_number"], "implement")
+        assert drain() == 1
+        assert card_column(user, repo, issue["card_number"]) == "backlog"
+        card = card_of(user, repo, issue["card_number"])
+        assert card["verify_status"] == "failed"
+        assert card["branch"], "the branch is still there to look at"
+
+    def test_a_denied_run_returns_the_card_to_backlog(
+            self, user, repo, agent, agent_token, as_agent):
+        """An agent asked, so the run parks at the gate: queued as far as the
+        board is concerned. Denied means not queued, so not in Ready."""
+        token = agent_token(["board:write", "runs:write"])
+        issue = open_issue(user, repo)
+        out = user.post(f"/api/repos/{repo['full_name']}/board/cards/"
+                        f"{issue['card_number']}/dispatch",
+                        json={"stage": "implement", "agent_id": agent["id"]},
+                        headers=as_agent(token))
+        assert out.status_code == 201, out.text
+        run = out.json()["run"]
+        assert run["status"] == "awaiting_approval"
+        assert card_column(user, repo, issue["card_number"]) == "ready"
+        assert user.post(f"/api/runs/{run['id']}/deny").status_code == 200
+        assert card_column(user, repo, issue["card_number"]) == "backlog"
+
+
+class TestThePullSettlesTheCard:
+    def _pull(self, user, repo, agent, coder_cli):
+        set_pipeline(user, repo, implement=agent["id"])
+        issue = open_issue(user, repo)
+        send(user, repo, issue["card_number"], "implement")
+        drain()
+        return issue, pulls_of(user, repo)[0]
+
+    def test_merging_moves_the_card_to_done_and_closes_the_issue(
+            self, user, repo, agent, coder_cli):
+        issue, pull = self._pull(user, repo, agent, coder_cli)
+        res = user.post(f"/api/repos/{repo['full_name']}/pulls/{pull['number']}/merge")
+        assert res.status_code == 200, res.text
+        assert card_column(user, repo, issue["card_number"]) == "done"
+        detail = user.get(f"/api/repos/{repo['full_name']}/issues/{issue['number']}"
+                          ).json()["issue"]
+        assert detail["state"] == "closed"
+
+    def test_closing_the_pull_returns_the_card_to_backlog(
+            self, user, repo, agent, coder_cli):
+        issue, pull = self._pull(user, repo, agent, coder_cli)
+        user.patch(f"/api/repos/{repo['full_name']}/pulls/{pull['number']}",
+                   json={"state": "closed"})
+        assert card_column(user, repo, issue["card_number"]) == "backlog"
+        detail = user.get(f"/api/repos/{repo['full_name']}/issues/{issue['number']}"
+                          ).json()["issue"]
+        assert detail["state"] == "open"
 
 
 class TestTheBranchAccumulates:
@@ -288,23 +463,18 @@ class TestTheBranchAccumulates:
 
     `worktree add -B <branch> ... <base>` resets the branch to `base`, so
     pointing it at the default branch made every stage silently wipe the one
-    before it — the spec the plan agent is meant to read, and the plan the
-    implement agent is meant to follow. The chain looked like it worked and
-    produced a branch with only the last stage's file on it.
+    before it. The chain looked like it worked and produced a branch with only
+    the last stage's file on it.
     """
 
     def _stage_stub(self, tmp_path, monkeypatch, filename):
-        script = tmp_path / f"stage-{filename.replace('/', '-')}"
-        script.write_text(
-            "#!/usr/bin/env bash\n"
-            "mkdir -p $(dirname " + filename + ")\n"
-            f"printf 'from {filename}\\n' > {filename}\n"
-            "echo '{\"type\":\"result\",\"result\":\"ok\"}'\n")
-        script.chmod(script.stat().st_mode | stat.S_IEXEC)
-        monkeypatch.setattr(config, "AGENT_CLI", str(script))
+        _cli(tmp_path, monkeypatch,
+             "mkdir -p $(dirname " + filename + ")\n"
+             f"printf 'from {filename}\\n' > {filename}\n"
+             "echo '{\"type\":\"result\",\"result\":\"ok\"}'\n",
+             f"stage-{filename.replace('/', '-')}")
 
     def _tree(self, repo, branch):
-        import subprocess
         git_dir = config.REPOS_DIR / repo["owner"] / f"{repo['name']}.git"
         return subprocess.run(
             ["git", "--git-dir", str(git_dir), "ls-tree", "-r", "--name-only", branch],
@@ -312,64 +482,26 @@ class TestTheBranchAccumulates:
 
     def test_a_second_run_keeps_what_the_first_committed(
             self, user, repo, agent, tmp_path, monkeypatch):
-        base = f"/api/repos/{repo['full_name']}/board"
-        card = user.post(f"{base}/cards", json={"title": "two stages"}).json()
-
-        self._stage_stub(tmp_path, monkeypatch, "docs/specs/one.md")
-        run = user.post(f"{base}/cards/{card['number']}/dispatch",
-                        json={"agent_id": agent["id"]}).json()["run"]
+        issue = open_issue(user, repo, "two stages")
+        self._stage_stub(tmp_path, monkeypatch, "src/one.py")
+        run = send(user, repo, issue["card_number"], "implement", agent).json()["run"]
         worker.execute(worker.claim_next())
 
-        self._stage_stub(tmp_path, monkeypatch, "docs/plans/two.md")
-        user.post(f"{base}/cards/{card['number']}/dispatch",
-                  json={"agent_id": agent["id"]})
+        self._stage_stub(tmp_path, monkeypatch, "src/two.py")
+        send(user, repo, issue["card_number"], "implement", agent)
         worker.execute(worker.claim_next())
 
         listed = self._tree(repo, run["branch"])
-        assert "docs/plans/two.md" in listed
-        assert "docs/specs/one.md" in listed, "the second stage wiped the first"
-
-    def test_the_next_stage_can_read_the_previous_stages_file(
-            self, user, repo, agent, tmp_path, monkeypatch):
-        """The point of committing artifacts at all: the next agent finds them
-        in its worktree instead of re-deriving them."""
-        base = f"/api/repos/{repo['full_name']}/board"
-        card = user.post(f"{base}/cards", json={"title": "handoff"}).json()
-
-        self._stage_stub(tmp_path, monkeypatch, "docs/specs/one.md")
-        run = user.post(f"{base}/cards/{card['number']}/dispatch",
-                        json={"agent_id": agent["id"]}).json()["run"]
-        worker.execute(worker.claim_next())
-
-        # A stub that only succeeds if the earlier file is on disk beside it.
-        script = tmp_path / "reader"
-        script.write_text(
-            "#!/usr/bin/env bash\n"
-            "test -f docs/specs/one.md || exit 9\n"
-            "printf 'read it\\n' > docs/plans/two.md\n"
-            "echo '{\"type\":\"result\",\"result\":\"ok\"}'\n")
-        script.chmod(script.stat().st_mode | stat.S_IEXEC)
-        monkeypatch.setattr(config, "AGENT_CLI", str(script))
-
-        second = user.post(f"{base}/cards/{card['number']}/dispatch",
-                           json={"agent_id": agent["id"]}).json()["run"]
-        worker.execute(worker.claim_next())
-        detail = user.get(f"/api/runs/{second['id']}").json()["run"]
-        assert detail["status"] == "succeeded", "the earlier stage's file was missing"
-        assert run["branch"] == second["branch"]
+        assert "src/two.py" in listed
+        assert "src/one.py" in listed, "the second stage wiped the first"
 
 
 class TestCommitSubject:
-    def test_the_commit_is_named_after_the_card(
-            self, user, repo, agent, stub_cli):
+    def test_the_commit_is_named_after_the_card(self, user, repo, agent, coder_cli):
         """The prompt opens with a '# Ticket' heading, so its first line stopped
         being a usable commit subject when that envelope arrived."""
-        import subprocess
-        base = f"/api/repos/{repo['full_name']}/board"
-        card = user.post(f"{base}/cards", json={
-            "title": "Add a retry helper", "body": "some context"}).json()
-        run = user.post(f"{base}/cards/{card['number']}/dispatch",
-                        json={"agent_id": agent["id"]}).json()["run"]
+        issue = open_issue(user, repo, "Add a retry helper", "some context")
+        run = send(user, repo, issue["card_number"], "implement", agent).json()["run"]
         worker.execute(worker.claim_next())
 
         git_dir = config.REPOS_DIR / repo["owner"] / f"{repo['name']}.git"
@@ -377,104 +509,3 @@ class TestCommitSubject:
             ["git", "--git-dir", str(git_dir), "log", "-1", "--format=%s",
              run["branch"]], capture_output=True, text=True, check=True).stdout.strip()
         assert subject == "Add a retry helper"
-
-
-def open_pull_on(user, repo, column, agent=None, auto=False):
-    body = {"agent_id": agent["id"] if agent else None,
-            "auto_dispatch": auto, "open_pull": True}
-    res = user.put(
-        f"/api/repos/{repo['full_name']}/board/columns/{column['id']}/automation",
-        json=body)
-    assert res.status_code == 200, res.text
-
-
-class TestAgentsOpenTheirOwnPulls:
-    """`cards.pull_number` was in the schema from the first release and never
-    written. This is what writes it."""
-
-    def _chain(self, user, repo, agent):
-        """Ready --auto--> In progress, which opens a pull and stops."""
-        automate(user, repo, col_named(user, repo, "Ready"), agent,
-                 then=col_named(user, repo, "In progress")["id"])
-        open_pull_on(user, repo, col_named(user, repo, "In progress"))
-        return f"/api/repos/{repo['full_name']}/board"
-
-    def _start(self, user, repo, agent, title="Add an export button"):
-        base = self._chain(user, repo, agent)
-        card = user.post(f"{base}/cards", json={"title": title}).json()
-        user.post(f"{base}/cards/{card['number']}/move",
-                  json={"column_id": col_named(user, repo, "Ready")["id"], "index": 0})
-        drain()
-        return base, card
-
-    def test_a_finished_card_arrives_with_a_pull(self, user, repo, agent, stub_cli):
-        base, card = self._start(user, repo, agent)
-        pulls = user.get(f"/api/repos/{repo['full_name']}/pulls").json()["pulls"]
-        assert len(pulls) == 1
-        pull = pulls[0]
-        assert pull["title"] == "Add an export button"
-        assert pull["head_branch"].startswith("agent/card-")
-        assert pull["base_branch"] == repo["default_branch"]
-
-    def test_the_card_points_at_its_pull(self, user, repo, agent, stub_cli):
-        base, card = self._start(user, repo, agent)
-        board = user.get(base).json()
-        tile = next(c for c in board["cards"] if c["number"] == card["number"])
-        assert tile["pull_number"] is not None
-        assert tile["pull_state"] == "open"
-
-    def test_the_pull_is_attributed_to_the_agent(self, user, repo, agent, stub_cli):
-        self._start(user, repo, agent)
-        pull = user.get(f"/api/repos/{repo['full_name']}/pulls").json()["pulls"][0]
-        assert pull["author"]["kind"] == "agent"
-        assert pull["author"]["name"] == agent["name"]
-
-    def test_the_body_carries_the_agents_own_summary(self, user, repo, agent, stub_cli):
-        """What a human reads first should be what the agent actually said, not
-        a template restating the card back at them."""
-        self._start(user, repo, agent)
-        detail = user.get(f"/api/repos/{repo['full_name']}/pulls/1").json()["pull"]
-        assert "ok" in detail["body"]
-        assert "run #" in detail["body"]
-
-    def test_no_pull_when_the_branch_has_no_commits(
-            self, user, repo, agent, tmp_path, monkeypatch):
-        """An agent that changed nothing has nothing to review."""
-        script = tmp_path / "idle-agent"
-        script.write_text("#!/usr/bin/env bash\n"
-                          "echo '{\"type\":\"result\",\"result\":\"nothing to do\"}'\n")
-        script.chmod(script.stat().st_mode | stat.S_IEXEC)
-        monkeypatch.setattr(config, "AGENT_CLI", str(script))
-        self._start(user, repo, agent)
-        assert user.get(f"/api/repos/{repo['full_name']}/pulls").json()["pulls"] == []
-
-    def test_a_second_run_updates_the_pull_instead_of_opening_another(
-            self, user, repo, agent, stub_cli):
-        """One card, one branch, one pull — however many agents touched it."""
-        base, card = self._start(user, repo, agent)
-        user.post(f"{base}/cards/{card['number']}/move",
-                  json={"column_id": col_named(user, repo, "Ready")["id"], "index": 0})
-        drain()
-        pulls = user.get(f"/api/repos/{repo['full_name']}/pulls").json()["pulls"]
-        assert len(pulls) == 1, "a re-run opened a second pull"
-
-    def test_the_default_branch_is_still_untouched(self, user, repo, agent, stub_cli):
-        """Rule 6, extended to the pull path: opening one must not merge it."""
-        import subprocess
-        git_dir = config.REPOS_DIR / repo["owner"] / f"{repo['name']}.git"
-        head = lambda: subprocess.run(
-            ["git", "--git-dir", str(git_dir), "rev-parse", repo["default_branch"]],
-            capture_output=True, text=True, check=True).stdout.strip()
-        before = head()
-        self._start(user, repo, agent)
-        assert head() == before
-
-    def test_a_column_without_the_flag_opens_nothing(
-            self, user, repo, agent, stub_cli):
-        base = f"/api/repos/{repo['full_name']}/board"
-        automate(user, repo, col_named(user, repo, "Ready"), agent)
-        card = user.post(f"{base}/cards", json={"title": "quiet"}).json()
-        user.post(f"{base}/cards/{card['number']}/move",
-                  json={"column_id": col_named(user, repo, "Ready")["id"], "index": 0})
-        drain()
-        assert user.get(f"/api/repos/{repo['full_name']}/pulls").json()["pulls"] == []

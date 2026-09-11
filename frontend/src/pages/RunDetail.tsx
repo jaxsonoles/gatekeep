@@ -6,6 +6,7 @@ import { useAsync } from '../lib/useAsync'
 import { fullDate, timeAgo } from '../lib/format'
 import { DiffSummary, DiffView } from '../components/DiffView'
 import { Alert, Avatar, Empty, Icon, Loading, RunBadge, VerifyBadge } from '../components/ui'
+import { StageBadge } from '../components/Pipeline'
 
 type Compare = { files: DiffFile[]; stats: DiffStats; commits: Commit[] }
 
@@ -89,6 +90,7 @@ export function RunDetailPage() {
           <h1 className="h1">{title}</h1>
           <div className="row wrap tiny muted" style={{ gap: 10, marginTop: 6 }}>
             <RunBadge status={run.status} />
+            <StageBadge stage={run.stage ?? ''} />
             <span>opened {timeAgo(run.created_at)}</span>
             <span>·</span>
             <span className="row" style={{ gap: 6 }}>

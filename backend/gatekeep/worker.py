@@ -6,7 +6,7 @@ The loop is deliberately small and boring:
                -> drive the coding-agent CLI inside that worktree
                -> commit whatever it changed onto the run's branch
                -> run the repo's own check against it
-               -> move the card to review if it passed, tear the worktree down
+               -> hand the card on by its stage if it passed, tear the worktree down
 
 Three rules shape everything here:
 
@@ -18,9 +18,14 @@ Three rules shape everything here:
   ``ANTHROPIC_API_KEY`` and friends stripped from the environment, so it uses
   the logged-in subscription and a stray exported key cannot start billing.
   The verify command gets the same stripped environment.
-* **Finishing the agent is not finishing the run.** A card only reaches review
+* **Finishing the agent is not finishing the run.** A card only moves on
   if the repo's own ``verify_cmd`` passed against the commit. Exit code zero
   from the CLI means the agent stopped, not that the code works.
+* **Where a card goes next is decided by its stage, not by its column.** A spec
+  posts to the issue and returns to Backlog; an implement hands on to the
+  reviewer, or opens a pull when there is none; a review opens the pull only
+  on an explicit approve. Anything that did not succeed goes back to Backlog
+  for a person. See ``advance_card``.
 """
 from __future__ import annotations
 
@@ -111,7 +116,7 @@ def _finish(run_id: int, status: str, summary: str, exit_code: int | None,
                       verify_status=?, verify_exit_code=?, cost_usd=?, num_turns=?,
                       input_tokens=?, output_tokens=?, duration_ms=?
                WHERE id=?""",
-            (status, summary[:4000], exit_code, now(),
+            (status, summary[:20000], exit_code, now(),
              verify_status, verify_exit_code,
              stats.get("cost_usd"), stats.get("num_turns"),
              stats.get("input_tokens"), stats.get("output_tokens"),
@@ -145,6 +150,10 @@ def claim_next() -> sqlite3.Row | None:
                WHERE id=? AND status='queued'""", (now(), row["id"])).rowcount
         if not changed:
             return None          # someone else got there first
+        # Claiming is what makes "in progress" true, so this is where the card
+        # moves there — not dispatch, which only queues.
+        if row["card_id"]:
+            pipeline.land(conn, row["card_id"], "doing")
         return row
 
 
@@ -708,11 +717,13 @@ def commit_worktree(run_id: int, worktree: Path, branch: str, subject: str,
 def land_card(run_id: int, card_id: int | None, branch: str, outcome: str) -> None:
     """Place the run's card according to how the run actually ended.
 
-    ``review`` — done and checked, it wants your eyes.
-    ``ready``  — the work never happened, so the card is available again.
-    ``hold``   — work happened and was rejected. Leave it where it is: putting a
-                 rejected card back in ready would just hand it to an agent to
-                 redo, silently, with the same result.
+    ``backlog`` — the run did not succeed: it failed, timed out, was stopped, or
+                  its check did not pass. The card goes back to where a person
+                  decides, with its branch kept so the work is there to look
+                  at. Never back to `ready`: that column means "queued", and a
+                  card that just failed is not queued for anything.
+    ``review``  — a run with no stage landed a branch; the old, un-staged path.
+    ``hold``    — leave it where it is; only the branch is recorded.
     """
     if not card_id:
         return
@@ -720,20 +731,9 @@ def land_card(run_id: int, card_id: int | None, branch: str, outcome: str) -> No
         card = conn.execute("SELECT * FROM cards WHERE id=?", (card_id,)).fetchone()
         if card is None:
             return
-        if outcome == "hold":
+        if outcome == "hold" or not pipeline.land(conn, card_id, outcome, branch):
             conn.execute("UPDATE cards SET branch=?, updated_at=? WHERE id=?",
                          (branch, now(), card_id))
-            return
-        col = conn.execute(
-            "SELECT * FROM board_columns WHERE board_id=? AND role=? ORDER BY position",
-            (card["board_id"], outcome)).fetchone()
-        if col is None:
-            return
-        tail = conn.execute("SELECT MAX(position) FROM cards WHERE column_id=?",
-                            (col["id"],)).fetchone()[0] or 0.0
-        conn.execute(
-            "UPDATE cards SET column_id=?, position=?, branch=?, updated_at=? WHERE id=?",
-            (col["id"], tail + 1024.0, branch, now(), card_id))
 
 
 def commit_subject(run: sqlite3.Row) -> str:
@@ -754,85 +754,104 @@ def branch_exists(git_dir: Path, branch: str) -> bool:
          f"refs/heads/{branch}"], capture_output=True).returncode == 0
 
 
-def board_automates(conn: sqlite3.Connection, board_id: int) -> bool:
-    return conn.execute(
-        "SELECT 1 FROM board_columns WHERE board_id=? AND auto_dispatch=1 LIMIT 1",
-        (board_id,)).fetchone() is not None
-
-
 def advance_card(run_id: int, card_id: int | None, branch: str) -> None:
-    """Land a successful run's card, and start the next stage if there is one.
+    """Land a successful run's card by the stage it was sent to.
 
-    On a board with no automation this is exactly `land_card(..., "review")` —
-    the same column, the same result — so turning the feature off is not a
-    different code path pretending to be the old one.
-
-    Where automation is configured the card walks the board instead: to its
-    column's declared successor, or the next one along. A column with the
-    switch off is where the walk stops and a person takes over, which is how the
-    gate before an expensive stage is expressed — as a column, not a special
-    case.
+    spec       -> the spec is posted on the issue; the card returns to Backlog
+                  for the person to send on. Nothing was committed and no pull
+                  is opened: a plan is not a code change.
+    implement  -> handed to the review agent when the board names one, as
+                  gatekeep, once. With no reviewer the pull opens now.
+    review     -> the verdict is posted on the issue. An explicit approve opens
+                  the pull and the card waits in Review for a person; anything
+                  else sends it back to Backlog with the findings, and nothing
+                  re-implements on its own.
+    (none)     -> the pre-stage path: Review, with a branch.
     """
     if not card_id:
         return
+    pull = handed = None
+    note = ""
     with cursor() as conn:
         card = conn.execute("SELECT * FROM cards WHERE id=?", (card_id,)).fetchone()
         if card is None:
             return
-        if not board_automates(conn, card["board_id"]):
-            land_card(run_id, card_id, branch, "review")
-            _needs_eyes(run_id)
-            return
-        pull = None
-
-        column = conn.execute("SELECT * FROM board_columns WHERE id=?",
-                              (card["column_id"],)).fetchone()
-        target = pipeline.next_column(conn, column) if column is not None else None
-        if target is None:
-            # The end of the board. Nothing after this but a person.
-            land_card(run_id, card_id, branch, "review")
-            _needs_eyes(run_id)
-            return
-
-        pipeline.move_to(conn, card_id, target, branch)
-        card = conn.execute("SELECT * FROM cards WHERE id=?", (card_id,)).fetchone()
         repo = conn.execute(
             """SELECT r.*, u.username AS owner_name FROM repos r
                JOIN boards b ON b.repo_id = r.id
                JOIN users u ON u.id = r.owner_id
                WHERE b.id=?""", (card["board_id"],)).fetchone()
-        if repo is None:
-            return
-        actor = pipeline.system_actor(repo["owner_id"])
+        board = conn.execute("SELECT * FROM boards WHERE id=?",
+                             (card["board_id"],)).fetchone()
+        finished = conn.execute(
+            """SELECT r.*, a.name AS agent_name FROM agent_runs r
+               JOIN agents a ON a.id = r.agent_id WHERE r.id=?""",
+            (run_id,)).fetchone()
+        stage = card["stage"]
+        if repo is None or finished is None:
+            stage = ""
 
-        if target["open_pull"]:
-            finished = conn.execute(
-                """SELECT r.*, a.name AS agent_name FROM agent_runs r
-                   JOIN agents a ON a.id = r.agent_id WHERE r.id=?""",
-                (run_id,)).fetchone()
-            pull = pipeline.open_pull_for_card(conn, repo, card, finished)
-            card = conn.execute("SELECT * FROM cards WHERE id=?",
-                                (card_id,)).fetchone()
-
-        run = pipeline.dispatch_for_column(conn, repo, card, target, actor)
+        if stage == "spec":
+            posted = pipeline.report_to_issue(conn, repo, card, finished,
+                                              "## Spec")
+            pipeline.land(conn, card_id, "backlog", branch)
+            note = ("spec posted on the issue" if posted
+                    else "spec finished — no linked issue to post it on")
+        elif stage == "implement":
+            reviewer = pipeline.stage_agent(board, "review")
+            if reviewer:
+                try:
+                    handed = pipeline.dispatch_stage(
+                        conn, repo, board, card, "review",
+                        pipeline.system_actor(repo["owner_id"]), reviewer, branch)
+                except ValueError as exc:
+                    log_event(run_id, "error", f"could not hand on to review: {exc}")
+            if handed is None:
+                pull = pipeline.open_pull_for_card(conn, repo, card, finished)
+                pipeline.land(conn, card_id, "review", branch)
+                note = "no reviewer set — waiting for you"
+            else:
+                audit(conn, pipeline.system_actor(repo["owner_id"]),
+                      "card.autodispatch", repo["id"],
+                      f"#{card['number']} -> run #{handed['id']} (review)")
+        elif stage == "review":
+            verdict = pipeline.review_verdict(finished["summary"] or "")
+            head = {"approve": "## Review — approved",
+                    "changes": "## Review — changes requested"}.get(
+                        verdict, "## Review — no verdict given")
+            pipeline.report_to_issue(conn, repo, card, finished, head)
+            if verdict == "approve":
+                implemented = _last_run(conn, card_id, "implement") or finished
+                pull = pipeline.open_pull_for_card(conn, repo, card, implemented,
+                                                   review=finished)
+                pipeline.land(conn, card_id, "review", branch)
+                note = "approved by the reviewer"
+            else:
+                pipeline.land(conn, card_id, "backlog", branch)
+                note = ("the reviewer asked for changes" if verdict == "changes"
+                        else "the review gave no verdict — back in Backlog")
+        else:
+            pipeline.land(conn, card_id, "review", branch)
+            note = ""
 
     if pull is not None:
-        log_event(run_id, "pull",
-                  f"opened pull #{pull['number']} for {branch}")
-    if run is not None:
-        log_event(run_id, "system",
-                  f"handed on to '{target['name']}' as run #{run['id']}")
-    elif target["auto_dispatch"]:
-        log_event(run_id, "system",
-                  f"moved to '{target['name']}' — automation did not fire "
-                  f"(no agent, or the card hit its auto-run limit)")
-    # A person is next unless another stage took the card; a pull is for a
-    # person even then.
-    if run is None:
-        _needs_eyes(run_id, f"moved to '{target['name']}'"
-                    + (" — automation did not fire" if target["auto_dispatch"] else ""))
-    elif pull is not None:
-        _needs_eyes(run_id, f"handed on to '{target['name']}' as run #{run['id']}")
+        log_event(run_id, "pull", f"opened pull #{pull['number']} for {branch}")
+    if handed is not None:
+        log_event(run_id, "system", f"handed on to review as run #{handed['id']}")
+    else:
+        _needs_eyes(run_id, note)
+
+
+def _last_run(conn: sqlite3.Connection, card_id: int,
+              stage: str) -> sqlite3.Row | None:
+    """The newest successful run of a stage on this card. The pull is opened
+    for the implementer's work, so it is the implementer's summary and check
+    that the pull reports, not the reviewer's."""
+    return conn.execute(
+        """SELECT r.*, a.name AS agent_name FROM agent_runs r
+           JOIN agents a ON a.id = r.agent_id
+           WHERE r.card_id=? AND r.status='succeeded' AND r.stage=?
+           ORDER BY r.id DESC LIMIT 1""", (card_id, stage)).fetchone()
 
 
 def _needs_eyes(run_id: int, note: str = "") -> None:
@@ -899,7 +918,7 @@ def _execute(run: sqlite3.Row) -> None:
     if problem:
         log_event(run_id, "error", problem)
         _finish(run_id, "failed", problem, None)
-        land_card(run_id, run["card_id"], branch, "ready")
+        land_card(run_id, run["card_id"], branch, "backlog")
         return
     away = account if account is not None and not hostaccount.is_self(account) else None
 
@@ -979,27 +998,22 @@ def _execute(run: sqlite3.Row) -> None:
                             policy.get("write_scope", "code"))
             _finish(run_id, "cancelled", summary or "stopped", code, "skipped",
                     stats=stats)
-            land_card(run_id, run["card_id"], branch, "hold")
+            land_card(run_id, run["card_id"], branch, "backlog")
             return
 
         sha = commit_worktree(run_id, worktree, branch, subject,
                               policy.get("write_scope", "code"))
 
         if code in (EXIT_TIMEOUT, EXIT_TURNS):
-            # The run was stopped part-way, so whatever it left is unfinished
-            # rather than available: 'hold', not 'ready'. Handing a half-done
-            # card back to the queue only buys the same half again.
             _finish(run_id, "failed", summary or f"agent stopped (exit {code})",
                     code, "skipped", stats=stats)
-            land_card(run_id, run["card_id"], branch, "hold")
+            land_card(run_id, run["card_id"], branch, "backlog")
             return
 
         if code != 0:
-            # The work never happened, so there is nothing to verify and the card
-            # is genuinely available again.
             _finish(run_id, "failed", summary or f"agent exited with code {code}",
                     code, stats=stats)
-            land_card(run_id, run["card_id"], branch, "ready")
+            land_card(run_id, run["card_id"], branch, "backlog")
             return
 
         verify_cmd = (repo["verify_cmd"] or "").strip()
@@ -1028,7 +1042,7 @@ def _execute(run: sqlite3.Row) -> None:
                     else f"verify failed (exit {vcode})")
             _finish(run_id, "failed", f"{note} — {branch} is still there to look at.",
                     code, vstatus, vcode, stats)
-            land_card(run_id, run["card_id"], branch, "hold")
+            land_card(run_id, run["card_id"], branch, "backlog")
     except Exception as exc:              # noqa: BLE001 - a raise here would strand the run
         # 'error', not 'failed': the worker broke, which is not the repo's check
         # returning a verdict. Conflating them would put a red "check failed"
@@ -1036,7 +1050,7 @@ def _execute(run: sqlite3.Row) -> None:
         log_event(run_id, "error", f"worker error: {exc}")
         _finish(run_id, "failed", f"worker error: {exc}", code, "error",
                 stats=stats)
-        land_card(run_id, run["card_id"], branch, "hold")
+        land_card(run_id, run["card_id"], branch, "backlog")
     finally:
         if away is not None:
             homecopy.cleanup(away, copy_name, prompt_name)

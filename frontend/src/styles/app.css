@@ -1015,7 +1015,6 @@ pre.codeblock {
 .role-dot.done   { background: var(--success); }
 
 .board-col-hint { padding: 0 8px; font-size: 12px; color: var(--fg-muted); }
-.board-col-hint.auto { color: var(--accent); }
 
 .board-col-body { overflow-y: auto; display: flex; flex-direction: column; gap: 8px; padding: 2px; margin: -2px; }
 
@@ -1031,7 +1030,8 @@ pre.codeblock {
 .board-card.live { border-color: var(--accent-muted); background: var(--accent-subtle); }
 .board-card.composing { cursor: default; }
 
-.card-num { color: var(--fg-muted); font-size: 12px; }
+.card-num { color: var(--fg-muted); font-size: 12px; text-decoration: none; }
+a.card-num:hover { color: var(--accent); text-decoration: underline; }
 .card-title { font-size: 14px; font-weight: 600; line-height: 1.35; cursor: pointer; text-wrap: pretty; }
 .card-title:hover { color: var(--accent); }
 .card-meta { gap: 6px; font-size: 12px; color: var(--fg-muted); }
@@ -1068,13 +1068,29 @@ pre.codeblock {
 .role-card-desc { margin: 8px 0 10px; min-height: 32px; color: var(--fg-muted); }
 .role-card-meta { display: flex; gap: 10px; flex-wrap: wrap; font-size: 12px; }
 
-/* ---------- board automation ---------- */
-.pipeline-summary {
-  font-size: 12px; margin: -4px 0 16px; display: flex; flex-wrap: wrap;
-  align-items: center; gap: 2px; color: var(--fg-muted);
+/* ---------- the pipeline ---------- */
+/* Stage colour tracks reach, like write scope: a spec writes prose, an
+   implement writes source, a review writes nothing. */
+.badge.stage-spec      { color: var(--accent); border-color: var(--accent-muted); }
+.badge.stage-implement { color: var(--done); border-color: var(--done-muted); }
+.badge.stage-review    { color: var(--attention); border-color: var(--attention-muted); }
+
+.pipeline-settings {
+  display: flex; flex-direction: column; gap: 10px;
+  padding: 12px 14px; margin: 0 0 16px;
+  background: var(--canvas-subtle); border: 1px solid var(--border); border-radius: var(--radius);
 }
-.pipeline-summary .auto { color: var(--accent); font-weight: 500; }
-.pipeline-summary .manual { color: var(--fg-muted); }
+.pipeline-settings label.tiny { display: flex; flex-direction: column; gap: 3px; color: var(--fg-muted); font-weight: 500; min-width: 160px; }
+.pipeline-settings .input.sm { padding: 3px 8px; font-size: 12px; }
+.pipeline-settings .hint { margin: 0; }
+.pipeline-flow b { color: var(--fg); font-weight: 600; }
+
+.stage-buttons { display: flex; flex-direction: column; gap: 8px; }
+.stage-pick { gap: 8px; align-items: center; }
+.stage-pick .input.sm { padding: 3px 8px; font-size: 12px; max-width: 220px; }
+
+.pipeline-panel .panel-head { flex-wrap: wrap; gap: 8px; }
+.itemrow .badge { text-decoration: none; }
 
 .col-settings {
   display: flex; flex-direction: column; gap: 8px;
@@ -1083,7 +1099,7 @@ pre.codeblock {
 }
 .col-settings label.tiny { display: flex; flex-direction: column; gap: 3px; color: var(--fg-muted); font-weight: 500; }
 .col-settings .input.sm { padding: 3px 8px; font-size: 12px; }
-.col-settings-auto { border-top: 1px solid var(--border-muted); padding-top: 8px; display: flex; flex-direction: column; gap: 7px; }
+.col-settings .hint { margin: 0; }
 
 .board-col.add {
   flex: 0 0 auto;
@@ -1094,9 +1110,6 @@ pre.codeblock {
   padding: 0 16px;
 }
 .board-col.add:hover { color: var(--fg); background: var(--canvas-subtle); border-color: var(--border-strong); }
-
-/* A card the pipeline has handed on more than once. */
-.card-autoruns { color: var(--accent); }
 
 /* ---- quick start preview ------------------------------------------------ */
 
