@@ -62,6 +62,13 @@ def _load(conn: sqlite3.Connection, user_id: int) -> sqlite3.Row:
     return row
 
 
+def _not_in_system_auth(what: str) -> None:
+    if config.system_auth():
+        raise HTTPException(status_code=400, detail=(
+            f"{what} belongs to the server under GITIT_AUTH=system — "
+            "manage it with the server's own account tools"))
+
+
 def _other_admins(conn: sqlite3.Connection, user_id: int) -> int:
     return conn.execute(
         "SELECT COUNT(*) FROM users WHERE is_admin = 1 AND disabled = 0 AND id != ?",
@@ -78,6 +85,7 @@ def list_users(actor: Actor = Depends(require_admin),
 @router.post("", status_code=201)
 def create_user(body: CreateUserBody, actor: Actor = Depends(require_admin),
                 conn: sqlite3.Connection = Depends(get_db)):
+    _not_in_system_auth("creating an account")
     if body.password == config.DEFAULT_PASSWORD:
         raise HTTPException(status_code=400, detail="that is the shipped default password")
     if conn.execute("SELECT 1 FROM users WHERE username = ?", (body.username,)).fetchone():
@@ -104,6 +112,8 @@ def update_user(user_id: int, body: UpdateUserBody,
                 actor: Actor = Depends(require_admin),
                 conn: sqlite3.Connection = Depends(get_db)):
     row = _load(conn, user_id)
+    if body.is_admin is not None and body.is_admin != bool(row["is_admin"]):
+        _not_in_system_auth("who is an admin")
     if body.accent is not None and body.accent not in ACCENTS:
         raise HTTPException(status_code=400, detail="unknown accent")
     if body.is_admin is False and row["is_admin"] and not _other_admins(conn, user_id):
@@ -129,6 +139,7 @@ def reset_password(user_id: int, body: ResetPasswordBody,
                    actor: Actor = Depends(require_admin),
                    conn: sqlite3.Connection = Depends(get_db)):
     row = _load(conn, user_id)
+    _not_in_system_auth("a password")
     if body.password == config.DEFAULT_PASSWORD:
         raise HTTPException(status_code=400, detail="that is the shipped default password")
     # An admin reset is a handover, so the account is asked to pick its own

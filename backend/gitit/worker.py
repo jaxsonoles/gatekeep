@@ -37,8 +37,9 @@ from collections import deque
 from pathlib import Path
 from typing import Any
 
-from . import config, gitcmd, pipeline, roles
+from . import claudecode, config, gitcmd, homecopy, hostaccount, pipeline, roles
 from .db import cursor, now
+from .hostaccount import AccountError, HostAccount
 
 TERMINAL = ("succeeded", "failed", "denied", "cancelled")
 
@@ -213,13 +214,45 @@ def final_text(raw: str) -> str | None:
 # execution
 # --------------------------------------------------------------------------- #
 
+def git_identity() -> dict[str, str]:
+    return {"GIT_AUTHOR_NAME": config.AGENT_GIT_NAME,
+            "GIT_AUTHOR_EMAIL": config.AGENT_GIT_EMAIL,
+            "GIT_COMMITTER_NAME": config.AGENT_GIT_NAME,
+            "GIT_COMMITTER_EMAIL": config.AGENT_GIT_EMAIL}
+
+
 def agent_env() -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if k not in BANNED_ENV}
-    env["GIT_AUTHOR_NAME"] = config.AGENT_GIT_NAME
-    env["GIT_AUTHOR_EMAIL"] = config.AGENT_GIT_EMAIL
-    env["GIT_COMMITTER_NAME"] = config.AGENT_GIT_NAME
-    env["GIT_COMMITTER_EMAIL"] = config.AGENT_GIT_EMAIL
+    # Where Anthropic's installer puts the CLI. A service manager's PATH rarely
+    # has it, and "installed" on the account page should mean runs can find it.
+    local_bin = os.path.expanduser("~/.local/bin")
+    path = env.get("PATH", "/usr/local/bin:/usr/bin:/bin")
+    if local_bin not in path.split(":"):
+        env["PATH"] = f"{path}:{local_bin}"
+    env.update(git_identity())
     return env
+
+
+def run_account(run: sqlite3.Row) -> HostAccount | None:
+    """The server account whose Claude Code this run spends: its agent's owner.
+
+    None under password auth, where every run uses gitit's own login as it
+    always has. Under system auth an owner with no server account has no login
+    to spend, and that is an error rather than a fall back to gitit's.
+    """
+    if not config.system_auth():
+        return None
+    with cursor() as conn:
+        row = conn.execute(
+            """SELECT u.username, u.os_user FROM agents a
+               JOIN users u ON u.id = a.owner_id WHERE a.id = ?""",
+            (run["agent_id"],)).fetchone()
+    account = hostaccount.lookup(row["os_user"]) if row and row["os_user"] else None
+    if account is None:
+        owner = row["username"] if row else "its owner"
+        raise AccountError(f"{owner} is not linked to an account on this server, "
+                           f"so there is no Claude Code login to run this with")
+    return account
 
 
 def build_command(task: str, policy: dict[str, Any],
@@ -297,7 +330,8 @@ _IDLE = object()          # the queue had nothing this tick, which is not EOF
 
 
 def run_cli(run_id: int, worktree: Path, task: str, policy: dict[str, Any],
-            prompt_file: Path | None = None) -> tuple[int, str, dict[str, Any]]:
+            prompt_file: Path | None = None,
+            account: HostAccount | None = None) -> tuple[int, str, dict[str, Any]]:
     """Drive the CLI, streaming its output into run_events.
 
     Returns (exit_code, summary, stats).
@@ -308,8 +342,12 @@ def run_cli(run_id: int, worktree: Path, task: str, policy: dict[str, Any],
     CLI has said anything. Iterating the pipe directly means a process that
     hangs silently is never noticed, and the single-threaded worker stops
     making progress at all.
+
+    `account` is set when the run belongs to another server account; `worktree`
+    is then that account's copy, and the CLI runs as it.
     """
     cmd = build_command(task, policy, prompt_file)
+    timeout = policy.get("timeout_seconds") or config.RUN_TIMEOUT_SECONDS
     bits = [f"--permission-mode {config.PERMISSION_MODE}"]
     if policy.get("slug"):
         bits.append(f"--role {policy['slug']}")
@@ -317,13 +355,21 @@ def run_cli(run_id: int, worktree: Path, task: str, policy: dict[str, Any],
         bits.append(f"--model {policy['model']}")
     if policy.get("max_budget_usd"):
         bits.append(f"--max-budget-usd {policy['max_budget_usd']}")
+    if account is not None:
+        bits.append(f"(as {account.name})")
     log_event(run_id, "system", f"$ {config.AGENT_CLI} -p … " + " ".join(bits))
 
     try:
-        proc = subprocess.Popen(
-            cmd, cwd=str(worktree), env=agent_env(),
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-            errors="replace", bufsize=1, start_new_session=True)
+        if account is None:
+            proc = subprocess.Popen(
+                cmd, cwd=str(worktree), env=agent_env(),
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                errors="replace", bufsize=1, start_new_session=True)
+        else:
+            # The account's supervisor holds its own deadline a little past ours,
+            # so a gitit that dies mid-run still leaves nothing running.
+            proc = hostaccount.popen(account, cmd, cwd=str(worktree),
+                                     timeout=timeout + 60, extra_env=git_identity())
     except OSError as exc:
         log_event(run_id, "error", f"could not start {config.AGENT_CLI}: {exc}")
         return 1, str(exc), {}
@@ -339,7 +385,6 @@ def run_cli(run_id: int, worktree: Path, task: str, policy: dict[str, Any],
     summary, stats = "", {}
     turns = 0
     budget = policy.get("max_turns") or 0
-    timeout = policy.get("timeout_seconds") or config.RUN_TIMEOUT_SECONDS
     deadline = time.time() + timeout
     checked_at = 0.0
 
@@ -384,6 +429,8 @@ def run_cli(run_id: int, worktree: Path, task: str, policy: dict[str, Any],
                     return stop(EXIT_CANCELLED, "run was stopped")
 
         code = proc.wait(timeout=60)
+        if getattr(proc, "gitit_supervised", False):
+            hostaccount.release(proc)
     except Exception as exc:                      # noqa: BLE001 - reported to the run
         _kill_group(proc)
         log_event(run_id, "error", f"worker error: {exc}")
@@ -405,7 +452,14 @@ VERIFY_TAIL_LINES = 60
 
 
 def _kill_group(proc: subprocess.Popen) -> None:
-    """Kill the whole process group. proc.kill() would only reach the shell."""
+    """Kill the whole process group. proc.kill() would only reach the shell.
+
+    Not for a process running as another account, which gitit may not signal:
+    that one is stopped by closing its stdin, and its supervisor kills the group.
+    """
+    if getattr(proc, "gitit_supervised", False):
+        hostaccount.release(proc)
+        return
     try:
         os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
     except OSError:
@@ -427,7 +481,8 @@ def _log_output(run_id: int, out: str) -> None:
               + "\n".join(lines[-VERIFY_TAIL_LINES:]))
 
 
-def run_verify(run_id: int, worktree: Path, command: str) -> tuple[str, int | None]:
+def run_verify(run_id: int, worktree: Path, command: str,
+               account: HostAccount | None = None) -> tuple[str, int | None]:
     """Run the repo's own check inside the worktree. Returns (status, exit_code).
 
     ``shell=True`` so a repo declares what someone would actually type, and
@@ -437,6 +492,8 @@ def run_verify(run_id: int, worktree: Path, command: str) -> tuple[str, int | No
     # The command itself is not echoed: run_events is readable by any token the
     # owner minted, and access.repo_json deliberately keeps it owner-only.
     log_event(run_id, "verify", "running the repository's verify command")
+    if account is not None:
+        return _verify_as(run_id, worktree, command, account)
     try:
         proc = subprocess.Popen(
             command, cwd=str(worktree), env=agent_env(), shell=True,
@@ -474,6 +531,45 @@ def run_verify(run_id: int, worktree: Path, command: str) -> tuple[str, int | No
 
     code = proc.returncode
     _log_output(run_id, out)
+    if code == 0:
+        log_event(run_id, "verify", "verify passed")
+        return "passed", 0
+    log_event(run_id, "error", f"verify failed (exit {code})")
+    return "failed", code
+
+
+def _verify_as(run_id: int, copy: Path, command: str,
+               account: HostAccount) -> tuple[str, int | None]:
+    """The verify command, as the run's account, in its copy.
+
+    Its copy and not gitit's worktree: the command is what the repository says
+    checks it, and a run that belongs to an account is checked with that
+    account's authority, not gitit's.
+    """
+    try:
+        proc = hostaccount.popen(account, ["/bin/sh", "-c", command], cwd=str(copy),
+                                 timeout=config.VERIFY_TIMEOUT_SECONDS,
+                                 merge_stderr=True, extra_env=git_identity())
+    except OSError as exc:
+        log_event(run_id, "error", f"could not start the verify command: {exc}")
+        return "error", None
+    chunks: list[str] = []
+    reader = threading.Thread(target=_pump, daemon=True,
+                              args=(proc.stdout, chunks.append))
+    reader.start()
+    started = time.time()
+    try:
+        code = proc.wait(timeout=config.VERIFY_TIMEOUT_SECONDS + 60)
+    except subprocess.TimeoutExpired:
+        code = None
+    timed_out = code is None or time.time() - started >= config.VERIFY_TIMEOUT_SECONDS
+    hostaccount.release(proc)
+    reader.join(timeout=10)
+    _log_output(run_id, "".join(chunks))
+    if timed_out:
+        log_event(run_id, "error",
+                  f"verify timed out after {config.VERIFY_TIMEOUT_SECONDS}s")
+        return "timeout", 124
     if code == 0:
         log_event(run_id, "verify", "verify passed")
         return "passed", 0
@@ -729,6 +825,20 @@ def _execute(run: sqlite3.Row) -> None:
         _finish(run_id, "failed", "run has no repository to work in", None)
         return
 
+    # Whose Claude Code this spends, settled before anything is built: a run
+    # that cannot start should say why on the card, not leave a worktree behind.
+    try:
+        account = run_account(run)
+        problem = claudecode.readiness_problem(account) if account else None
+    except AccountError as exc:
+        account, problem = None, str(exc)
+    if problem:
+        log_event(run_id, "error", problem)
+        _finish(run_id, "failed", problem, None)
+        land_card(run_id, run["card_id"], branch, "ready")
+        return
+    away = account if account is not None and not hostaccount.is_self(account) else None
+
     git_dir = gitcmd.repo_path(repo["owner_name"], repo["name"])
     # Start from the card's own branch when it already has one. `-B` resets the
     # branch to whatever it is given, so passing the default branch here would
@@ -763,22 +873,40 @@ def _execute(run: sqlite3.Row) -> None:
                      (str(worktree), run_id))
 
     policy = roles.policy_for_run(run)
+    copy_name = f"run-{run_id}"
+    prompt_name = f"{copy_name}.system-prompt"
     # What the commit is called. The prompt now opens with a "# Ticket" heading,
     # so its first line stopped being a usable subject the moment that envelope
     # arrived.
     subject = commit_subject(run)
     prompt_file: Path | None = None
-    if policy.get("system_prompt"):
-        # Beside the worktree, never inside it: the run must not be able to read
-        # or rewrite its own instructions.
-        prompt_file = config.WORK_DIR / f"run-{run_id}.system-prompt"
-        prompt_file.write_text(policy["system_prompt"], encoding="utf-8")
-
     code: int | None = None      # the CLI's, so the handler can report it if known
     stats: dict[str, Any] = {}
     try:
-        code, summary, stats = run_cli(run_id, worktree, run["task"], policy,
-                                       prompt_file)
+        workdir = worktree
+        if away is not None:
+            base_sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(worktree),
+                                      capture_output=True, text=True,
+                                      check=True).stdout.strip()
+            workdir = Path(homecopy.prepare(away, git_dir, f"refs/heads/{base}",
+                                            base_sha, copy_name, branch))
+            log_event(run_id, "system", f"working copy ready in {away.name}'s home")
+        if policy.get("system_prompt"):
+            # Beside the worktree, never inside it: the run must not be able to
+            # read or rewrite its own instructions.
+            if away is not None:
+                prompt_file = homecopy.write(away, prompt_name, policy["system_prompt"])
+            else:
+                prompt_file = config.WORK_DIR / prompt_name
+                prompt_file.write_text(policy["system_prompt"], encoding="utf-8")
+
+        code, summary, stats = run_cli(run_id, workdir, run["task"], policy,
+                                       prompt_file, away)
+        if away is not None:
+            size = homecopy.bring_back(away, copy_name, base_sha, worktree)
+            if size:
+                log_event(run_id, "system",
+                          f"brought {size} bytes of changes back from {away.name}")
 
         if code == EXIT_CANCELLED:
             # A person pressed Stop. Nothing about that is a failure, and the
@@ -825,7 +953,7 @@ def _execute(run: sqlite3.Row) -> None:
             advance_card(run_id, run["card_id"], branch)
             return
 
-        vstatus, vcode = run_verify(run_id, worktree, verify_cmd)
+        vstatus, vcode = run_verify(run_id, workdir, verify_cmd, away)
         if vstatus == "passed":
             _finish(run_id, "succeeded", summary or f"Pushed {branch}.",
                     code, vstatus, vcode, stats)
@@ -846,7 +974,9 @@ def _execute(run: sqlite3.Row) -> None:
                 stats=stats)
         land_card(run_id, run["card_id"], branch, "hold")
     finally:
-        if prompt_file is not None:
+        if away is not None:
+            homecopy.cleanup(away, copy_name, prompt_name)
+        elif prompt_file is not None:
             prompt_file.unlink(missing_ok=True)
         subprocess.run(["git", "--git-dir", str(git_dir), "worktree", "remove",
                         "--force", str(worktree)],

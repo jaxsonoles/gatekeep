@@ -16,8 +16,9 @@ from typing import Any
 
 from fastapi import Cookie, Depends, Header, HTTPException, Request
 
-from . import config
+from . import config, hostaccount
 from .db import get_db, now
+from .hostaccount import HostAccount
 
 SESSION_COOKIE = "gitit_session"
 TOKEN_PREFIX = "gitit"
@@ -75,13 +76,87 @@ def destroy_session(conn: sqlite3.Connection, token: str) -> None:
 
 
 def user_for_session(conn: sqlite3.Connection, token: str) -> sqlite3.Row | None:
+    # Under system auth an unlinked account has no way to have signed in, so a
+    # session it holds is one left over from password mode and is not honoured.
+    linked = " AND u.os_user IS NOT NULL" if config.system_auth() else ""
     row = conn.execute(
-        """SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id
-           WHERE s.token = ? AND s.expires_at > ? AND u.disabled = 0""",
-
+        f"""SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id
+            WHERE s.token = ? AND s.expires_at > ? AND u.disabled = 0{linked}""",
         (token, now()),
     ).fetchone()
     return row
+
+
+# --------------------------------------------------------------------------- #
+# server accounts
+# --------------------------------------------------------------------------- #
+
+# A password hash that no password verifies. What a gitit account created by a
+# server sign-in stores, so switching back to password mode cannot open it.
+NO_PASSWORD = "!"
+
+
+class LinkConflict(Exception):
+    pass
+
+
+def user_for_account(conn: sqlite3.Connection, account: HostAccount) -> sqlite3.Row:
+    """The gitit account a server account signs in as, made on first sign-in.
+
+    A gitit account that merely shares the name is never taken over: it may have
+    been made in password mode for somebody else entirely. Linking one is
+    `python -m gitit link`, a shell command, for the same reason `passwd` is.
+    """
+    row = conn.execute("SELECT * FROM users WHERE os_user = ?",
+                       (account.name,)).fetchone()
+    if row is None:
+        if conn.execute("SELECT 1 FROM users WHERE username = ?",
+                        (account.name,)).fetchone():
+            raise LinkConflict(
+                f"a gitit account named '{account.name}' already exists and is not "
+                f"linked to this server account. On the server, run: "
+                f"python -m gitit link {account.name} {account.name}")
+        cur = conn.execute(
+            """INSERT INTO users (username, email, display_name, password_hash,
+                                  accent, is_admin, os_user, created_at)
+               VALUES (?,?,?,?,?,?,?,?)""",
+            (account.name, "", _gecos_name(account), NO_PASSWORD, "violet",
+             int(hostaccount.is_admin(account)), account.name, now()))
+        row = conn.execute("SELECT * FROM users WHERE id = ?",
+                           (cur.lastrowid,)).fetchone()
+        audit(conn, Actor("user", row["id"], row["username"], row["id"]),
+              "user.create", detail=f"{account.name} (server account)")
+        return row
+    admin = int(hostaccount.is_admin(account))
+    if admin != row["is_admin"]:
+        conn.execute("UPDATE users SET is_admin = ? WHERE id = ?", (admin, row["id"]))
+        audit(conn, Actor("user", row["id"], row["username"], row["id"]),
+              "user.update", detail=f"{row['username']}: is_admin from server groups")
+        row = conn.execute("SELECT * FROM users WHERE id = ?", (row["id"],)).fetchone()
+    return row
+
+
+def link_account(conn: sqlite3.Connection, user_id: int, os_user: str,
+                 actor: Actor | None, how: str) -> None:
+    """Point a gitit account at a server account, ending its existing sessions:
+    they were opened with a password that no longer decides who this is."""
+    taken = conn.execute("SELECT username FROM users WHERE os_user = ? AND id != ?",
+                         (os_user, user_id)).fetchone()
+    if taken:
+        raise LinkConflict(f"{os_user} is already linked to '{taken['username']}'")
+    conn.execute("UPDATE users SET os_user = ?, must_change_password = 0 WHERE id = ?",
+                 (os_user, user_id))
+    conn.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+    audit(conn, actor, "user.link", detail=f"to server account {os_user} ({how})")
+
+
+def _gecos_name(account: HostAccount) -> str:
+    import pwd
+    try:
+        full = pwd.getpwnam(account.name).pw_gecos.split(",")[0].strip()
+    except KeyError:
+        full = ""
+    return full or account.name
 
 
 # --------------------------------------------------------------------------- #

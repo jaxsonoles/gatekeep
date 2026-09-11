@@ -16,7 +16,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 
-from .. import config, gitcmd
+from .. import config, gitcmd, hostaccount
 from ..access import git_dir, load_repo
 from ..auth import (SESSION_COOKIE, Actor, agent_for_token, audit,
                     user_for_session, verify_password)
@@ -63,8 +63,18 @@ def _basic_actor(request: Request, conn: sqlite3.Connection) -> Actor | None:
         return None
     user = conn.execute("SELECT * FROM users WHERE username = ? AND disabled = 0",
                         (username,)).fetchone()
-    if user and verify_password(password, user["password_hash"]):
-
+    if user is None:
+        return None
+    if config.system_auth():
+        # The server account's password, through the same door as the sign-in
+        # form — including its failure count, so git is not a way round it.
+        account = hostaccount.lookup(user["os_user"] or "")
+        if (account is None or hostaccount.throttled(account.name)
+                or not hostaccount.can_act_as(account)
+                or not hostaccount.verify(account, password)):
+            return None
+        return Actor("user", user["id"], user["username"], user["id"])
+    if verify_password(password, user["password_hash"]):
         return Actor("user", user["id"], user["username"], user["id"])
     return None
 
