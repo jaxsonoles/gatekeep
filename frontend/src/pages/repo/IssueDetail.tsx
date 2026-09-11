@@ -36,7 +36,7 @@ export function IssueDetailPage() {
 
   return (
     <div>
-      <h1 className="h1" style={{ marginBottom: 8, fontSize: 32, fontWeight: 400 }}>
+      <h1 className="h1 display">
         {issue.title} <span className="faint">#{issue.number}</span>
       </h1>
       <div className="row wrap" style={{ marginBottom: 20 }}>
