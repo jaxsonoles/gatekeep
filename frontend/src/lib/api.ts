@@ -53,6 +53,32 @@ export interface User {
   id: number; username: string; email: string
   display_name: string; accent: string; is_admin: boolean
   disabled: boolean; must_change_password: boolean; created_at: string
+  /** The account on this server this login is, under system auth. */
+  os_user: string | null
+}
+
+export type AuthMode = 'system' | 'password'
+
+export interface ClaudeJob {
+  kind: 'install' | 'login'
+  state: 'running' | 'done' | 'failed' | 'cancelled'
+  url: string; exit_code: number | null; code_sent: boolean; output: string
+}
+
+export interface ClaudeStatus {
+  installed: boolean; version: string; path: string
+  signed_in: boolean; email: string; subscription: string; auth_method: string
+  ready: boolean; problem: string
+}
+
+export interface ClaudeState {
+  auth: AuthMode
+  account: { name: string; uid: number; home: string; self: boolean } | null
+  can_act: boolean
+  status: ClaudeStatus | null
+  jobs: { install: ClaudeJob | null; login: ClaudeJob | null }
+  problem: string
+  install_command?: string
 }
 
 

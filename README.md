@@ -8,7 +8,8 @@ first-class accounts** with their own scoped credentials, and it **executes the
 work** — handing a card to an agent builds a throwaway worktree, drives Claude
 Code inside it, and brings the card back with a branch to review.
 
-No API keys, no cloud, no account. It's a forge you can point Claude Code at.
+No API keys, no cloud, no new account: you sign in with your account on the
+server it runs on, and your agents run on that account's own Claude Code.
 
 ```
   Backlog  →  Ready  →  In progress  →  Review  →  Done
@@ -47,11 +48,10 @@ The board is the front door. Everything else hangs off a card.
 GITIT_WORKER=1 ./dev.sh serve  # build the UI and serve everything on :8811
 ```
 
-Open <http://127.0.0.1:8811> and sign in as `local` / `gitit`.
-
-> **Change the password before exposing this anywhere.** See
-> [Accounts](#accounts) — setting `GITIT_PASSWORD` only takes effect on a
-> database that has no user yet.
+Open <http://127.0.0.1:8811> and sign in with **your username and password on
+this machine**. If Claude Code is not installed or not signed in on that
+account, gitit says so and offers to do both before you go further. See
+[Server accounts](#server-accounts).
 
 `./dev.sh dev` instead runs the backend with reload plus the Vite dev server on
 :5273, which proxies `/api` and `/git` back to the backend.
@@ -437,7 +437,95 @@ it owns the root does not have to be told otherwise.
 
 ---
 
-## Accounts
+## Server accounts
+
+gitit does not keep passwords of its own. You sign in with an account on the
+server it runs on, checked by PAM — the same stack `login` uses, so a locked or
+expired account is refused here too. That account *is* your gitit account:
+
+- **Your agents run as you.** A run spends its agent owner's Claude Code, and an
+  Ask spends the asker's — with that account's `HOME`, its login and nothing of
+  anyone else's. There is no shared Claude login to fall back to.
+- **Admins are the server's.** Membership of `sudo`, `wheel` or `admin`
+  (`GITIT_ADMIN_GROUPS`) makes you a gitit admin, re-read at every sign-in.
+- **Somebody appears when they first sign in.** There is no "new account" form;
+  People only disables and re-enables.
+
+### Connecting your agent
+
+Straight after signing in, gitit asks your account's Claude Code whether it is
+installed and signed in. If not, the **Connect your agent** screen can:
+
+- **Download and install** it — Anthropic's own installer
+  (`curl -fsSL https://claude.ai/install.sh | bash`), run as your account, into
+  your home, with the log streamed to the page.
+- **Sign in to Claude** — the CLI's own `claude auth login`, relayed: gitit shows
+  the sign-in link, you approve access and paste back the code the page gives
+  you. gitit never holds a credential, only that one-time code.
+
+Or skip it, do the same over SSH, and press *Check again*. The same panel lives
+under *Account*. A login that is not a Claude subscription — `claude auth login
+--console`, an API key — is reported and refused: runs fail before they start
+rather than bill an API account.
+
+### The first boot, and the account gitit runs as
+
+Nothing needs setting up for the account gitit itself runs as. On the first boot
+under server accounts, the oldest existing admin (`local`, on an older install)
+is linked to that account, so its repos, agents and roles carry straight over —
+sign in with that account's password. Its old sessions end.
+
+A gitit account made in password mode is never taken over by a server account
+that happens to share its name; link one explicitly from the box:
+
+```bash
+cd backend && .venv/bin/python -m gitit link <gitit-username> <server-account>
+```
+
+### More than one person
+
+gitit never runs as root, and refuses to. To sign someone else in, and to run
+their agents as them, it uses `sudo -n -u <them>` — allowed by a drop-in that
+names one group and nothing wider:
+
+```bash
+sudo groupadd gitit
+sudo usermod -aG gitit alice                            # each person who uses gitit
+$EDITOR deploy/sudoers.gitit                            # set the account gitit runs as
+sudo install -m 0440 deploy/sudoers.gitit /etc/sudoers.d/gitit
+sudo visudo -cf /etc/sudoers.d/gitit
+```
+
+and start gitit with `GITIT_ALLOWED_GROUP=gitit`, so the two lists agree. Until
+that is in place, anyone other than the account gitit runs as gets a sign-in
+error that says exactly this.
+
+### What keeps this safe
+
+- **Loopback only.** These are the server's passwords and gitit speaks plain
+  HTTP, so it refuses to start on any other address. Use `tailscale serve` or an
+  SSH tunnel, which terminate TLS and forward to loopback.
+- **The form cannot map the machine.** Root, system accounts (uid below 1000) and
+  names that do not exist get the same answer as a wrong password, and PAM is
+  never asked about them. Five failures lock a name out for five minutes, and
+  `git` over HTTP counts against the same limit.
+- **Another account's work never touches gitit's files, and gitit never touches
+  theirs.** The account builds its own copy from a bundle in `~/.cache/gitit`,
+  the agent works there, and what comes back is a patch that gitit applies to its
+  own worktree — so the write scope, the commit and the untouched default branch
+  are exactly what they are for any run. gitit never runs git inside a directory
+  another account controls.
+- **Nothing of gitit's environment crosses.** A command run as another account
+  starts from an empty environment. The `ANTHROPIC_*` scrub still applies.
+- **Stop still works.** gitit may not signal another account's process, so each
+  one runs under a small supervisor, as that account, that kills its whole
+  process group when gitit closes its stdin — or when gitit itself dies.
+
+### Password mode
+
+`GITIT_AUTH=password` keeps the old behaviour: gitit's own accounts and
+passwords, and every run on the Claude Code of the account gitit runs as. The
+rest of this section describes it.
 
 First boot creates one **admin** account from `GITIT_USER` / `GITIT_PASSWORD`
 (default `local` / `gitit`) and never touches it again.
@@ -450,9 +538,9 @@ the top-right avatar → *Account* in the UI, or from the box:
 cd backend && .venv/bin/python -m gitit passwd local
 ```
 
-### More than one person
+### Sharing an instance
 
-An admin adds accounts under **People** in the top bar. A new account gets a
+In password mode an admin adds accounts under **People** in the top bar. A new account gets a
 starting password and is asked to replace it on first sign-in. Accounts are
 disabled, never deleted — everything a person built stays attributed to them,
 and disabling ends their sessions and their agents' tokens at once.
@@ -585,8 +673,10 @@ Requires HTTPS Certificates enabled for the tailnet. Use `serve`, never
 ssh -L 8811:127.0.0.1:8811 you@host    # then http://localhost:8811
 ```
 
-**Bound to an interface** — set `GITIT_HOST` to a specific address (e.g. the
-machine's Tailscale IP). Avoid `0.0.0.0` unless you mean it.
+**Bound to an interface** — only in password mode: with server accounts gitit
+refuses anything but loopback, because a server password would cross the network
+in the clear. In password mode, set `GITIT_HOST` to a specific address (e.g. the
+machine's Tailscale IP) and avoid `0.0.0.0` unless you mean it.
 
 ---
 
@@ -601,7 +691,15 @@ a systemd unit, or a container.
 | `GITIT_PORT` | `8811` | port |
 | `GITIT_DATA_DIR` | `./data` | bare repos, worktrees, and the database |
 | `GITIT_DB_PATH` | `$DATA_DIR/gitit.db` | SQLite file |
-| `GITIT_USER` / `GITIT_PASSWORD` | `local` / `gitit` | first-boot account only |
+| `GITIT_AUTH` | `system` | `system` signs in with server accounts; `password` keeps gitit's own |
+| `GITIT_ALLOWED_GROUP` | — | only members may sign in; match it to `deploy/sudoers.gitit` |
+| `GITIT_ADMIN_GROUPS` | `sudo,wheel,admin` | membership of any makes a gitit admin |
+| `GITIT_MIN_UID` | `1000` | below this is a system account, never signed in |
+| `GITIT_PAM_SERVICE` | `login` | the PAM stack passwords are checked against |
+| `GITIT_LOGIN_MAX_FAILURES` / `GITIT_LOGIN_WINDOW` | `5` / `300` | failed sign-ins before a name is locked, and for how long |
+| `GITIT_SUDO` | `sudo` | how gitit becomes another account |
+| `GITIT_HOST_PYTHON` | `/usr/bin/python3` | runs gitit's small helper as that account |
+| `GITIT_USER` / `GITIT_PASSWORD` | `local` / `gitit` | first-boot account, password mode only |
 | `GITIT_SESSION_TTL_DAYS` | `30` | session cookie lifetime |
 | `GITIT_REQUIRE_LOGIN` | `1` | `0` allows anonymous reads of non-private repos (loopback only) |
 
@@ -644,8 +742,10 @@ systemctl --user enable --now gitit
 loginctl enable-linger "$USER"      # so it survives logout and reboot
 ```
 
-Edit the unit first — it carries the `GITIT_WORKER` and `GITIT_PASSWORD`
-settings, and the worker is off in the shipped copy.
+Edit the unit first — it carries the `GITIT_WORKER` setting, and the worker is
+off in the shipped copy. It runs as your account, which is the account that
+signs in without any further setup; see [Server accounts](#server-accounts) for
+everyone else.
 
 ---
 
@@ -655,7 +755,7 @@ settings, and the worker is off in the shipped copy.
 cd backend && .venv/bin/python -m pytest
 ```
 
-326 tests, ~180 seconds, no network and no tokens spent — the coding-agent CLI is
+435 tests, ~215 seconds, no network and no tokens spent — the coding-agent CLI is
 replaced by a stub that speaks the same stream-json protocol, so the whole
 worker pipeline (worktree, streaming, commit, card movement, cleanup) is covered
 without calling a model.

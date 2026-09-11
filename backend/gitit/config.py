@@ -25,6 +25,42 @@ BOOTSTRAP_EMAIL = os.environ.get("GITIT_EMAIL", "local@gitit.local")
 
 SESSION_TTL_DAYS = int(os.environ.get("GITIT_SESSION_TTL_DAYS", "30"))
 
+# How you sign in, and therefore whose Claude Code a run spends.
+#   system   — with an account on this server, checked by PAM. A gitit account
+#              *is* that account, and its runs drive that account's own login.
+#   password — gitit keeps its own passwords, and every run uses whichever
+#              Claude Code login the gitit process has.
+AUTH_MODE = os.environ.get("GITIT_AUTH", "system")
+PAM_SERVICE = os.environ.get("GITIT_PAM_SERVICE", "login")
+# Below this uid is a system account: a daemon, not a person.
+MIN_UID = int(os.environ.get("GITIT_MIN_UID", "1000"))
+# When set, only members may sign in. It is also the group the sudoers drop-in
+# in deploy/ names, so the two lists cannot quietly disagree.
+ALLOWED_GROUP = os.environ.get("GITIT_ALLOWED_GROUP", "")
+# Membership of any of these makes an account a gitit admin, re-read at every
+# sign-in: the server's notion of who administers it is the one that counts.
+ADMIN_GROUPS = tuple(g.strip() for g in os.environ.get(
+    "GITIT_ADMIN_GROUPS", "sudo,wheel,admin").split(",") if g.strip())
+LOGIN_MAX_FAILURES = int(os.environ.get("GITIT_LOGIN_MAX_FAILURES", "5"))
+LOGIN_WINDOW_SECONDS = int(os.environ.get("GITIT_LOGIN_WINDOW", "300"))
+
+# Acting as an account other than the one gitit runs as goes through
+# `sudo -n -u <account>`, allowed by deploy/sudoers.gitit and nothing broader.
+SUDO_BIN = os.environ.get("GITIT_SUDO", "sudo")
+# The interpreter the account-side helper runs under. The system one, because
+# the account it runs as cannot read gitit's virtualenv.
+HOST_PYTHON = os.environ.get("GITIT_HOST_PYTHON", "/usr/bin/python3")
+
+# Anthropic's own installer. A constant: nothing about an account or a repo is
+# ever composed into the command that fetches and runs it.
+CLAUDE_INSTALL_URL = "https://claude.ai/install.sh"
+CLAUDE_LOGIN_SECONDS = int(os.environ.get("GITIT_CLAUDE_LOGIN_SECONDS", "600"))
+CLAUDE_INSTALL_SECONDS = int(os.environ.get("GITIT_CLAUDE_INSTALL_SECONDS", "600"))
+
+
+def system_auth() -> bool:
+    return AUTH_MODE == "system"
+
 # Whether a request with no session or token gets anything at all. On by
 # default: a repo that is not private is *internal* — readable by every account
 # on this instance — not public to whoever reaches the port. Turning this off

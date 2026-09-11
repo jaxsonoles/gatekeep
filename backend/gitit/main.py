@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import sqlite3
 import sys
 from contextlib import asynccontextmanager
@@ -10,12 +11,12 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import chat, config, preview, roles as rolelib
-from .auth import hash_password, verify_password
+from . import chat, claudecode, config, hostaccount, preview, roles as rolelib
+from .auth import Actor, hash_password, link_account, verify_password
 from .db import cursor, init_db, now
 from .gitcmd import GitError
 from .worker import Worker
-from .routers import (agents, auth, boards, conversations, git_http, issues,
+from .routers import (agents, auth, boards, claude, conversations, git_http, issues,
                       previews, repos, roles, users)
 
 
@@ -23,7 +24,12 @@ FRONTEND_DIST = config.ROOT / "frontend" / "dist"
 
 
 def bootstrap_user() -> None:
-    """First boot creates the single local account. Nothing else touches it."""
+    """First boot creates the single local account. Nothing else touches it.
+
+    Not under system auth, where accounts are the server's and the first one
+    arrives by signing in."""
+    if config.system_auth():
+        return
     with cursor() as conn:
         existing = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
         if existing:
@@ -43,8 +49,25 @@ def guard_exposure() -> None:
     """Refuse to serve a reachable address while an account still has the
     shipped password. On loopback that default is a convenience; on a tailnet or
     a LAN it is the entire security model, and it is published in this file."""
+    if config.system_auth() and os.geteuid() == 0:
+        # Root would make every account's password checkable and every account
+        # impersonable — and would run every verify and preview command as
+        # root. The sudoers drop-in grants the narrow version of this.
+        print("\n[gitit] refusing to run as root with GITIT_AUTH=system.\n"
+              "        run it as an ordinary account; see deploy/sudoers.gitit.\n",
+              file=sys.stderr)
+        raise RuntimeError("system auth as root")
     if config.host_is_loopback():
         return
+    if config.system_auth():
+        # These are the server's own passwords now, and gitit speaks plain
+        # HTTP. Reach it through an SSH tunnel or `tailscale serve`, which
+        # terminate TLS and forward to loopback.
+        print(f"\n[gitit] refusing to serve {config.HOST} with GITIT_AUTH=system.\n"
+              f"        server passwords would cross the network in the clear.\n"
+              f"        bind 127.0.0.1 and use an SSH tunnel or tailscale serve.\n",
+              file=sys.stderr)
+        raise RuntimeError("system auth on a non-loopback bind")
     if not config.REQUIRE_LOGIN:
         # Anonymous reads of every internal repo, on an address other people
         # can reach: the one combination this flag exists to rule out.
@@ -69,6 +92,34 @@ def guard_exposure() -> None:
     raise RuntimeError("default password on a non-loopback bind")
 
 
+def link_process_account() -> None:
+    """Carry an existing gitit over to system auth without locking its owner out.
+
+    The account gitit runs as gets the oldest unlinked admin, once, if nobody is
+    linked to it yet. That grants nothing new: whoever is that account on this
+    server already owns the database and every repository in it.
+    """
+    if not config.system_auth():
+        return
+    account = hostaccount.process_account()
+    if hostaccount.refusal(account):
+        return
+    with cursor() as conn:
+        if conn.execute("SELECT 1 FROM users WHERE os_user = ?",
+                        (account.name,)).fetchone():
+            return
+        row = conn.execute(
+            """SELECT id, username FROM users WHERE os_user IS NULL AND is_admin = 1
+               ORDER BY id LIMIT 1""").fetchone()
+        if row is None:
+            return
+        link_account(conn, row["id"], account.name,
+                     Actor(kind="system", id=0, name="gitit", user_id=row["id"]),
+                     "first boot under system auth")
+    print(f"[gitit] linked '{row['username']}' to the server account "
+          f"'{account.name}' — sign in with that account's password")
+
+
 def seed_roles() -> None:
     """Install the shipped role library. Idempotent, and after bootstrap_user()
     because roles are owned by a user and init_db() runs before one exists."""
@@ -84,6 +135,7 @@ async def lifespan(app: FastAPI):
     init_db()
     bootstrap_user()
     guard_exposure()
+    link_process_account()
     seed_roles()
     # Answers are produced on daemon threads, so none of them outlived the last
     # process. Anything still pending is orphaned, whatever its timestamp says.
@@ -108,6 +160,7 @@ async def lifespan(app: FastAPI):
         if worker:
             worker.stop()
         reaper.stop()
+        claudecode.forget()
 
 
 app = FastAPI(title="gitit", version="0.1.0", lifespan=lifespan)
@@ -133,6 +186,7 @@ async def integrity_handler(request: Request, exc: sqlite3.IntegrityError):
 
 app.include_router(auth.router)
 app.include_router(users.router)
+app.include_router(claude.router)
 app.include_router(repos.router)
 
 app.include_router(issues.router)

@@ -36,14 +36,15 @@ import time
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from . import config, gitcmd, pipeline, roles
+from . import claudecode, config, gitcmd, homecopy, hostaccount, pipeline, roles
 from .auth import Actor
 from .db import cursor, now
+from .hostaccount import HostAccount
 # Borrowed rather than reimplemented: draining both pipes without deadlocking,
 # and killing a process group rather than a shell, are subtle enough that a
 # second copy would be a second thing to get wrong.
 from .worker import (_kill_group, _pump, agent_env, build_command, final_text,
-                     result_stats)
+                     git_identity, result_stats)
 
 KINDS = ("ask", "plan")
 
@@ -384,7 +385,8 @@ def _checkout(git_dir: Path, workdir: Path, ref: str) -> None:
 # --------------------------------------------------------------------------- #
 
 def _drive(workdir: Path, prompt: str, policy: dict[str, Any],
-           prompt_file: Path | None) -> tuple[int, str, dict[str, Any], str]:
+           prompt_file: Path | None,
+           account: HostAccount | None = None) -> tuple[int, str, dict[str, Any], str]:
     """One turn. Returns (exit_code, reply, stats, stderr tail).
 
     Simpler than `worker.run_cli` on purpose: there is no branch to commit, no
@@ -392,11 +394,16 @@ def _drive(workdir: Path, prompt: str, policy: dict[str, Any],
     only thing that has to be checked on an idle tick.
     """
     cmd = build_command(prompt, policy, prompt_file)
+    timeout = policy.get("timeout_seconds") or config.CHAT_TIMEOUT_SECONDS
     try:
-        proc = subprocess.Popen(
-            cmd, cwd=str(workdir), env=agent_env(),
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-            errors="replace", bufsize=1, start_new_session=True)
+        if account is None:
+            proc = subprocess.Popen(
+                cmd, cwd=str(workdir), env=agent_env(),
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                errors="replace", bufsize=1, start_new_session=True)
+        else:
+            proc = hostaccount.popen(account, cmd, cwd=str(workdir),
+                                     timeout=timeout + 60, extra_env=git_identity())
     except OSError as exc:
         return 1, "", {}, f"could not start {config.AGENT_CLI}: {exc}"
 
@@ -408,7 +415,6 @@ def _drive(workdir: Path, prompt: str, policy: dict[str, Any],
                      args=(proc.stderr, errors.append)).start()
 
     reply, stats = "", {}
-    timeout = policy.get("timeout_seconds") or config.CHAT_TIMEOUT_SECONDS
     deadline = time.time() + timeout
 
     try:
@@ -432,6 +438,8 @@ def _drive(workdir: Path, prompt: str, policy: dict[str, Any],
             if found:
                 stats = found
         code = proc.wait(timeout=60)
+        if getattr(proc, "gitit_supervised", False):
+            hostaccount.release(proc)
     except Exception as exc:                # noqa: BLE001 — reported on the message
         _kill_group(proc)
         return 1, reply, stats, str(exc)
@@ -486,47 +494,84 @@ def answer(message_id: int) -> None:
                 (message_id,))
             return
         asked = conn.execute(
-            """SELECT body FROM conversation_messages
+            """SELECT body, author_id FROM conversation_messages
                WHERE conversation_id=? AND seq<? AND author_kind='user'
                ORDER BY seq DESC LIMIT 1""",
             (convo["id"], msg["seq"])).fetchone()
         history = history_for(conn, convo["id"], msg["seq"] - 1)
         brief = status_brief(conn, repo)
         policy = _policy_of(convo)
+        asker = conn.execute("SELECT username, os_user FROM users WHERE id=?",
+                             (asked["author_id"] if asked else None,)).fetchone()
+
+    # The person who asked spends their own Claude Code on the answer.
+    account: HostAccount | None = None
+    if config.system_auth():
+        account = (hostaccount.lookup(asker["os_user"])
+                   if asker and asker["os_user"] else None)
+        problem = (claudecode.readiness_problem(account) if account else
+                   "whoever asked is not linked to an account on this server, "
+                   "so there is no Claude Code login to answer with")
+        if problem:
+            _fail(message_id, problem)
+            return
+    away = account if account is not None and not hostaccount.is_self(account) else None
 
     prompt = build_prompt(asked["body"] if asked else "", brief, history,
                           repo, policy)
 
     git_dir = gitcmd.repo_path(repo["owner_name"], repo["name"])
-    workdir = config.CHAT_DIR / f"convo-{convo['id']}-{msg['seq']}"
-    prompt_file = config.CHAT_DIR / f"convo-{convo['id']}-{msg['seq']}.system-prompt"
+    name = f"convo-{convo['id']}-{msg['seq']}"
+    workdir = config.CHAT_DIR / name
+    prompt_file: Path | None = config.CHAT_DIR / f"{name}.system-prompt"
 
     # A repository with no commits has no ref to check out, which is not an
     # error: a supervisor asked about an empty repo should say it is empty, and
     # a plan conversation starts against one by design.
     empty = not git_dir.exists() or gitcmd.is_empty(git_dir)
     try:
-        if empty:
+        if away is not None:
+            if empty:
+                workdir = Path(homecopy.empty(away, name))
+            else:
+                ref = f"refs/heads/{repo['default_branch']}"
+                sha = gitcmd.run(git_dir, "rev-parse", ref).strip()
+                # Detached, like the local checkout: nothing to commit, no ref
+                # to move (rule 17).
+                workdir = Path(homecopy.prepare(away, git_dir, ref, sha, name))
+        elif empty:
             workdir.mkdir(parents=True, exist_ok=True)
         else:
             _checkout(git_dir, workdir, repo["default_branch"])
-    except (subprocess.CalledProcessError, OSError) as exc:
+    except (subprocess.CalledProcessError, OSError, homecopy.CopyError,
+            gitcmd.GitError) as exc:
         detail = getattr(exc, "stderr", None) or exc
         _fail(message_id, f"could not check the repository out: {str(detail)[:400]}")
+        if away is not None:
+            homecopy.cleanup(away, name)
         return
 
     try:
         if policy.get("system_prompt"):
             # Beside the checkout, never inside it: the turn must not be able to
             # read or rewrite its own instructions.
-            prompt_file.write_text(policy["system_prompt"], encoding="utf-8")
-        code, reply, stats, err = _drive(workdir, prompt, policy, prompt_file)
+            if away is not None:
+                prompt_file = homecopy.write(away, f"{name}.system-prompt",
+                                             policy["system_prompt"])
+            else:
+                prompt_file.write_text(policy["system_prompt"], encoding="utf-8")
+        code, reply, stats, err = _drive(workdir, prompt, policy, prompt_file, away)
+    except homecopy.CopyError as exc:
+        code, reply, stats, err = 1, "", {}, str(exc)
     finally:
-        if empty:
+        if away is not None:
+            homecopy.cleanup(away, name, f"{name}.system-prompt")
+        elif empty:
             shutil.rmtree(workdir, ignore_errors=True)
         else:
             _teardown(git_dir, workdir)
-        prompt_file.unlink(missing_ok=True)
+        if away is None and prompt_file is not None:
+            prompt_file.unlink(missing_ok=True)
 
     cost = stats.get("cost_usd")
     with cursor() as conn:

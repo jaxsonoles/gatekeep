@@ -1,0 +1,21 @@
+# /etc/sudoers.d/gitit — lets gitit act as the people who may sign in to it.
+#
+# gitit checks a password and runs someone's agents by becoming that account
+# with `sudo -n -u <account>`. This rule allows exactly that, for members of the
+# `gitit` group. It does not reach root, and it grants nothing to the members
+# themselves.
+#
+#   sudo groupadd gitit
+#   sudo usermod -aG gitit <each person who uses gitit>
+#   (replace CHANGE_ME below with the account gitit runs as)
+#   sudo install -m 0440 deploy/sudoers.gitit /etc/sudoers.d/gitit
+#   sudo visudo -cf /etc/sudoers.d/gitit
+#
+# Then run gitit with GITIT_ALLOWED_GROUP=gitit, so its own list of who may sign
+# in is this one. Never add root to the group.
+#
+# What this does grant, stated plainly: whoever controls the account gitit runs
+# as can act as any member of the group. That is the feature — gitit runs their
+# agents as them — so keep that account's login as guarded as the members'.
+
+CHANGE_ME ALL=(%gitit) NOPASSWD: ALL

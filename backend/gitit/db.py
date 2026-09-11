@@ -21,6 +21,10 @@ CREATE TABLE IF NOT EXISTS users (
     -- so removing an account would take its work with it.
     disabled      INTEGER NOT NULL DEFAULT 0,
     must_change_password INTEGER NOT NULL DEFAULT 0,
+    -- The account on this server this login is, under GITIT_AUTH=system. Its
+    -- password is the server's, and its runs spend that account's Claude Code.
+    -- NULL for a password-mode account that nobody has linked.
+    os_user       TEXT,
     created_at    TEXT NOT NULL
 );
 
@@ -477,7 +481,15 @@ MIGRATIONS: tuple[tuple[str, str, str], ...] = (
     ("agents", "topics", "TEXT NOT NULL DEFAULT ''"),
     ("conversation_messages", "proposal", "TEXT NOT NULL DEFAULT ''"),
     ("conversation_messages", "proposal_state", "TEXT NOT NULL DEFAULT ''"),
+    ("users", "os_user", "TEXT"),
 )
+
+# Indexes over migrated columns. They cannot live in SCHEMA, which runs before
+# the migration has added the column on an existing database.
+POST_MIGRATION = """
+CREATE UNIQUE INDEX IF NOT EXISTS idx_users_os_user
+    ON users(os_user) WHERE os_user IS NOT NULL;
+"""
 
 
 
@@ -502,6 +514,7 @@ def init_db() -> None:
     with cursor() as conn:
         conn.executescript(SCHEMA)
         _migrate(conn)
+        conn.executescript(POST_MIGRATION)
 
 
 def retry_on_conflict(fn, attempts: int = 5):

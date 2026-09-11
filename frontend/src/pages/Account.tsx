@@ -2,9 +2,10 @@ import { FormEvent, useState } from 'react'
 import { api } from '../lib/api'
 import { useSession } from '../lib/session'
 import { Alert, Avatar, Spinner } from '../components/ui'
+import { ClaudeConnect } from '../components/ClaudeConnect'
 
 export function AccountPage() {
-  const { user, refresh } = useSession()
+  const { user, refresh, auth, host } = useSession()
   const [current, setCurrent] = useState('')
   const [next, setNext] = useState('')
   const [again, setAgain] = useState('')
@@ -46,6 +47,18 @@ export function AccountPage() {
         </Alert>
       )}
 
+      {auth === 'system' ? (
+        <div className="panel">
+          <div className="panel-head"><b>Server account</b></div>
+          <div className="panel-body">
+            <p style={{ margin: 0 }}>
+              You sign in as <b className="mono">{user.os_user}</b> on <b>{host}</b>.
+              Your password is that account's — change it on the server
+              with <code>passwd</code>.
+            </p>
+          </div>
+        </div>
+      ) : (
       <form className="panel" onSubmit={submit}>
         <div className="panel-head"><b>Change password</b></div>
         <div className="panel-body">
@@ -73,6 +86,10 @@ export function AccountPage() {
           </button>
         </div>
       </form>
+      )}
+
+      <div style={{ height: 16 }} />
+      <ClaudeConnect />
     </div>
   )
 }

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import sys
 import tempfile
 from pathlib import Path
 
@@ -19,13 +20,32 @@ os.environ["GITIT_DB_PATH"] = str(TMP / "gitit.db")
 os.environ["GITIT_WORKER"] = "0"
 os.environ["GITIT_USER"] = "tester"
 os.environ["GITIT_PASSWORD"] = "hunter2"
+# The suite predates server accounts and pins gitit's own passwords; the tests
+# for system auth switch it on themselves. sudo is /bin/false so nothing here can
+# ever reach the real one, and the account-side helper runs on this interpreter.
+os.environ["GITIT_AUTH"] = "password"
+os.environ["GITIT_SUDO"] = "/bin/false"
+os.environ["GITIT_HOST_PYTHON"] = sys.executable
 
 from fastapi.testclient import TestClient        # noqa: E402
+from gitit import hostaccount                    # noqa: E402
 from gitit.main import app                       # noqa: E402
 
 
 def pytest_sessionfinish(session, exitstatus):
     shutil.rmtree(TMP, ignore_errors=True)
+
+
+@pytest.fixture(autouse=True)
+def never_real_pam(monkeypatch):
+    """A test must never put a password to this machine's PAM stack: it would be
+    a real authentication attempt against a real account, logged and counted."""
+    def refuse(account, password):
+        raise AssertionError("a test reached the real PAM check")
+    monkeypatch.setattr(hostaccount, "pam_check", refuse)
+    hostaccount.forget()
+    yield
+    hostaccount.forget()
 
 
 @pytest.fixture()
