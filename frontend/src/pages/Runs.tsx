@@ -15,7 +15,7 @@ export function RunsPage() {
     [status])
 
   return (
-    <div className="page-mid">
+    <div>
       <div className="section-head">
         <div>
           <h1 className="h1">Runs</h1>

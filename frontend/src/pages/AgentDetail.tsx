@@ -36,7 +36,7 @@ export function AgentDetailPage() {
   }
 
   return (
-    <div className="page-mid">
+    <div>
       <div className="section-head">
         <Avatar name={agent.name} size="xl" agent />
         <div className="grow">
@@ -48,10 +48,12 @@ export function AgentDetailPage() {
         <button className="btn danger sm" onClick={remove}>Delete</button>
       </div>
 
-      <RolePicker agent={agent} roles={roles.data?.roles ?? []} onSaved={data.reload} />
+      <div className="review-grid" style={{ marginBottom: 18 }}>
+        <RolePicker agent={agent} roles={roles.data?.roles ?? []} onSaved={data.reload} />
 
-      <SharePanel agent={agent} role={roles.data?.roles.find((r) => r.id === agent.role_id)}
-        onSaved={data.reload} />
+        <SharePanel agent={agent} role={roles.data?.roles.find((r) => r.id === agent.role_id)}
+          onSaved={data.reload} />
+      </div>
 
       {error && <Alert>{error}</Alert>}
 
@@ -258,7 +260,7 @@ function RolePicker({ agent, roles, onSaved }: {
   }
 
   return (
-    <div className="panel" style={{ marginBottom: 18 }}>
+    <div className="panel">
       <div className="panel-head"><Icon name="role" size={13} /> <b>Role</b></div>
       <div className="panel-body">
         {error && <Alert>{error}</Alert>}
@@ -314,7 +316,7 @@ function SharePanel({ agent, role, onSaved }: {
   }
 
   return (
-    <div className="panel" style={{ marginBottom: 18 }}>
+    <div className="panel">
       <div className="panel-head"><Icon name="globe" size={13} /> <b>Community Tools</b></div>
       <div className="panel-body">
         {error && <Alert>{error}</Alert>}

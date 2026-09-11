@@ -10,7 +10,7 @@ export function AgentsPage() {
   const [creating, setCreating] = useState(false)
 
   return (
-    <div style={{ maxWidth: 900, margin: '0 auto' }}>
+    <div>
       <div className="section-head">
         <div>
           <h1 className="h1">Agents</h1>
