@@ -93,6 +93,69 @@ def status(account: HostAccount, fresh: bool = False) -> dict[str, Any]:
 def invalidate(account: HostAccount) -> None:
     with _status_lock:
         _status_cache.pop(account.name, None)
+        _inspect_cache.pop(account.name, None)
+
+
+INSPECT_TTL_SECONDS = 60
+_inspect_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+
+
+def inspect(account: HostAccount, fresh: bool = False) -> dict[str, Any]:
+    """Everything the Server agent page shows about an account's Claude Code.
+
+    One hostside op, cached longer than `status` because it lists MCP servers
+    (each is health-checked) and reads the account's transcripts. The op is
+    what reads the account's login; this side only ever sees the numbers it
+    returns, and picks the auth fields the status endpoint already shows rather
+    than passing the CLI's block through.
+    """
+    with _status_lock:
+        cached = _inspect_cache.get(account.name)
+    if cached and not fresh and time.monotonic() - cached[0] < INSPECT_TTL_SECONDS:
+        return cached[1]
+
+    out: dict[str, Any] = {"ok": False, "problem": "", "at": _now(),
+                           "status": None, "usage": None, "mcp": None, "plugins": None,
+                           "settings": None, "files": None, "sessions": None}
+    try:
+        proc = hostaccount.run_op(account, "claude-inspect", config.AGENT_CLI,
+                                  config.CLAUDE_OAUTH_API, str(config.CLAUDE_SESSION_DAYS),
+                                  timeout=180)
+        found = json.loads(proc.stdout or b"null") if proc.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError, ValueError):
+        found = None
+    if found is None:
+        out["problem"] = "gatekeep could not ask this account's Claude Code anything"
+    else:
+        auth = found.get("auth") or {}
+        status = {"installed": bool(found.get("installed")),
+                  "version": found.get("version") or "", "path": found.get("path") or "",
+                  "signed_in": bool(auth.get("loggedIn")),
+                  "email": auth.get("email") or "",
+                  "subscription": auth.get("subscriptionType") or "",
+                  "auth_method": auth.get("authMethod") or "",
+                  "api_provider": auth.get("apiProvider") or "",
+                  "organization": auth.get("orgName") or "",
+                  "config_dir": auth.get("configDirectory") or "",
+                  "problem": ""}
+        if not status["installed"]:
+            status["problem"] = "Claude Code is not installed on this account"
+        else:
+            status["problem"] = subscription_problem(auth) or ""
+        status["ready"] = status["installed"] and not status["problem"]
+        sessions = found.get("sessions") or {}
+        models = sessions.get("models") or {}
+        sessions["models"] = {k: v for k, v in models.items() if not k.startswith("<")}
+        out.update(ok=True, status=status, usage=found.get("usage"), mcp=found.get("mcp"),
+                   plugins=found.get("plugins"), settings=found.get("settings"),
+                   files=found.get("files"), sessions=sessions)
+    with _status_lock:
+        _inspect_cache[account.name] = (time.monotonic(), out)
+    return out
+
+
+def _now() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
 def readiness_problem(account: HostAccount) -> str | None:
@@ -244,3 +307,4 @@ def forget() -> None:
             hostaccount.release(found.proc, grace=5)
     with _status_lock:
         _status_cache.clear()
+        _inspect_cache.clear()

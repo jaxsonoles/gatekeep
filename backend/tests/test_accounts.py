@@ -45,6 +45,12 @@ case "$1" in
           echo "Login failed: Request failed with status code 400"; exit 1
         fi ;;
     esac ;;
+  mcp)
+    echo "Checking MCP server health…"
+    echo ""
+    echo "claude.ai Gmail: https://gmailmcp.googleapis.com/mcp/v1 - ✔ Connected"
+    echo "plugin:pm:atlassian: https://mcp.atlassian.com/v1/sse (SSE) - ! Needs authentication"
+    echo "local-fs: npx -y @modelcontextprotocol/server-filesystem /tmp - ✘ Failed to connect" ;;
   -p)
     printf 'written by %s from %s\n' "$USER" "$HOME" > NOTE.md
     env | grep -c '^ANTHROPIC_' > ENVCOUNT.txt || true
@@ -471,6 +477,291 @@ class TestClaudeSetup:
         finally:
             config.AUTH_MODE = "system"
         assert client.get("/api/claude", headers=as_agent(token)).status_code == 403
+
+
+# --------------------------------------------------------------------------- #
+# the server agent page
+# --------------------------------------------------------------------------- #
+
+FAKE_TOKEN = "sk-ant-oat01-NEVER-LEAVES-THE-ACCOUNT"
+FAKE_USAGE = {
+    "five_hour": {"utilization": 28.0, "resets_at": "2026-09-12T01:10:00+00:00",
+                  "locked_reason": None},
+    "seven_day": {"utilization": 48.0, "resets_at": "2026-09-12T15:00:00+00:00",
+                  "locked_reason": None},
+    "seven_day_opus": {"utilization": 3.0, "resets_at": "2026-09-12T15:00:00+00:00"},
+    "seven_day_sonnet": None,
+    "limits": [{"kind": "session", "group": "session", "percent": 28, "severity": "normal",
+                "resets_at": "2026-09-12T01:10:00+00:00", "scope": None, "is_active": False}],
+    "extra_usage": {"is_enabled": False, "monthly_limit": None, "used_credits": None,
+                    "utilization": None, "currency": None, "decimal_places": None,
+                    "spend_limit_reached": False},
+}
+FAKE_PROFILE = {
+    "account": {"uuid": "acct-uuid-secret", "display_name": "Carol", "email": "carol@example.com",
+                "has_claude_max": True, "has_claude_pro": False},
+    "organization": {"uuid": "org-uuid-secret", "name": "Carol's Organization",
+                     "organization_type": "claude_max", "billing_type": "stripe_subscription",
+                     "rate_limit_tier": "default_claude_max_5x", "subscription_status": "active",
+                     "has_extra_usage_enabled": False,
+                     "subscription_created_at": "2026-05-08T04:19:33Z"},
+}
+
+
+@pytest.fixture()
+def oauth_api(monkeypatch):
+    """Anthropic's usage and profile endpoints, on loopback, answering only the
+    bearer the fake account holds."""
+    import http.server
+    import threading
+
+    hits: list[str] = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            hits.append(self.headers.get("Authorization") or "")
+            if self.headers.get("Authorization") != f"Bearer {FAKE_TOKEN}":
+                self.send_response(401); self.end_headers(); return
+            body = {"/api/oauth/usage": FAKE_USAGE, "/api/oauth/profile": FAKE_PROFILE}.get(self.path)
+            if body is None:
+                self.send_response(404); self.end_headers(); return
+            data = json.dumps(body).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *a):
+            pass
+
+    srv = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    monkeypatch.setattr(config, "CLAUDE_OAUTH_API", f"http://127.0.0.1:{srv.server_port}")
+    yield hits
+    srv.shutdown()
+
+
+def _claude_home(account: HostAccount, *, token: str | None = FAKE_TOKEN) -> Path:
+    """What a used Claude Code leaves in an account's home."""
+    home = Path(account.home)
+    cdir = home / ".claude"
+    cdir.mkdir(exist_ok=True)
+    (cdir / "settings.json").write_text(json.dumps({
+        "model": "claude-fable-5-1[1m]", "theme": "dark",
+        "env": {"MY_SECRET_THING": "hunter2-do-not-show"},
+        "permissions": {"allow": ["Bash(git status:*)"], "deny": ["Read(.env)"]},
+        "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "/opt/hook.sh", "timeout": 5}]}]},
+        "enabledPlugins": {"eng@shop": True, "ghost@shop": True},
+        "statusLine": {"type": "command", "command": "x"},
+    }))
+    if token:
+        (cdir / ".credentials.json").write_text(json.dumps({
+            "claudeAiOauth": {"accessToken": token, "refreshToken": "rt-secret",
+                              "subscriptionType": "max"}}))
+    (home / ".claude.json").write_text(json.dumps({
+        "installMethod": "native", "autoUpdates": False, "numStartups": 7,
+        "firstStartTime": "2026-06-22T04:10:20Z",
+        "oauthAccount": {"accountUuid": "must-not-appear"},
+        "projects": {"/tmp/a": {}, "/tmp/b": {}}, "mcpServers": {"local-fs": {}}}))
+    (cdir / "plugins").mkdir()
+    (cdir / "plugins" / "installed_plugins.json").write_text(json.dumps({
+        "version": 2, "plugins": {
+            "eng@shop": [{"scope": "user", "version": "2.9.0", "installedAt": "2026-08-21T04:57:36Z",
+                          "lastUpdated": "2026-08-21T04:57:36Z"}],
+            "off@shop": [{"scope": "user", "version": "1.0.0"}]}}))
+    (cdir / "plugins" / "known_marketplaces.json").write_text(json.dumps({
+        "shop": {"source": {"source": "github", "repo": "someone/shop"},
+                 "lastUpdated": "2026-09-01T00:00:00Z"}}))
+    (cdir / "skills" / "tidy").mkdir(parents=True)
+    (cdir / "skills" / "tidy" / "SKILL.md").write_text("# tidy")
+    (cdir / "skills" / "not-a-skill").mkdir()
+    (cdir / "CLAUDE.md").write_text("# global memo\n")
+    proj = cdir / "projects" / "-tmp-a"
+    proj.mkdir(parents=True)
+
+    def turn(sid, mid, ts, usage, model="claude-fable-5-1", cwd="/tmp/a"):
+        return json.dumps({"type": "assistant", "sessionId": sid, "timestamp": ts, "cwd": cwd,
+                           "gitBranch": "main", "requestId": "req_" + mid,
+                           "message": {"id": mid, "model": model, "role": "assistant",
+                                       "usage": usage, "content": [{"type": "text", "text": "hi"}]}})
+    u1 = {"input_tokens": 10, "cache_creation_input_tokens": 100,
+          "cache_read_input_tokens": 1000, "output_tokens": 50}
+    u2 = {"input_tokens": 5, "cache_creation_input_tokens": 0,
+          "cache_read_input_tokens": 2000, "output_tokens": 25}
+    (proj / "s1.jsonl").write_text("\n".join([
+        json.dumps({"type": "summary", "aiTitle": "Tidy the shed", "sessionId": "s1"}),
+        json.dumps({"type": "user", "cwd": "/tmp/a", "message": {"role": "user", "content": "go"}}),
+        # One reply, two content blocks: the same message id twice, counted once.
+        turn("s1", "msg_1", "2026-09-11T10:00:00Z", u1),
+        turn("s1", "msg_1", "2026-09-11T10:00:01Z", u1),
+        turn("s1", "msg_2", "2026-09-11T10:05:00Z", u2),
+        turn("s1", "msg_3", "2026-09-10T09:00:00Z", u2, model="<synthetic>"),
+    ]) + "\n")
+    old = proj / "ancient.jsonl"
+    old.write_text(turn("old", "msg_9", "2020-01-01T00:00:00Z", u1) + "\n")
+    then = time.time() - 400 * 86400
+    os.utime(old, (then, then))
+    return cdir
+
+
+class TestServerAgent:
+    def _signed_in_as(self, host, name, **kw):
+        host.add(name, **kw)
+        c = _fresh_client()
+        assert _login(c, name, f"pw-{name}").status_code == 200
+        return c
+
+    def test_reads_everything_as_the_account_and_leaks_nothing(self, client, host, oauth_api):
+        c = self._signed_in_as(host, "rita", signed_in=True)
+        _claude_home(host.accounts["rita"])
+        res = c.get("/api/claude/inspect")
+        assert res.status_code == 200, res.text
+        raw = res.text
+        got = res.json()
+        assert got["can_act"] is True and got["account"]["name"] == "rita"
+        insp = got["inspected"]
+        assert insp["ok"] is True, insp
+
+        # The plan, from the account's own login — which the page never sees.
+        assert oauth_api and all(h == f"Bearer {FAKE_TOKEN}" for h in oauth_api)
+        usage = insp["usage"]
+        assert usage["available"] is True
+        assert usage["windows"]["five_hour"]["utilization"] == 28.0
+        assert usage["windows"]["seven_day"]["resets_at"].startswith("2026-09-12T15")
+        assert usage["models"] == {"opus": {"utilization": 3.0,
+                                            "resets_at": "2026-09-12T15:00:00+00:00",
+                                            "locked_reason": None}}
+        assert usage["limits"][0]["kind"] == "session"
+        assert usage["plan"]["rate_limit_tier"] == "default_claude_max_5x"
+        assert usage["plan"]["has_max"] is True
+        for secret in (FAKE_TOKEN, "rt-secret", "acct-uuid-secret", "org-uuid-secret",
+                       "must-not-appear", "hunter2-do-not-show"):
+            assert secret not in raw, secret
+
+        # The CLI's own view, the same fields the status endpoint shows.
+        st = insp["status"]
+        assert st["ready"] is True and st["email"] == "carol@example.com"
+        assert st["version"] == "9.9.9"
+        assert "orgId" not in raw
+
+        # Connectors, parsed from `claude mcp list`.
+        mcp = {s["name"]: s for s in insp["mcp"]["servers"]}
+        assert mcp["claude.ai Gmail"]["state"] == "connected"
+        assert mcp["claude.ai Gmail"]["transport"] == "http"
+        assert mcp["plugin:pm:atlassian"]["state"] == "needs_auth"
+        assert mcp["plugin:pm:atlassian"]["transport"] == "sse"
+        assert mcp["plugin:pm:atlassian"]["target"] == "https://mcp.atlassian.com/v1/sse"
+        assert mcp["local-fs"]["state"] == "failed"
+        assert mcp["local-fs"]["transport"] == "stdio"
+
+        # Plugins: installed and enabled, installed and off, enabled but gone.
+        plugins = {p["key"]: p for p in insp["plugins"]["plugins"]}
+        assert plugins["eng@shop"]["enabled"] is True and plugins["eng@shop"]["version"] == "2.9.0"
+        assert plugins["off@shop"]["enabled"] is False
+        assert plugins["ghost@shop"]["enabled"] is True and plugins["ghost@shop"]["version"] == ""
+        assert insp["plugins"]["marketplaces"] == [
+            {"name": "shop", "source": "someone/shop", "updated_at": "2026-09-01T00:00:00Z"}]
+
+        # Settings: env is names only.
+        settings = insp["settings"]
+        assert settings["model"] == "claude-fable-5-1[1m]" and settings["theme"] == "dark"
+        assert settings["env_names"] == ["MY_SECRET_THING"]
+        assert settings["permissions"]["allow"] == ["Bash(git status:*)"]
+        assert settings["permissions"]["deny"] == ["Read(.env)"]
+        assert settings["hooks"] == [{"event": "Stop", "matcher": "", "type": "command",
+                                      "command": "/opt/hook.sh", "timeout": 5}]
+        assert settings["status_line"] is True
+        assert settings["install"]["method"] == "native"
+        assert settings["install"]["startups"] == 7
+        assert settings["install"]["projects"] == 2
+        assert settings["install"]["user_mcp_servers"] == ["local-fs"]
+
+        files = insp["files"]
+        assert files["skills"] == ["tidy"]
+        assert files["memory"]["exists"] is True and files["memory"]["bytes"] > 0
+
+        # Sessions: deduplicated, dated, bounded by age.
+        sessions = insp["sessions"]
+        assert sessions["count"] == 1
+        s1 = sessions["sessions"][0]
+        assert s1["id"] == "s1" and s1["title"] == "Tidy the shed"
+        assert s1["cwd"] == "/tmp/a" and s1["branch"] == "main"
+        assert s1["messages"] == 3
+        assert s1["tokens"] == {"input": 20, "cache_create": 100, "cache_read": 5000, "output": 100}
+        assert sessions["total"] == s1["tokens"]
+        assert [d["date"] for d in sessions["days"]] == ["2026-09-11", "2026-09-10"]
+        assert sessions["days"][0]["messages"] == 2
+        assert sessions["projects"][0]["cwd"] == "/tmp/a"
+        assert set(sessions["models"]) == {"claude-fable-5-1"}
+        assert sessions["truncated"] is False
+
+        # What its runs have cost through gatekeep, empty here but shaped.
+        assert got["spend"]["all"]["runs"] == 0 and got["spend"]["week"]["run_cost"] == 0
+
+    def test_usage_out_of_reach_leaves_the_rest_readable(self, client, host):
+        c = self._signed_in_as(host, "sara", signed_in=True)
+        _claude_home(host.accounts["sara"])
+        insp = c.get("/api/claude/inspect").json()["inspected"]
+        assert insp["ok"] is True
+        assert insp["usage"]["available"] is False
+        assert insp["usage"]["error"].startswith("could not read usage")
+        assert insp["usage"]["plan"] is None
+        assert len(insp["mcp"]["servers"]) == 3
+        assert insp["sessions"]["count"] == 1
+
+    def test_no_login_stored_means_no_usage_and_no_request(self, client, host, oauth_api):
+        c = self._signed_in_as(host, "tess")
+        _claude_home(host.accounts["tess"], token=None)
+        insp = c.get("/api/claude/inspect").json()["inspected"]
+        assert insp["usage"]["available"] is False
+        assert "no Claude subscription login" in insp["usage"]["error"]
+        assert oauth_api == []
+
+    def test_is_cached_until_asked_fresh(self, client, host, oauth_api):
+        c = self._signed_in_as(host, "uma", signed_in=True)
+        _claude_home(host.accounts["uma"])
+        c.get("/api/claude/inspect")
+        c.get("/api/claude/inspect")
+        assert len(oauth_api) == 2
+        c.get("/api/claude/inspect?fresh=true")
+        assert len(oauth_api) == 4
+
+    def test_runs_as_the_account_through_sudo(self, host):
+        other = host.add("lena")
+        argv, _ = hostaccount.command(other, "claude-inspect", "claude",
+                                      config.CLAUDE_OAUTH_API, "30")
+        assert argv[:5] == [config.SUDO_BIN, "-n", "-u", "lena", "--"]
+        assert argv[-4:] == ["claude-inspect", "claude", config.CLAUDE_OAUTH_API, "30"]
+
+    def test_an_agent_cannot_see_it(self, agent_token, as_agent, client, host):
+        config.AUTH_MODE = "password"
+        try:
+            token = agent_token(["repo:read", "runs:write"])
+        finally:
+            config.AUTH_MODE = "system"
+        assert client.get("/api/claude/inspect", headers=as_agent(token)).status_code == 403
+
+    def test_counts_what_this_persons_runs_spent(self, user, repo, agent):
+        with cursor() as conn:
+            conn.execute("""INSERT INTO agent_runs (agent_id, repo_id, task, status, created_at,
+                            cost_usd, input_tokens, output_tokens)
+                            VALUES (?, ?, 'x', 'succeeded', strftime('%Y-%m-%dT%H:%M:%SZ','now'),
+                                    0.25, 100, 40)""", (agent["id"], repo["id"]))
+            conn.execute("""INSERT INTO agent_runs (agent_id, repo_id, task, status, created_at,
+                            cost_usd, input_tokens, output_tokens)
+                            VALUES (?, ?, 'y', 'failed', '2020-01-01T00:00:00Z', 0.5, 10, 4)""",
+                         (agent["id"], repo["id"]))
+            conn.execute("""INSERT INTO agent_runs (agent_id, repo_id, task, status, created_at)
+                            VALUES (?, ?, 'z', 'queued', strftime('%Y-%m-%dT%H:%M:%SZ','now'))""",
+                         (agent["id"], repo["id"]))
+        spend = user.get("/api/claude/inspect").json()["spend"]
+        assert spend["week"]["runs"] == 2 and spend["week"]["run_cost"] == 0.25
+        assert spend["week"]["succeeded"] == 1 and spend["week"]["failed"] == 0
+        assert spend["all"]["runs"] == 3 and spend["all"]["run_cost"] == 0.75
+        assert spend["all"]["failed"] == 1
+        assert spend["all"]["input_tokens"] == 110
 
 
 # --------------------------------------------------------------------------- #
