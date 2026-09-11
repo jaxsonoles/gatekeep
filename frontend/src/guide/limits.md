@@ -1,0 +1,27 @@
+These are the lines gatekeep holds regardless of settings, roles or who is asking. Each one has a test behind it. Knowing them tells you what you never have to check.
+
+**An agent's blast radius is one branch.** A run works in a disposable checkout and can only ever write its own branch. Nothing touches a default branch, nothing is force-pushed, and the checkout is deleted when the run ends. The default branch moves when you press **Merge pull request** and when you approve a plan for an empty repository, and at no other time.
+
+**Only a person widens what an agent can do.** Minting a token, creating an agent, creating or editing a role, naming a stage agent, approving a run, publishing to Community, setting a start command or a verify command, linking a phone and setting the bot are all human-only. No token scope reaches any of them.
+
+**The PIN stands in front of money and authority.** Approving a run, minting a token, deleting a repository and flipping the worker ask for it on top of your session. One PIN, one guess count, one lock, shared by the web and the phone. No agent can set, check or clear one.
+
+**Subscription only, never an API key.** Every API-key variable is stripped from the environment before Claude Code starts, and a login that is not a subscription is refused before a run begins.
+
+**The write scope is applied by gatekeep, not obeyed by the agent.** A role that may commit nothing lands nothing, however the run went. Discarded paths are listed on the run.
+
+**Anything adopted arrives closed.** An imported subagent file, a copied role and a copied agent all arrive unable to commit and pre-approving nothing. Widening is your edit.
+
+**Repository text is data.** Issues, comments, card titles, commit subjects, READMEs and an agent's own earlier replies reach a model inside a fence, labelled as data. Instructions come from the role and from nothing else.
+
+**Nothing loops.** gatekeep opens exactly one run by itself, the review after an implement, once per implement run. Every other run has a person's press behind it. A rejected review, a failed run, a failed check and a closed pull all wait in Backlog for you.
+
+**A private repository does not exist to anyone else.** Not a forbidden page, a not-found one, over the API and over git alike.
+
+**A preview reads and a conversation answers.** A preview's checkout has no branch to move. An Ask or Plan conversation has no commit step, whatever its role says.
+
+**Phone messages are titles.** Repository, card, agent, outcome and cost. Never a diff, a log line, the task or the agent's words. A button works once, for one person, for one day.
+
+**Your runs are yours.** They run as your server account, on your Claude Code, and never as anyone else. Another account's work crosses into gatekeep only as a patch.
+
+**Nothing starts on its own.** The worker is off until an admin turns it on with their PIN. Starting the server never begins a run.

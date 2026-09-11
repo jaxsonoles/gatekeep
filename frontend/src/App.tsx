@@ -21,6 +21,7 @@ import { PeoplePage } from './pages/People'
 import { ServerPage } from './pages/Server'
 import { ServerAgentPage } from './pages/ServerAgent'
 import { CommunityPage } from './pages/Community'
+import { GuidePage } from './pages/Guide'
 
 import { AccountPage } from './pages/Account'
 import { PinPage } from './pages/Pin'
@@ -120,6 +121,7 @@ export function App() {
         <Route path="account" element={<AccountPage />} />
         <Route path="account/pin" element={<PinPage />} />
         <Route path="community" element={<CommunityPage />} />
+        <Route path="guide" element={<GuidePage />} />
 
         {user.is_admin && <Route path="people" element={<PeoplePage />} />}
         {user.is_admin && <Route path="server" element={<ServerPage />} />}

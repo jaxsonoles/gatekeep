@@ -64,6 +64,9 @@ export function TopBar() {
                   <Icon name="settings" /> Server settings
                 </Link>
               )}
+              <Link to="/guide" className="menu-item" onClick={close}>
+                <Icon name="book" /> Guide
+              </Link>
               <div className="menu-divider" />
               <div className="menu-row">
                 <span>Theme</span>
