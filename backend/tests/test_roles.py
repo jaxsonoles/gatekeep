@@ -10,8 +10,8 @@ import subprocess
 
 import pytest
 
-from gitit import config, roles, worker
-from gitit.db import cursor
+from gatekeep import config, roles, worker
+from gatekeep.db import cursor
 
 
 @pytest.fixture(autouse=True)
@@ -47,7 +47,7 @@ class TestShippedRoles:
         if role["write_scope"] != "docs":
             pytest.skip("not a docs role")
         keep, drop = roles.partition_paths(
-            ["src/app.py", "backend/gitit/worker.py", "docs/specs/card-1.md"],
+            ["src/app.py", "backend/gatekeep/worker.py", "docs/specs/card-1.md"],
             role["write_scope"])
         assert keep == ["docs/specs/card-1.md"]
         assert len(drop) == 2
@@ -97,7 +97,7 @@ class TestPartition:
 
     def test_code_still_refuses_secrets_and_local_state(self):
         keep, drop = roles.partition_paths(
-            [".env", "config/.env.local", "deploy/prod.pem", "data/gitit.db",
+            [".env", "config/.env.local", "deploy/prod.pem", "data/gatekeep.db",
              "src/app.py"], "code")
         assert keep == ["src/app.py"]
         assert len(drop) == 4
@@ -256,10 +256,10 @@ You audit repositories for leaked credentials and report what you find.
 
 
 class TestImport:
-    """A Claude Code subagent file becoming a gitit role.
+    """A Claude Code subagent file becoming a gatekeep role.
 
-    Note the direction of the defaults. A foreign file never said what gitit
-    should let it commit, so gitit must not decide for it.
+    Note the direction of the defaults. A foreign file never said what gatekeep
+    should let it commit, so gatekeep must not decide for it.
     """
 
     def test_a_subagent_file_becomes_a_role(self, user):
@@ -301,7 +301,7 @@ class TestImport:
         assert user.post("/api/roles/import", json=body).status_code == 409
 
     def test_import_is_human_only(self, user, agent_token, as_agent):
-        from gitit.auth import ALL_SCOPES
+        from gatekeep.auth import ALL_SCOPES
         token = agent_token(list(ALL_SCOPES))
         res = user.post("/api/roles/import", json={"text": SUBAGENT},
                         headers=as_agent(token))
@@ -319,7 +319,7 @@ class TestImport:
 
     def test_listing_importable_files_is_human_only(
             self, user, agent_token, as_agent):
-        from gitit.auth import ALL_SCOPES
+        from gatekeep.auth import ALL_SCOPES
         token = agent_token(list(ALL_SCOPES))
         assert user.get("/api/roles/importable",
                         headers=as_agent(token)).status_code == 403

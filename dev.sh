@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# gitit dev/serve helper.
+# gatekeep dev/serve helper.
 #
 #   ./dev.sh setup     install backend + frontend dependencies
 #   ./dev.sh dev       backend on :8811 + Vite dev server on :5273 (hot reload)
 #   ./dev.sh serve     build the frontend, then serve everything from :8811
-#   ./dev.sh stop      stop whatever is listening on the gitit port
+#   ./dev.sh stop      stop whatever is listening on the gatekeep port
 #   ./dev.sh update    git pull, rebuild, reinstall, restart the service
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PORT="${GITIT_PORT:-8811}"
+PORT="${GATEKEEP_PORT:-8811}"
 UV="${UV:-$HOME/.local/bin/uv}"
 PY="$ROOT/backend/.venv/bin/python"
 
@@ -29,7 +29,7 @@ case "${1:-dev}" in
 
   dev)
     stop_backend
-    (cd "$ROOT/backend" && GITIT_RELOAD=1 "$PY" -m gitit) &
+    (cd "$ROOT/backend" && GATEKEEP_RELOAD=1 "$PY" -m gatekeep) &
     BACK=$!
     trap 'kill $BACK 2>/dev/null || true' EXIT
     (cd "$ROOT/frontend" && npm run dev)
@@ -38,7 +38,7 @@ case "${1:-dev}" in
   serve)
     (cd "$ROOT/frontend" && npm run build)
     stop_backend
-    cd "$ROOT/backend" && exec "$PY" -m gitit
+    cd "$ROOT/backend" && exec "$PY" -m gatekeep
     ;;
 
   stop)
@@ -52,11 +52,11 @@ case "${1:-dev}" in
     (cd "$ROOT" && git pull --ff-only)
     (cd "$ROOT/frontend" && npm install --silent && npm run build)
     (cd "$ROOT/backend" && "$UV" pip install -q -e .)
-    if systemctl --user is-enabled gitit >/dev/null 2>&1; then
-      systemctl --user restart gitit
-      echo "restarted the gitit service — migrations run on this boot"
+    if systemctl --user is-enabled gatekeep >/dev/null 2>&1; then
+      systemctl --user restart gatekeep
+      echo "restarted the gatekeep service — migrations run on this boot"
     else
-      echo "updated. gitit is not installed as a service; restart it yourself"
+      echo "updated. gatekeep is not installed as a service; restart it yourself"
       echo "(or install it: see 'Running as a service' in the README)"
     fi
     ;;

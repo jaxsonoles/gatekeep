@@ -26,7 +26,7 @@ export function LoginPage() {
   return (
     <div className="signin">
       <span className="wordmark"><Mark /></span>
-      <h1>{system ? <>Sign in to gitit on <b>{host}</b></> : 'Sign in to gitit'}</h1>
+      <h1>{system ? <>Sign in to gatekeep on <b>{host}</b></> : 'Sign in to gatekeep'}</h1>
       {error && <div className="signin-error"><Alert>{error}</Alert></div>}
       <form className="signin-card" onSubmit={submit}>
         <div className="field" style={{ marginBottom: 0 }}>
@@ -52,8 +52,8 @@ export function LoginPage() {
         </p>
       ) : (
         <p className="signin-note">
-          First run uses <code>local</code> / <code>gitit</code> unless you set{' '}
-          <code>GITIT_USER</code> and <code>GITIT_PASSWORD</code>. Change the
+          First run uses <code>local</code> / <code>gatekeep</code> unless you set{' '}
+          <code>GATEKEEP_USER</code> and <code>GATEKEEP_PASSWORD</code>. Change the
           password before exposing this anywhere.
         </p>
       )}

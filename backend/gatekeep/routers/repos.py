@@ -1,0 +1,468 @@
+from __future__ import annotations
+
+import re
+import sqlite3
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from pydantic import BaseModel, Field, field_validator
+
+from .. import community, gitcmd
+from ..access import check_read, check_write, git_dir, load_repo, repo_json
+from ..auth import Actor, audit, current_actor, optional_actor, require_human
+from ..db import get_db, now
+
+router = APIRouter(prefix="/api/repos", tags=["repos"])
+
+README_NAMES = ("README.md", "README.markdown", "README.rst", "README.txt",
+                "README", "readme.md", "Readme.md")
+
+
+class CreateRepoBody(BaseModel):
+    name: str = Field(min_length=1, max_length=64)
+    description: str = Field(default="", max_length=500)
+    is_private: bool = False
+    initialize: bool = True
+    default_branch: str = Field(default="main", max_length=64)
+
+    @field_validator("name", "default_branch")
+    @classmethod
+    def _valid(cls, v: str) -> str:
+        if not gitcmd.NAME_RE.match(v):
+            raise ValueError("must start alphanumeric; letters, digits, . _ - only")
+        return v
+
+
+class UpdateRepoBody(BaseModel):
+    description: str | None = Field(default=None, max_length=500)
+    is_private: bool | None = None
+    default_branch: str | None = None
+    agent_write: bool | None = None
+    agent_approval: bool | None = None
+    # verify_cmd is deliberately absent — see set_verify_cmd().
+
+
+class VerifyCmdBody(BaseModel):
+    verify_cmd: str = Field(default="", max_length=500)
+
+
+SCOPES = ("mine", "community", "all")
+
+
+def _visible(conn: sqlite3.Connection, actor: Actor | None,
+             scope: str = "all", topic: str = "") -> list[sqlite3.Row]:
+    """Repos the actor may read, narrowed by scope.
+
+    mine       — owned by the actor (the dashboard)
+    community  — published by someone else (the catalog)
+    all        — everything readable, the pre-multi-account list
+    """
+    where, args = ["1"], []
+    if actor is None:
+        where.append("r.is_private = 0")
+    elif actor.kind == "agent":
+        where.append("r.owner_id = ?"); args.append(actor.user_id)
+    else:
+        where.append("(r.is_private = 0 OR r.owner_id = ?)"); args.append(actor.user_id)
+    if scope == "mine":
+        where.append("r.owner_id = ?"); args.append(actor.user_id if actor else -1)
+    elif scope == "community":
+        where.append("r.published = 1 AND r.is_private = 0 AND r.owner_id != ?")
+        args.append(actor.user_id if actor else -1)
+    if topic:
+        where.append(community.topic_clause("r")); args.append(f"%,{topic},%")
+    sql = f"""SELECT r.*, u.username AS owner_name, u.accent AS owner_accent
+              FROM repos r JOIN users u ON u.id = r.owner_id
+              WHERE {' AND '.join(where)} ORDER BY r.updated_at DESC"""
+    return conn.execute(sql, args).fetchall()
+
+
+def _summary(conn: sqlite3.Connection, repo: sqlite3.Row,
+             actor: Actor | None = None, light: bool = False) -> dict[str, Any]:
+    """One repo for a list. `light` skips the two git calls (is_empty, log) —
+    the catalog shows every published repo on the instance, and two processes
+    per card is the difference between a page and a fan spinning."""
+    gd = git_dir(repo)
+    stars = conn.execute("SELECT COUNT(*) FROM stars WHERE repo_id=?",
+                         (repo["id"],)).fetchone()[0]
+
+    issues = conn.execute(
+        "SELECT COUNT(*) FROM issues WHERE repo_id=? AND state='open'",
+        (repo["id"],)).fetchone()[0]
+    pulls = conn.execute(
+        "SELECT COUNT(*) FROM pulls WHERE repo_id=? AND state='open'",
+        (repo["id"],)).fetchone()[0]
+    cards = conn.execute(
+        """SELECT COUNT(*) FROM cards c JOIN boards b ON b.id = c.board_id
+           WHERE b.repo_id = ?""", (repo["id"],)).fetchone()[0]
+    empty, last = None, None
+    if not light:
+        empty = not gd.exists() or gitcmd.is_empty(gd)
+        if not empty:
+            commits = gitcmd.log(gd, repo["default_branch"], limit=1)
+            last = commits[0] if commits else None
+    return repo_json(repo, {
+        "stars": stars, "open_issues": issues, "open_pulls": pulls,
+        "card_count": cards, "empty": empty, "last_commit": last,
+    }, actor)
+
+
+
+# --------------------------------------------------------------------------- #
+# collection
+# --------------------------------------------------------------------------- #
+
+@router.get("")
+def list_repos(actor: Actor | None = Depends(optional_actor),
+               conn: sqlite3.Connection = Depends(get_db),
+               q: str = Query(default=""), scope: str = Query(default="all"),
+               topic: str = Query(default="")):
+    if scope not in SCOPES:
+        raise HTTPException(status_code=400, detail=f"scope must be one of {SCOPES}")
+    if topic and not community.TOPIC_RE.match(topic):
+        return {"repos": [], "topics": []}
+    rows = _visible(conn, actor, scope, topic)
+    if q:
+        rows = [r for r in rows if community.matches(r, q, "name", "description")]
+    light = scope == "community"
+    out: dict[str, Any] = {
+        "repos": [_summary(conn, r, actor, light) for r in rows],
+        "topics": community.topic_counts(rows)}
+    if scope == "community" and actor is not None and actor.kind == "user":
+        # The catalog deliberately withholds your own repos, which reads as a
+        # failed publish on an instance where you are the only account. Hand
+        # back what you published so the page can show it rather than deny it.
+        yours = [r for r in _visible(conn, actor, "mine") if r["published"]]
+        out["yours"] = [_summary(conn, r, actor, True) for r in yours]
+    return out
+
+
+
+@router.post("", status_code=201)
+def create_repo(body: CreateRepoBody, actor: Actor = Depends(require_human),
+                conn: sqlite3.Connection = Depends(get_db)):
+    owner = conn.execute("SELECT * FROM users WHERE id=?", (actor.user_id,)).fetchone()
+    exists = conn.execute("SELECT 1 FROM repos WHERE owner_id=? AND name=?",
+                          (actor.user_id, body.name)).fetchone()
+    if exists:
+        raise HTTPException(status_code=409, detail="you already have a repo by that name")
+    try:
+        gd = gitcmd.init_repo(owner["username"], body.name, body.default_branch)
+    except gitcmd.GitError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+
+    if body.initialize:
+        title = f"# {body.name}\n"
+        desc = f"\n{body.description}\n" if body.description else "\n"
+        gitcmd.seed_initial_commit(
+            gd, body.default_branch,
+            {"README.md": title + desc},
+            owner["display_name"] or owner["username"],
+            owner["email"] or "local@gatekeep.local",
+        )
+
+    ts = now()
+    cur = conn.execute(
+        """INSERT INTO repos (owner_id, name, description, default_branch,
+                              is_private, created_at, updated_at)
+           VALUES (?,?,?,?,?,?,?)""",
+        (actor.user_id, body.name, body.description, body.default_branch,
+         int(body.is_private), ts, ts),
+    )
+    audit(conn, actor, "repo.create", cur.lastrowid, body.name)
+    repo = load_repo(conn, owner["username"], body.name)
+    return _summary(conn, repo, actor)
+
+
+# --------------------------------------------------------------------------- #
+# single repo
+# --------------------------------------------------------------------------- #
+
+@router.get("/{owner}/{name}")
+def get_repo(owner: str, name: str, actor: Actor | None = Depends(optional_actor),
+             conn: sqlite3.Connection = Depends(get_db)):
+    repo = load_repo(conn, owner, name)
+    check_read(repo, actor)
+    gd = git_dir(repo)
+    data = _summary(conn, repo, actor)
+    starred = False
+    if actor:
+        starred = conn.execute("SELECT 1 FROM stars WHERE user_id=? AND repo_id=?",
+                               (actor.user_id, repo["id"])).fetchone() is not None
+    data.update({
+        "starred": starred,
+        "branches": gitcmd.branches(gd) if gd.exists() else [],
+        "tags": gitcmd.tags(gd) if gd.exists() else [],
+        "commit_count": gitcmd.commit_count(gd, repo["default_branch"]) if gd.exists() else 0,
+        "size_bytes": gitcmd.repo_size_bytes(gd) if gd.exists() else 0,
+    })
+    return data
+
+
+@router.patch("/{owner}/{name}")
+def update_repo(owner: str, name: str, body: UpdateRepoBody,
+                actor: Actor = Depends(current_actor),
+                conn: sqlite3.Connection = Depends(get_db)):
+    repo = load_repo(conn, owner, name)
+    check_write(repo, actor)
+    fields, values = [], []
+    for key in ("description", "is_private", "default_branch",
+                "agent_write", "agent_approval"):
+        val = getattr(body, key)
+        if val is None:
+            continue
+        fields.append(f"{key} = ?")
+        values.append(int(val) if isinstance(val, bool) else val)
+    if body.default_branch is not None:
+        gd = git_dir(repo)
+        if not gitcmd.is_empty(gd):
+            try:
+                gitcmd.run(gd, "symbolic-ref", "HEAD",
+                           f"refs/heads/{body.default_branch}")
+            except gitcmd.GitError as e:
+                raise HTTPException(status_code=400, detail=str(e)) from e
+    if body.is_private and repo["published"]:
+        # Private and published contradict; going private wins, and the
+        # listing is dropped rather than left dangling.
+        fields.append("published = 0")
+
+    if fields:
+        values += [now(), repo["id"]]
+        conn.execute(f"UPDATE repos SET {', '.join(fields)}, updated_at=? WHERE id=?",
+                     values)
+        audit(conn, actor, "repo.update", repo["id"], ", ".join(fields))
+    return _summary(conn, load_repo(conn, owner, name), actor)
+
+
+@router.put("/{owner}/{name}/publish")
+def publish(owner: str, name: str, body: community.PublishBody,
+            actor: Actor = Depends(require_human),
+            conn: sqlite3.Connection = Depends(get_db)):
+    """List (or delist) this repo under Community Tools.
+
+    Its own human-only endpoint rather than a field on the PATCH, like
+    verify_cmd: publishing is what lets another account run this repo's start
+    command, so a token holding 'repo:write' must not be able to do it.
+    """
+    repo = load_repo(conn, owner, name)
+    check_write(repo, actor)
+    if body.published and repo["is_private"]:
+        raise HTTPException(status_code=400,
+                            detail="a private repository cannot be published — "
+                                   "make it internal first")
+    topics = community.normalise_topics(body.topics)
+    conn.execute("UPDATE repos SET published=?, topics=?, updated_at=? WHERE id=?",
+                 (int(body.published), ",".join(topics), now(), repo["id"]))
+    audit(conn, actor, "repo.publish" if body.published else "repo.unpublish",
+          repo["id"], ", ".join(topics))
+    return _summary(conn, load_repo(conn, owner, name), actor)
+
+
+
+@router.put("/{owner}/{name}/verify-cmd")
+def set_verify_cmd(owner: str, name: str, body: VerifyCmdBody,
+                   actor: Actor = Depends(require_human),
+                   conn: sqlite3.Connection = Depends(get_db)):
+    """Set the command that gates this repo's agent runs.
+
+    Human-only, and deliberately not part of `UpdateRepoBody`. This is arbitrary
+    shell execution on the host, outside the permission mode that bounds the
+    agent — so it is authority, and rule 1 says authority needs a human. Reaching
+    it through the general PATCH would hand it to any token with 'repo:write'.
+    """
+    repo = load_repo(conn, owner, name)
+    check_read(repo, actor)          # a private repo 404s before it 403s (rule 4)
+    if actor.user_id != repo["owner_id"]:
+        raise HTTPException(status_code=403, detail="not your repository")
+    command = body.verify_cmd.strip()
+    conn.execute("UPDATE repos SET verify_cmd=?, updated_at=? WHERE id=?",
+                 (command, now(), repo["id"]))
+    # The command itself never goes in the detail: the activity feed is readable
+    # by anyone who can read the repo, which would undo the owner-only gating.
+    audit(conn, actor, "repo.verify_cmd", repo["id"],
+          "set" if command else "cleared")
+    return _summary(conn, load_repo(conn, owner, name), actor)
+
+
+@router.delete("/{owner}/{name}")
+def delete_repo(owner: str, name: str, actor: Actor = Depends(require_human),
+                conn: sqlite3.Connection = Depends(get_db)):
+    repo = load_repo(conn, owner, name)
+    if actor.user_id != repo["owner_id"]:
+        raise HTTPException(status_code=403, detail="not your repository")
+    gd = git_dir(repo)
+    if gd.exists():
+        gitcmd.delete_repo(gd)
+    conn.execute("DELETE FROM repos WHERE id=?", (repo["id"],))
+    audit(conn, actor, "repo.delete", None, f"{owner}/{name}")
+    return {"ok": True}
+
+
+@router.put("/{owner}/{name}/star")
+def star(owner: str, name: str, actor: Actor = Depends(require_human),
+         conn: sqlite3.Connection = Depends(get_db)):
+    repo = load_repo(conn, owner, name)
+    check_read(repo, actor)
+    conn.execute("INSERT OR IGNORE INTO stars (user_id, repo_id, created_at) VALUES (?,?,?)",
+                 (actor.user_id, repo["id"], now()))
+    return {"starred": True}
+
+
+@router.delete("/{owner}/{name}/star")
+def unstar(owner: str, name: str, actor: Actor = Depends(require_human),
+           conn: sqlite3.Connection = Depends(get_db)):
+    repo = load_repo(conn, owner, name)
+    conn.execute("DELETE FROM stars WHERE user_id=? AND repo_id=?",
+                 (actor.user_id, repo["id"]))
+    return {"starred": False}
+
+
+# --------------------------------------------------------------------------- #
+# git content
+# --------------------------------------------------------------------------- #
+
+def _open(conn: sqlite3.Connection, owner: str, name: str, actor: Actor | None):
+    repo = load_repo(conn, owner, name)
+    check_read(repo, actor)
+    gd = git_dir(repo)
+    if not gd.exists():
+        raise HTTPException(status_code=404, detail="repository store is missing")
+    return repo, gd
+
+
+@router.get("/{owner}/{name}/branches")
+def list_branches(owner: str, name: str, actor: Actor | None = Depends(optional_actor),
+                  conn: sqlite3.Connection = Depends(get_db)):
+    _, gd = _open(conn, owner, name, actor)
+    return {"branches": gitcmd.branches(gd), "tags": gitcmd.tags(gd)}
+
+
+@router.get("/{owner}/{name}/tree")
+def tree(owner: str, name: str, ref: str = "", path: str = "",
+         actor: Actor | None = Depends(optional_actor),
+         conn: sqlite3.Connection = Depends(get_db)):
+    repo, gd = _open(conn, owner, name, actor)
+    ref = ref or repo["default_branch"]
+    if gitcmd.is_empty(gd):
+        return {"ref": ref, "path": path, "entries": [], "empty": True}
+    try:
+        entries = gitcmd.list_tree(gd, ref, path)
+    except gitcmd.GitError as e:
+        raise HTTPException(status_code=404, detail=str(e)) from e
+    return {"ref": ref, "path": path, "entries": entries, "empty": False}
+
+
+@router.get("/{owner}/{name}/tree-meta")
+def tree_meta(owner: str, name: str, ref: str = "", path: str = "",
+              actor: Actor | None = Depends(optional_actor),
+              conn: sqlite3.Connection = Depends(get_db)):
+    """Latest commit per entry. Split from /tree so the browser paints first."""
+    repo, gd = _open(conn, owner, name, actor)
+    ref = ref or repo["default_branch"]
+    if gitcmd.is_empty(gd):
+        return {"meta": {}}
+    entries = gitcmd.list_tree(gd, ref, path)
+    return {"meta": gitcmd.last_commits_for(gd, ref, [e["path"] for e in entries])}
+
+
+@router.get("/{owner}/{name}/blob")
+def blob(owner: str, name: str, path: str, ref: str = "",
+         actor: Actor | None = Depends(optional_actor),
+         conn: sqlite3.Connection = Depends(get_db)):
+    repo, gd = _open(conn, owner, name, actor)
+    ref = ref or repo["default_branch"]
+    try:
+        if gitcmd.object_type(gd, ref, path) != "blob":
+            raise HTTPException(status_code=400, detail="path is not a file")
+        data = gitcmd.read_blob(gd, ref, path)
+    except gitcmd.GitError as e:
+        raise HTTPException(status_code=404, detail=str(e)) from e
+    commits = gitcmd.log(gd, ref, path, limit=1)
+    data["last_commit"] = commits[0] if commits else None
+    data["ref"] = ref
+    return data
+
+
+@router.get("/{owner}/{name}/raw")
+def raw(owner: str, name: str, path: str, ref: str = "",
+        actor: Actor | None = Depends(optional_actor),
+        conn: sqlite3.Connection = Depends(get_db)):
+    repo, gd = _open(conn, owner, name, actor)
+    ref = ref or repo["default_branch"]
+    try:
+        content = gitcmd.raw_blob(gd, ref, path)
+    except gitcmd.GitError as e:
+        raise HTTPException(status_code=404, detail=str(e)) from e
+    import mimetypes
+    mime = mimetypes.guess_type(path)[0] or "application/octet-stream"
+    if mime.startswith("text/"):
+        mime = "text/plain; charset=utf-8"
+    return Response(content=content, media_type=mime)
+
+
+@router.get("/{owner}/{name}/readme")
+def readme(owner: str, name: str, ref: str = "",
+           actor: Actor | None = Depends(optional_actor),
+           conn: sqlite3.Connection = Depends(get_db)):
+    repo, gd = _open(conn, owner, name, actor)
+    ref = ref or repo["default_branch"]
+    if gitcmd.is_empty(gd):
+        return {"readme": None}
+    try:
+        names = {e["name"] for e in gitcmd.list_tree(gd, ref, "")}
+    except gitcmd.GitError:
+        return {"readme": None}
+    for candidate in README_NAMES:
+        if candidate in names:
+            data = gitcmd.read_blob(gd, ref, candidate)
+            return {"readme": data}
+    return {"readme": None}
+
+
+@router.get("/{owner}/{name}/commits")
+def commits(owner: str, name: str, ref: str = "", path: str = "",
+            page: int = Query(default=1, ge=1), per_page: int = Query(default=30, le=100),
+            actor: Actor | None = Depends(optional_actor),
+            conn: sqlite3.Connection = Depends(get_db)):
+    repo, gd = _open(conn, owner, name, actor)
+    ref = ref or repo["default_branch"]
+    try:
+        items = gitcmd.log(gd, ref, path, limit=per_page + 1, skip=(page - 1) * per_page)
+    except gitcmd.GitError as e:
+        raise HTTPException(status_code=404, detail=str(e)) from e
+    has_more = len(items) > per_page
+    return {"commits": items[:per_page], "page": page, "has_more": has_more, "ref": ref}
+
+
+@router.get("/{owner}/{name}/commits/{sha}")
+def commit_detail(owner: str, name: str, sha: str,
+                  actor: Actor | None = Depends(optional_actor),
+                  conn: sqlite3.Connection = Depends(get_db)):
+    _, gd = _open(conn, owner, name, actor)
+    try:
+        return gitcmd.commit(gd, sha)
+    except gitcmd.GitError as e:
+        raise HTTPException(status_code=404, detail=str(e)) from e
+
+
+@router.get("/{owner}/{name}/compare")
+def compare(owner: str, name: str, base: str, head: str,
+            actor: Actor | None = Depends(optional_actor),
+            conn: sqlite3.Connection = Depends(get_db)):
+    _, gd = _open(conn, owner, name, actor)
+    try:
+        return gitcmd.diff_refs(gd, base, head)
+    except gitcmd.GitError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+
+
+@router.get("/{owner}/{name}/activity")
+def activity(owner: str, name: str, limit: int = Query(default=50, le=200),
+             actor: Actor | None = Depends(optional_actor),
+             conn: sqlite3.Connection = Depends(get_db)):
+    repo = load_repo(conn, owner, name)
+    check_read(repo, actor)
+    rows = conn.execute(
+        """SELECT * FROM audit_log WHERE repo_id = ? ORDER BY id DESC LIMIT ?""",
+        (repo["id"], limit)).fetchall()
+    return {"events": [dict(r) for r in rows]}

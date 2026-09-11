@@ -1,0 +1,48 @@
+# gatekeep — local agent-native git forge.
+#
+#   cp deploy/gatekeep.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now gatekeep
+#   loginctl enable-linger "$USER"     # survive logout and reboot
+#
+# Edit ExecStart's WorkingDirectory if the checkout lives elsewhere.
+
+[Unit]
+Description=gatekeep — local git forge for developing with coding agents
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/gatekeep/backend
+ExecStart=%h/gatekeep/backend/.venv/bin/python -m gatekeep
+Restart=on-failure
+RestartSec=5
+
+# Bind address. 127.0.0.1 keeps it local; put it behind `tailscale serve` or an
+# SSH tunnel rather than binding 0.0.0.0:
+#   sudo tailscale serve --bg 8811    # https://<host>.<tailnet>.ts.net -> here
+Environment=GATEKEEP_HOST=127.0.0.1
+Environment=GATEKEEP_PORT=8811
+
+# Phone notifications are on; the Telegram bot itself is set in the app under
+# Server, not here. Set GATEKEEP_NOTIFY=0 to send nothing and never poll the bot.
+# Environment=GATEKEEP_NOTIFY=0
+
+# The worker executes agent runs by driving a coding-agent CLI. It is OFF here
+# on purpose — flip it to 1 once you have read the safety notes in the README.
+Environment=GATEKEEP_WORKER=0
+
+# The CLI authenticates with your subscription. It needs HOME to find that
+# login, which %h provides. Do not add ANTHROPIC_API_KEY here; the worker
+# strips it anyway.
+Environment=HOME=%h
+
+# You sign in with your account on this server, and runs use that account's own
+# Claude Code. This unit runs as you, so you need nothing more; for anyone else
+# see deploy/sudoers.gatekeep and "Server accounts" in the README.
+Environment=GATEKEEP_AUTH=system
+# Environment=GATEKEEP_ALLOWED_GROUP=gatekeep
+
+[Install]
+WantedBy=default.target

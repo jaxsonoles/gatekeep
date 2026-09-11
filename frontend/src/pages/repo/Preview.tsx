@@ -115,10 +115,10 @@ export function PreviewPage() {
 
   /** One press, whatever state the repo is in.
    *
-   *  When there is no command yet but gitit has worked one out, pressing the
+   *  When there is no command yet but gatekeep has worked one out, pressing the
    *  button saves it and starts — the command is on screen right above the
    *  button, so this is still a person choosing to run a named thing, not
-   *  gitit running something on its own. Filling a field, saving it, and then
+   *  gatekeep running something on its own. Filling a field, saving it, and then
    *  pressing a second button was three steps to express one intention. */
   async function start(command?: string) {
     setBusy(true); setError(null)
@@ -157,7 +157,7 @@ export function PreviewPage() {
           {configured
             ? "Checks this ref out on its own and runs the repository's start command."
             : proposed
-              ? 'Nothing set up yet — Quick start will use what gitit found.'
+              ? 'Nothing set up yet — Quick start will use what gatekeep found.'
               : 'Needs a start command first — one line, below.'}
         </span>
         {/* Never a disabled primary button here. One that cannot be pressed and
@@ -446,7 +446,7 @@ function StartCommand({ repo, refName, onSaved, collapsed = false, inputRef,
         <p className="hint" style={{ marginTop: 0 }}>
           Run from the root of a throwaway checkout of the ref you picked, with{' '}
           <span className="mono">$PORT</span> and <span className="mono">$HOST</span> set.
-          Bind those and nothing else — a server on a hardcoded port is one gitit
+          Bind those and nothing else — a server on a hardcoded port is one gatekeep
           cannot reach.
         </p>
         <div className="row" style={{ gap: 8 }}>
@@ -482,7 +482,7 @@ function StartCommand({ repo, refName, onSaved, collapsed = false, inputRef,
 
         {guess.data && guess.data.suggestions.length === 0 && (
           <p className="tiny faint" style={{ marginTop: 10, marginBottom: 0 }}>
-            Nothing on <span className="mono">{refName}</span> told gitit how this
+            Nothing on <span className="mono">{refName}</span> told gatekeep how this
             starts — no package.json script, no runnable module, no manage.py. Write
             the command you would type, with <span className="mono">$PORT</span> in
             place of the port.
@@ -490,7 +490,7 @@ function StartCommand({ repo, refName, onSaved, collapsed = false, inputRef,
         )}
         <p className="tiny faint" style={{ marginBottom: 0, marginTop: 12 }}>
           {guess.data?.next_port
-            ? <>gitit picks the port when you press Quick start — right now it would
+            ? <>gatekeep picks the port when you press Quick start — right now it would
                 be <span className="mono">{guess.data.next_port}</span>, with{' '}
                 {guess.data.free_ports} free on{' '}
                 <span className="mono">{guess.data.preview_host}</span>. </>

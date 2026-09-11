@@ -13,8 +13,8 @@ import time
 
 import pytest
 
-from gitit import chat, config, roles
-from gitit.db import cursor
+from gatekeep import chat, config, roles
+from gatekeep.db import cursor
 
 
 @pytest.fixture()
@@ -52,7 +52,7 @@ def _ask(user, repo, message="How is this project going?"):
 
 
 class TestStatusBrief:
-    """The brief is gitit's own sentence about the repo, built from SQL."""
+    """The brief is gatekeep's own sentence about the repo, built from SQL."""
 
     def test_brief_reports_the_board_and_the_absence_of_runs(self, user, repo):
         base = f"/api/repos/{repo['full_name']}/board"
@@ -109,7 +109,7 @@ class TestPrompt:
         assert prompt.count(f"{token}>>>") == prompt.count(f"<<<{token}")
 
     def test_the_agents_own_earlier_replies_are_fenced_too(self, user, repo):
-        """History is not trusted just because gitit wrote it down: half of it
+        """History is not trusted just because gatekeep wrote it down: half of it
         was produced by the model itself."""
         with cursor() as conn:
             row = conn.execute(
@@ -270,6 +270,6 @@ class TestConversation:
 
 
 def _actor(conn, user_id):
-    from gitit.auth import Actor
+    from gatekeep.auth import Actor
     row = conn.execute("SELECT username FROM users WHERE id=?", (user_id,)).fetchone()
     return Actor(kind="user", id=user_id, name=row["username"], user_id=user_id)

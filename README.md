@@ -1,8 +1,8 @@
-# gitit
+# gatekeep
 
 A local git forge built for developing with coding agents.
 
-gitit runs on your own machine and does three things a plain `git init --bare`
+gatekeep runs on your own machine and does three things a plain `git init --bare`
 doesn't: it gives you a **kanban board** to plan work on, it treats **agents as
 first-class accounts** with their own scoped credentials, and it **executes the
 work** — handing a card to an agent builds a throwaway worktree, drives Claude
@@ -27,9 +27,9 @@ Working with a coding agent locally usually means keeping the plan in your head,
 pasting tasks into a terminal, and losing the thread of what ran, what it
 touched, and whether you ever reviewed it.
 
-gitit makes each of those a real object:
+gatekeep makes each of those a real object:
 
-| The thing in your head | The thing in gitit |
+| The thing in your head | The thing in gatekeep |
 |---|---|
 | "next I should…" | a **card** on the board |
 | "go do this one" | a **run**, opened by dispatching the card |
@@ -45,12 +45,12 @@ The board is the front door. Everything else hangs off a card.
 
 ```bash
 ./dev.sh setup                 # install backend + frontend deps
-GITIT_WORKER=1 ./dev.sh serve  # build the UI and serve everything on :8811
+GATEKEEP_WORKER=1 ./dev.sh serve  # build the UI and serve everything on :8811
 ```
 
 Open <http://127.0.0.1:8811> and sign in with **your username and password on
 this machine**. If Claude Code is not installed or not signed in on that
-account, gitit says so and offers to do both before you go further. See
+account, gatekeep says so and offers to do both before you go further. See
 [Server accounts](#server-accounts).
 
 `./dev.sh dev` instead runs the backend with reload plus the Vite dev server on
@@ -84,7 +84,7 @@ optional model, its own avatar, and credentials that are *narrower than yours*.
 
 ### Roles
 
-A role is what an agent is *for*. gitit ships eight — `triage`, `research`,
+A role is what an agent is *for*. gatekeep ships eight — `triage`, `research`,
 `spec`, `plan`, `implement`, `test`, `review`, `docs` — and you can edit any of
 them or write your own. A role carries three things:
 
@@ -93,7 +93,7 @@ them or write your own. A role carries three things:
 - **Limits** — model, effort, tool list, spend ceiling, timeout. A `spec` run is
   sonnet with a $1 cap; `implement` is the one that gets a real budget.
 - **A write scope** — `none`, `docs`, or `code`. This is the one that binds.
-  gitit applies it when it stages the commit, not by asking the agent nicely, so
+  gatekeep applies it when it stages the commit, not by asking the agent nicely, so
   a spec agent that decides to implement the feature anyway still lands a branch
   containing only its specification. Discarded paths are logged on the run.
 
@@ -103,7 +103,7 @@ be widening its own authority.
 
 You can also **import** a Claude Code subagent definition — paste the file and
 it becomes a role. It arrives able to commit nothing and with the damaging tools
-denied, because the file never said what gitit should let it write and gitit
+denied, because the file never said what gatekeep should let it write and gatekeep
 will not guess. Widen it yourself once you have read it.
 
 **Tokens** are minted by a human, shown exactly once, and stored only as a
@@ -131,13 +131,13 @@ run against that repo, the run parks in `awaiting_approval` and the worker will
 not touch it until you approve. When *you* dispatch a card, you are the
 approval, and it goes straight to the queue.
 
-### Driving gitit from an external Claude Code session
+### Driving gatekeep from an external Claude Code session
 
 You don't have to use the built-in worker. A token with `board:write` and
 `runs:write` can pull work itself:
 
 ```bash
-TOKEN=gitit_…                       # minted in the UI, shown once
+TOKEN=gatekeep_…                       # minted in the UI, shown once
 REPO=http://127.0.0.1:8811/api/repos/local/myrepo
 
 # take the top card off Ready and open a run for it
@@ -203,13 +203,13 @@ grant itself an unattended loop.
 What bounds it:
 
 - Automation is off on every column of a new board.
-- A card may be handed on `GITIT_MAX_AUTO_RUNS` times (6) before the chain stops
+- A card may be handed on `GATEKEEP_MAX_AUTO_RUNS` times (6) before the chain stops
   and says so in the audit log. Moving the card yourself resets the count.
 - A run only advances a card if the repo's verify command passed or was not set.
   A failure holds the card where it is rather than handing a broken tree on.
 - The role's write scope still applies at every stage.
 
-Runs the pipeline opens are attributed to gitit itself, not to you and not to
+Runs the pipeline opens are attributed to gatekeep itself, not to you and not to
 the previous agent. Nobody clicked anything, so claiming a person did would be
 false; attributing it to the agent would park it at the approval gate and stall
 every chain. The authority is real but it was granted earlier, when a human
@@ -219,7 +219,7 @@ turned the column on — and that is in the audit log with their name on it.
 
 ## The worker
 
-**Off by default.** Set `GITIT_WORKER=1` to turn it on. A fresh checkout should
+**Off by default.** Set `GATEKEEP_WORKER=1` to turn it on. A fresh checkout should
 never start driving an AI agent over your repos just because you ran the server.
 
 When on, it polls for queued runs and, one at a time:
@@ -248,8 +248,8 @@ When on, it polls for queued runs and, one at a time:
 - **A stuck run always stops.** The timeout, the role's turn budget and the Stop
   button are checked twice a second whether or not the CLI has said anything, and
   the kill reaches the whole process group.
-- **A hard timeout** (`GITIT_RUN_TIMEOUT`, default 30 min) kills a stuck run, and
-  a per-run spend ceiling (`GITIT_RUN_MAX_BUDGET`, or the role's own) is enforced
+- **A hard timeout** (`GATEKEEP_RUN_TIMEOUT`, default 30 min) kills a stuck run, and
+  a per-run spend ceiling (`GATEKEEP_RUN_MAX_BUDGET`, or the role's own) is enforced
   by the CLI itself.
 - **Nothing global comes along.** Every run is started with
   `--strict-mcp-config`, `--setting-sources project` and
@@ -257,14 +257,14 @@ When on, it polls for queued runs and, one at a time:
   skills configured on the host. That is most of the token bill on a long run,
   and it is the reason a card body cannot steer an agent into your mail.
 
-Swap the CLI with `GITIT_AGENT_CLI` if you drive something else; anything that
+Swap the CLI with `GATEKEEP_AGENT_CLI` if you drive something else; anything that
 speaks `-p` plus stream-json on stdout will work.
 
 ---
 
 ## Phone notifications
 
-A run that needs you should not need you to be looking at the board. gitit can
+A run that needs you should not need you to be looking at the board. gatekeep can
 message your phone over Telegram when:
 
 - **a run needs approval** — an agent queued one on a guarded repo, and nothing
@@ -274,22 +274,22 @@ message your phone over Telegram when:
 - **a run failed** — it stopped, timed out, or the repository's check rejected it.
 
 Each message says which repository, which card, which agent, what happened and
-what it cost, with an **Open in gitit** button. An approval request also carries
+what it cost, with an **Open in gatekeep** button. An approval request also carries
 **Deny** and, once you have set a PIN, **Approve**.
 
 ### Setting it up
 
 Two halves, and both are needed: the bot is the instance's, the phone is yours.
-The token alone sends nothing — it only says which bot gitit speaks through,
+The token alone sends nothing — it only says which bot gatekeep speaks through,
 not who it speaks to.
 
-**Once, by an admin.** In gitit, click the round initials button in the
+**Once, by an admin.** In gatekeep, click the round initials button in the
 top-right corner and choose **Server settings**:
 
 1. Make a bot in Telegram with **@BotFather** (`/newbot`). Use a bot of its own —
    Telegram lets one program poll a token, so a bot shared with anything else
    goes deaf here.
-2. Paste the token under **Telegram bot** and press **Connect bot**. gitit
+2. Paste the token under **Telegram bot** and press **Connect bot**. gatekeep
    checks it with Telegram before keeping it, and it is never shown again. The
    badge turns into the bot's `@name`.
 3. Under **Address for links**, enter the address phones can reach — over
@@ -303,7 +303,7 @@ starts here:
 
 1. Press **Connect Telegram**. A button appears: **Open @yourbot in Telegram**.
    Open it on the phone — it opens a chat with the bot showing a **Start**
-   button — and press Start. Back in gitit the box flips to *Telegram linked* by
+   button — and press Start. Back in gatekeep the box flips to *Telegram linked* by
    itself. The link is good for fifteen minutes and for one phone, and that
    Telegram account is now yours here: no other one can press your buttons.
 2. Press **Send a test message** to prove it.
@@ -342,13 +342,13 @@ then opens the run it pointed at.
 - **Title-level only.** A message carries the repository, the card, the agent,
   the outcome and the cost — never a diff, a log line, the task body, or the
   agent's own words. Those stay on the server. What is sent is escaped; the
-  shape of a message is gitit's.
+  shape of a message is gatekeep's.
 - **Sending never blocks a run.** State changes write an outbox row in their own
   transaction; a background thread delivers it and retries for an hour. A
   Telegram outage delays a message, never a worker.
 - **The token stays put.** It is written through the API and never read back;
   error text from Telegram is scrubbed of it before it reaches a page or the log.
-- **`GITIT_NOTIFY=0`** turns all of it off: nothing is sent and the bot is never
+- **`GATEKEEP_NOTIFY=0`** turns all of it off: nothing is sent and the bot is never
   polled, whatever is configured.
 
 ---
@@ -385,7 +385,7 @@ Plan >  A tool that shortens URLs, for me and a few friends.
 
 ### What keeps this safe
 
-- **gitit makes the commit, not the agent.** The planner has no tools that
+- **gatekeep makes the commit, not the agent.** The planner has no tools that
   write; it proposes text, and a person pressing Approve is what turns that into
   a commit. This is the same act `create_repo` already performs when it seeds a
   README — which is why a plan can land on the default branch without touching
@@ -412,7 +412,7 @@ agents — the board is where you hand work out, and this is where you find out
 how it is going.
 
 It answers from two things at once. One is a checkout of the default branch, so
-it can read the docs and the code. The other is a **status brief** gitit
+it can read the docs and the code. The other is a **status brief** gatekeep
 assembles from its own database before the question is asked: the board by
 column, the last runs and whether each one passed its verify command, what is
 open, the recent commits, how the last previews ended. That is why it can answer
@@ -446,9 +446,9 @@ other. Editing it clears
   a conversation or send to one — the same reasoning that puts minting tokens
   and approving runs on the human side.
 - **Spending is bounded twice.** The role's budget caps one answer; a
-  per-conversation ceiling (`GITIT_CHAT_MAX_BUDGET`, default $3) caps the whole
+  per-conversation ceiling (`GATEKEEP_CHAT_MAX_BUDGET`, default $3) caps the whole
   thread, and the composer refuses to send once it is gone.
-- **History is trimmed, not unbounded.** The last `GITIT_CHAT_HISTORY` messages
+- **History is trimmed, not unbounded.** The last `GATEKEEP_CHAT_HISTORY` messages
   are replayed each turn rather than resuming a CLI session, because a resumable
   session would mean keeping the directory it is keyed to.
 
@@ -457,11 +457,11 @@ other. Editing it clears
 ## Quick start a branch
 
 Every branch has a **Quick start** button — on the branches list, on the code
-view, and on the Preview tab. Press it and gitit checks that ref out on its own
+view, and on the Preview tab. Press it and gatekeep checks that ref out on its own
 and runs the repository's start command against it, so you can look at the
 application the way a person would instead of reading the diff and guessing.
 
-You set the command once, on the Preview tab — and gitit proposes it for you. It
+You set the command once, on the Preview tab — and gatekeep proposes it for you. It
 reads the ref you picked and offers what it found, with what gave it away:
 
 ```
@@ -473,12 +473,12 @@ It knows `package.json` scripts (and that Vite wants `--port` while Next wants
 `-p`), a package with `__main__.py`, `manage.py`, a FastAPI or Flask module, and
 a plain `index.html`. Click one to fill the field in, then Save.
 
-`$PORT` and `$HOST` are handed to the command; gitit picks a free port from its
+`$PORT` and `$HOST` are handed to the command; gatekeep picks a free port from its
 range at start time and tells you which one it would use. Binding them is the
-only requirement — a server on a hardcoded port is one gitit cannot reach, and
+only requirement — a server on a hardcoded port is one gatekeep cannot reach, and
 it is the only way to get this wrong, which is why every suggestion binds them.
 
-A suggestion is always built from gitit's **own** templates. Detection reads
+A suggestion is always built from gatekeep's **own** templates. Detection reads
 facts about the ref — a file exists, a manifest has this key — and the only
 repo-derived values that reach a command are single bare tokens like a script or
 package name. Nothing is copied out of the repository, least of all the README's
@@ -492,7 +492,7 @@ repo up and running it are the same press rather than fill, save, then start.
 ### Web or not
 
 Plenty of things worth running against a ref never open a port: a build, a test
-run, a one-shot script. gitit works out which it got by watching:
+run, a one-shot script. gatekeep works out which it got by watching:
 
 | what it does | what you get |
 |---|---|
@@ -506,7 +506,7 @@ view rather than something behind a toggle. The first version of this called
 everything that did not open a port a broken web server, which made a perfectly
 good CLI run look like a crash.
 
-For a web app the page is served at `/preview/<id>/` on gitit's own address.
+For a web app the page is served at `/preview/<id>/` on gatekeep's own address.
 Absolute paths work: a request for `/style.css` or `/api/stations` from inside a
 preview is routed back to the app by its referrer, so a framework that assumes
 it owns the root does not have to be told otherwise.
@@ -522,115 +522,115 @@ it owns the root does not have to be told otherwise.
 - **The app is not published along with the source.** Previews bind loopback and
   the proxy requires the signed-in owner, so a public repo stays a public repo
   and does not become a public server.
-- **The app gets no purchase on the forge.** gitit's session cookie is stripped
+- **The app gets no purchase on the forge.** gatekeep's session cookie is stripped
   on the way through, and a request from a preview page carries that preview's
-  referrer, so the app's own code cannot reach gitit's API from its own pages.
+  referrer, so the app's own code cannot reach gatekeep's API from its own pages.
 - **Nothing outlives being looked at.** A preview stops when its process exits,
-  after `GITIT_PREVIEW_IDLE` with no traffic, at `GITIT_PREVIEW_MAX_SECONDS`
+  after `GATEKEEP_PREVIEW_IDLE` with no traffic, at `GATEKEEP_PREVIEW_MAX_SECONDS`
   regardless, when you press Stop, and on restart — and its checkout goes with
-  it. At most `GITIT_PREVIEW_MAX` run at once.
+  it. At most `GATEKEEP_PREVIEW_MAX` run at once.
 
 ---
 
 ## Server accounts
 
-gitit does not keep passwords of its own. You sign in with an account on the
+gatekeep does not keep passwords of its own. You sign in with an account on the
 server it runs on, checked by PAM — the same stack `login` uses, so a locked or
-expired account is refused here too. That account *is* your gitit account:
+expired account is refused here too. That account *is* your gatekeep account:
 
 - **Your agents run as you.** A run spends its agent owner's Claude Code, and an
   Ask spends the asker's — with that account's `HOME`, its login and nothing of
   anyone else's. There is no shared Claude login to fall back to.
 - **Admins are the server's.** Membership of `sudo`, `wheel` or `admin`
-  (`GITIT_ADMIN_GROUPS`) makes you a gitit admin, re-read at every sign-in.
+  (`GATEKEEP_ADMIN_GROUPS`) makes you a gatekeep admin, re-read at every sign-in.
 - **Somebody appears when they first sign in.** There is no "new account" form;
   People only disables and re-enables.
 
 ### Connecting your agent
 
-Straight after signing in, gitit asks your account's Claude Code whether it is
+Straight after signing in, gatekeep asks your account's Claude Code whether it is
 installed and signed in. If not, the **Connect your agent** screen can:
 
 - **Download and install** it — Anthropic's own installer
   (`curl -fsSL https://claude.ai/install.sh | bash`), run as your account, into
   your home, with the log streamed to the page.
-- **Sign in to Claude** — the CLI's own `claude auth login`, relayed: gitit shows
+- **Sign in to Claude** — the CLI's own `claude auth login`, relayed: gatekeep shows
   the sign-in link, you approve access and paste back the code the page gives
-  you. gitit never holds a credential, only that one-time code.
+  you. gatekeep never holds a credential, only that one-time code.
 
 Or skip it, do the same over SSH, and press *Check again*. The same panel lives
 under *Account*. A login that is not a Claude subscription — `claude auth login
 --console`, an API key — is reported and refused: runs fail before they start
 rather than bill an API account.
 
-### The first boot, and the account gitit runs as
+### The first boot, and the account gatekeep runs as
 
-Nothing needs setting up for the account gitit itself runs as. On the first boot
+Nothing needs setting up for the account gatekeep itself runs as. On the first boot
 under server accounts, the oldest existing admin (`local`, on an older install)
 is linked to that account, so its repos, agents and roles carry straight over —
 sign in with that account's password. Its old sessions end.
 
-A gitit account made in password mode is never taken over by a server account
+A gatekeep account made in password mode is never taken over by a server account
 that happens to share its name; link one explicitly from the box:
 
 ```bash
-cd backend && .venv/bin/python -m gitit link <gitit-username> <server-account>
+cd backend && .venv/bin/python -m gatekeep link <gatekeep-username> <server-account>
 ```
 
 ### More than one person
 
-gitit never runs as root, and refuses to. To sign someone else in, and to run
+gatekeep never runs as root, and refuses to. To sign someone else in, and to run
 their agents as them, it uses `sudo -n -u <them>` — allowed by a drop-in that
 names one group and nothing wider:
 
 ```bash
-sudo groupadd gitit
-sudo usermod -aG gitit alice                            # each person who uses gitit
-$EDITOR deploy/sudoers.gitit                            # set the account gitit runs as
-sudo install -m 0440 deploy/sudoers.gitit /etc/sudoers.d/gitit
-sudo visudo -cf /etc/sudoers.d/gitit
+sudo groupadd gatekeep
+sudo usermod -aG gatekeep alice                            # each person who uses gatekeep
+$EDITOR deploy/sudoers.gatekeep                            # set the account gatekeep runs as
+sudo install -m 0440 deploy/sudoers.gatekeep /etc/sudoers.d/gatekeep
+sudo visudo -cf /etc/sudoers.d/gatekeep
 ```
 
-and start gitit with `GITIT_ALLOWED_GROUP=gitit`, so the two lists agree. Until
-that is in place, anyone other than the account gitit runs as gets a sign-in
+and start gatekeep with `GATEKEEP_ALLOWED_GROUP=gatekeep`, so the two lists agree. Until
+that is in place, anyone other than the account gatekeep runs as gets a sign-in
 error that says exactly this.
 
 ### What keeps this safe
 
-- **Loopback only.** These are the server's passwords and gitit speaks plain
+- **Loopback only.** These are the server's passwords and gatekeep speaks plain
   HTTP, so it refuses to start on any other address. Use `tailscale serve` or an
   SSH tunnel, which terminate TLS and forward to loopback.
 - **The form cannot map the machine.** Root, system accounts (uid below 1000) and
   names that do not exist get the same answer as a wrong password, and PAM is
   never asked about them. Five failures lock a name out for five minutes, and
   `git` over HTTP counts against the same limit.
-- **Another account's work never touches gitit's files, and gitit never touches
-  theirs.** The account builds its own copy from a bundle in `~/.cache/gitit`,
-  the agent works there, and what comes back is a patch that gitit applies to its
+- **Another account's work never touches gatekeep's files, and gatekeep never touches
+  theirs.** The account builds its own copy from a bundle in `~/.cache/gatekeep`,
+  the agent works there, and what comes back is a patch that gatekeep applies to its
   own worktree — so the write scope, the commit and the untouched default branch
-  are exactly what they are for any run. gitit never runs git inside a directory
+  are exactly what they are for any run. gatekeep never runs git inside a directory
   another account controls.
-- **Nothing of gitit's environment crosses.** A command run as another account
+- **Nothing of gatekeep's environment crosses.** A command run as another account
   starts from an empty environment. The `ANTHROPIC_*` scrub still applies.
-- **Stop still works.** gitit may not signal another account's process, so each
+- **Stop still works.** gatekeep may not signal another account's process, so each
   one runs under a small supervisor, as that account, that kills its whole
-  process group when gitit closes its stdin — or when gitit itself dies.
+  process group when gatekeep closes its stdin — or when gatekeep itself dies.
 
 ### Password mode
 
-`GITIT_AUTH=password` keeps the old behaviour: gitit's own accounts and
-passwords, and every run on the Claude Code of the account gitit runs as. The
+`GATEKEEP_AUTH=password` keeps the old behaviour: gatekeep's own accounts and
+passwords, and every run on the Claude Code of the account gatekeep runs as. The
 rest of this section describes it.
 
-First boot creates one **admin** account from `GITIT_USER` / `GITIT_PASSWORD`
-(default `local` / `gitit`) and never touches it again.
+First boot creates one **admin** account from `GATEKEEP_USER` / `GATEKEEP_PASSWORD`
+(default `local` / `gatekeep`) and never touches it again.
 
-**Setting `GITIT_PASSWORD` later does nothing** — the bootstrap only runs when
+**Setting `GATEKEEP_PASSWORD` later does nothing** — the bootstrap only runs when
 the `users` table is empty. To change a password on an existing database, use
 the top-right avatar → *Account* in the UI, or from the box:
 
 ```bash
-cd backend && .venv/bin/python -m gitit passwd local
+cd backend && .venv/bin/python -m gatekeep passwd local
 ```
 
 ### Sharing an instance
@@ -641,10 +641,10 @@ disabled, never deleted — everything a person built stays attributed to them,
 and disabling ends their sessions and their agents' tokens at once.
 
 **Everything needs a login.** A repo that is not private is *internal*: every
-account on this gitit can read it, and nobody without one can read anything.
+account on this gatekeep can read it, and nobody without one can read anything.
 There is no anonymous access to an internal repo, over the API or over `git`.
-`GITIT_REQUIRE_LOGIN=0` restores anonymous reads of non-private repos, and
-gitit refuses to combine that with a bind address other than loopback.
+`GATEKEEP_REQUIRE_LOGIN=0` restores anonymous reads of non-private repos, and
+gatekeep refuses to combine that with a bind address other than loopback.
 
 Someone else's internal repo is yours to read, clone, and file issues on —
 "I tried it and it broke" is the point of sharing it. Writing to it, putting
@@ -701,7 +701,7 @@ whose role was kept private arrives with no role rather than a borrowed one.
 ### Quick-starting someone else's tool
 
 A published tool gets a **Quick start** button for everyone, and pressing it
-runs the owner's saved command — on this machine, as gitit's own user. That is
+runs the owner's saved command — on this machine, as gatekeep's own user. That is
 the whole risk of the feature, so a visitor's preview runs inside a
 [bubblewrap](https://github.com/containers/bubblewrap) sandbox:
 
@@ -709,14 +709,14 @@ the whole risk of the feature, so a visitor's preview runs inside a
   one writable directory, its own checkout** — not the repo store, not this
   account's home (no `~/.ssh`, no `~/.claude`), not another preview;
 - it gets an empty `$HOME` on a tmpfs and an allowlisted environment — `PATH`,
-  `HOME`, locale, `PORT`, `HOST` — rather than gitit's own;
+  `HOME`, locale, `PORT`, `HOST` — rather than gatekeep's own;
 - it has its own pid namespace, so stopping the preview stops everything it
   started.
 
-**What it deliberately shares is the network.** gitit's proxy reaches the app
+**What it deliberately shares is the network.** gatekeep's proxy reaches the app
 over loopback, so the sandbox keeps the host's network namespace, and a
 sandboxed command can therefore open a connection to anything listening on
-this machine's loopback — gitit itself included. Every gitit endpoint needs a
+this machine's loopback — gatekeep itself included. Every gatekeep endpoint needs a
 session or a token the sandbox does not have; whether *other* loopback
 services on the box are as careful is a question about the box. Real network
 isolation needs a userspace stack such as `pasta`, which is the next step if
@@ -728,20 +728,20 @@ fails inside it. And the sandbox never quietly falls back: if `bwrap` is
 missing or the kernel refuses unprivileged namespaces, a visitor's Quick start
 is refused with a sentence, not run unsandboxed.
 
-`GITIT_PREVIEW_SANDBOX` is `auto` by default — your own repos run as before,
+`GATEKEEP_PREVIEW_SANDBOX` is `auto` by default — your own repos run as before,
 anyone else's is sandboxed. `always` sandboxes yours too, which is the right
 setting for a team; `off` means nobody quick-starts anyone else's repo. There
 is no value that runs a stranger's command unsandboxed. A visitor's preview
 belongs to them: only they and the repo's owner can view or stop it, and it
 closes the moment the repo is unpublished or made private.
 
-Previews are capped per account (`GITIT_PREVIEW_MAX`) and per instance
-(`GITIT_PREVIEW_MAX_TOTAL`).
+Previews are capped per account (`GATEKEEP_PREVIEW_MAX`) and per instance
+(`GATEKEEP_PREVIEW_MAX_TOTAL`).
 
 
 
 
-gitit is multi-*account*, not multi-*tenant*: it runs as one OS user, and every
+gatekeep is multi-*account*, not multi-*tenant*: it runs as one OS user, and every
 account's repos, runs and previews live in that user's data directory. That is
 the right shape for a home server or a small team, and the wrong one for
 strangers.
@@ -751,7 +751,7 @@ strangers.
 
 ## Remote access
 
-gitit binds `127.0.0.1` by default and is not reachable from anywhere else.
+gatekeep binds `127.0.0.1` by default and is not reachable from anywhere else.
 
 **Over Tailscale (recommended)** — keeps it on localhost, real TLS, tailnet only:
 
@@ -772,9 +772,9 @@ reach the sign-in page, and nothing past it without an account.
 ssh -L 8811:127.0.0.1:8811 you@host    # then http://localhost:8811
 ```
 
-**Bound to an interface** — only in password mode: with server accounts gitit
+**Bound to an interface** — only in password mode: with server accounts gatekeep
 refuses anything but loopback, because a server password would cross the network
-in the clear. In password mode, set `GITIT_HOST` to a specific address (e.g. the
+in the clear. In password mode, set `GATEKEEP_HOST` to a specific address (e.g. the
 machine's Tailscale IP) and avoid `0.0.0.0` unless you mean it.
 
 ---
@@ -786,53 +786,53 @@ a systemd unit, or a container.
 
 | Variable | Default | What it does |
 |---|---|---|
-| `GITIT_HOST` | `127.0.0.1` | bind address |
-| `GITIT_PORT` | `8811` | port |
-| `GITIT_DATA_DIR` | `./data` | bare repos, worktrees, and the database |
-| `GITIT_DB_PATH` | `$DATA_DIR/gitit.db` | SQLite file |
-| `GITIT_AUTH` | `system` | `system` signs in with server accounts; `password` keeps gitit's own |
-| `GITIT_ALLOWED_GROUP` | — | only members may sign in; match it to `deploy/sudoers.gitit` |
-| `GITIT_ADMIN_GROUPS` | `sudo,wheel,admin` | membership of any makes a gitit admin |
-| `GITIT_MIN_UID` | `1000` | below this is a system account, never signed in |
-| `GITIT_PAM_SERVICE` | `login` | the PAM stack passwords are checked against |
-| `GITIT_LOGIN_MAX_FAILURES` / `GITIT_LOGIN_WINDOW` | `5` / `300` | failed sign-ins before a name is locked, and for how long |
-| `GITIT_SUDO` | `sudo` | how gitit becomes another account |
-| `GITIT_HOST_PYTHON` | `/usr/bin/python3` | runs gitit's small helper as that account |
-| `GITIT_USER` / `GITIT_PASSWORD` | `local` / `gitit` | first-boot account, password mode only |
-| `GITIT_SESSION_TTL_DAYS` | `30` | session cookie lifetime |
-| `GITIT_REQUIRE_LOGIN` | `1` | `0` allows anonymous reads of non-private repos (loopback only) |
+| `GATEKEEP_HOST` | `127.0.0.1` | bind address |
+| `GATEKEEP_PORT` | `8811` | port |
+| `GATEKEEP_DATA_DIR` | `./data` | bare repos, worktrees, and the database |
+| `GATEKEEP_DB_PATH` | `$DATA_DIR/gatekeep.db` | SQLite file |
+| `GATEKEEP_AUTH` | `system` | `system` signs in with server accounts; `password` keeps gatekeep's own |
+| `GATEKEEP_ALLOWED_GROUP` | — | only members may sign in; match it to `deploy/sudoers.gatekeep` |
+| `GATEKEEP_ADMIN_GROUPS` | `sudo,wheel,admin` | membership of any makes a gatekeep admin |
+| `GATEKEEP_MIN_UID` | `1000` | below this is a system account, never signed in |
+| `GATEKEEP_PAM_SERVICE` | `login` | the PAM stack passwords are checked against |
+| `GATEKEEP_LOGIN_MAX_FAILURES` / `GATEKEEP_LOGIN_WINDOW` | `5` / `300` | failed sign-ins before a name is locked, and for how long |
+| `GATEKEEP_SUDO` | `sudo` | how gatekeep becomes another account |
+| `GATEKEEP_HOST_PYTHON` | `/usr/bin/python3` | runs gatekeep's small helper as that account |
+| `GATEKEEP_USER` / `GATEKEEP_PASSWORD` | `local` / `gatekeep` | first-boot account, password mode only |
+| `GATEKEEP_SESSION_TTL_DAYS` | `30` | session cookie lifetime |
+| `GATEKEEP_REQUIRE_LOGIN` | `1` | `0` allows anonymous reads of non-private repos (loopback only) |
 
 
-| `GITIT_WORKER` | off | `1` enables run execution |
-| `GITIT_WORKER_POLL` | `3` | seconds between queue checks |
-| `GITIT_AGENT_CLI` | `claude` | the coding-agent binary |
-| `GITIT_PERMISSION_MODE` | `acceptEdits` | passed to the CLI |
-| `GITIT_RUN_MAX_BUDGET` | `5.0` | USD ceiling for a run whose role sets none |
-| `GITIT_MAX_AUTO_RUNS` | `6` | automated runs one card may get before stopping |
-| `GITIT_RUN_TIMEOUT` | `1800` | seconds before a run is killed |
-| `GITIT_WORK_DIR` | `$DATA_DIR/work` | where run checkouts are built |
-| `GITIT_PREVIEW_DIR` | `$DATA_DIR/previews` | where preview checkouts are built |
-| `GITIT_CHAT_DIR` | `$DATA_DIR/chat` | where an Ask checkout is built |
-| `GITIT_CHAT_MAX_BUDGET` | `3.0` | USD ceiling for one whole conversation |
-| `GITIT_CHAT_TIMEOUT` | `300` | seconds before one answer is killed |
-| `GITIT_CHAT_HISTORY` | `20` | messages replayed to the model each turn |
-| `GITIT_PREVIEW_HOST` | `127.0.0.1` | what a previewed app binds |
-| `GITIT_PREVIEW_PORT_MIN` / `_MAX` | `8900` / `8949` | ports handed to previews |
-| `GITIT_PREVIEW_MAX` | `3` | previews one account may run at once |
-| `GITIT_PREVIEW_MAX_TOTAL` | `max(4×MAX, 12)` | previews the whole instance may run at once |
-| `GITIT_PREVIEW_SANDBOX` | `auto` | `always` sandboxes your own too; `off` disables cross-account previews |
-| `GITIT_BWRAP` | `bwrap` | the bubblewrap binary |
-| `GITIT_PREVIEW_SANDBOX_RO_BINDS` | — | extra `src:dst` read-only paths inside the sandbox, comma-separated |
+| `GATEKEEP_WORKER` | off | `1` enables run execution |
+| `GATEKEEP_WORKER_POLL` | `3` | seconds between queue checks |
+| `GATEKEEP_AGENT_CLI` | `claude` | the coding-agent binary |
+| `GATEKEEP_PERMISSION_MODE` | `acceptEdits` | passed to the CLI |
+| `GATEKEEP_RUN_MAX_BUDGET` | `5.0` | USD ceiling for a run whose role sets none |
+| `GATEKEEP_MAX_AUTO_RUNS` | `6` | automated runs one card may get before stopping |
+| `GATEKEEP_RUN_TIMEOUT` | `1800` | seconds before a run is killed |
+| `GATEKEEP_WORK_DIR` | `$DATA_DIR/work` | where run checkouts are built |
+| `GATEKEEP_PREVIEW_DIR` | `$DATA_DIR/previews` | where preview checkouts are built |
+| `GATEKEEP_CHAT_DIR` | `$DATA_DIR/chat` | where an Ask checkout is built |
+| `GATEKEEP_CHAT_MAX_BUDGET` | `3.0` | USD ceiling for one whole conversation |
+| `GATEKEEP_CHAT_TIMEOUT` | `300` | seconds before one answer is killed |
+| `GATEKEEP_CHAT_HISTORY` | `20` | messages replayed to the model each turn |
+| `GATEKEEP_PREVIEW_HOST` | `127.0.0.1` | what a previewed app binds |
+| `GATEKEEP_PREVIEW_PORT_MIN` / `_MAX` | `8900` / `8949` | ports handed to previews |
+| `GATEKEEP_PREVIEW_MAX` | `3` | previews one account may run at once |
+| `GATEKEEP_PREVIEW_MAX_TOTAL` | `max(4×MAX, 12)` | previews the whole instance may run at once |
+| `GATEKEEP_PREVIEW_SANDBOX` | `auto` | `always` sandboxes your own too; `off` disables cross-account previews |
+| `GATEKEEP_BWRAP` | `bwrap` | the bubblewrap binary |
+| `GATEKEEP_PREVIEW_SANDBOX_RO_BINDS` | — | extra `src:dst` read-only paths inside the sandbox, comma-separated |
 
-| `GITIT_PREVIEW_BOOT` | `90` | seconds to wait for one to start listening |
-| `GITIT_PREVIEW_IDLE` | `1800` | seconds of no traffic before it is stopped |
-| `GITIT_PREVIEW_MAX_SECONDS` | `14400` | hard lifetime cap |
-| `GITIT_MAX_BLOB_BYTES` | `2097152` | largest file rendered in the browser |
-| `GITIT_NOTIFY` | `1` | `0` sends no phone messages and never polls the bot |
-| `GITIT_NOTIFY_RETRY` | `3600` | seconds a message keeps being retried |
-| `GITIT_NOTIFY_ACTION_TTL` | `86400` | seconds a phone button keeps working |
-| `GITIT_NOTIFY_PIN_TTL` / `GITIT_NOTIFY_PIN_FAILURES` | `300` / `5` | how long a tapped Approve waits for its PIN, and wrong PINs before it locks |
-| `GITIT_TELEGRAM_API` | `https://api.telegram.org` | the Bot API; tests point it at a fake |
+| `GATEKEEP_PREVIEW_BOOT` | `90` | seconds to wait for one to start listening |
+| `GATEKEEP_PREVIEW_IDLE` | `1800` | seconds of no traffic before it is stopped |
+| `GATEKEEP_PREVIEW_MAX_SECONDS` | `14400` | hard lifetime cap |
+| `GATEKEEP_MAX_BLOB_BYTES` | `2097152` | largest file rendered in the browser |
+| `GATEKEEP_NOTIFY` | `1` | `0` sends no phone messages and never polls the bot |
+| `GATEKEEP_NOTIFY_RETRY` | `3600` | seconds a message keeps being retried |
+| `GATEKEEP_NOTIFY_ACTION_TTL` | `86400` | seconds a phone button keeps working |
+| `GATEKEEP_NOTIFY_PIN_TTL` / `GATEKEEP_NOTIFY_PIN_FAILURES` | `300` / `5` | how long a tapped Approve waits for its PIN, and wrong PINs before it locks |
+| `GATEKEEP_TELEGRAM_API` | `https://api.telegram.org` | the Bot API; tests point it at a fake |
 
 The Telegram bot token and the address messages link to are not environment
 variables: an admin sets them under **Server** and they live in the database.
@@ -843,13 +843,13 @@ variables: an admin sets them under **Server** and they live in the database.
 
 ```bash
 mkdir -p ~/.config/systemd/user
-cp deploy/gitit.service ~/.config/systemd/user/
+cp deploy/gatekeep.service ~/.config/systemd/user/
 systemctl --user daemon-reload
-systemctl --user enable --now gitit
+systemctl --user enable --now gatekeep
 loginctl enable-linger "$USER"      # so it survives logout and reboot
 ```
 
-Edit the unit first — it carries the `GITIT_WORKER` setting, and the worker is
+Edit the unit first — it carries the `GATEKEEP_WORKER` setting, and the worker is
 off in the shipped copy. It runs as your account, which is the account that
 signs in without any further setup; see [Server accounts](#server-accounts) for
 everyone else.
@@ -860,8 +860,8 @@ is logged in. `./dev.sh serve` is then only for development — do not run both,
 they want the same port.
 
 ```bash
-systemctl --user status gitit       # is it up, and what did it last print
-journalctl --user -u gitit -f       # follow the log
+systemctl --user status gatekeep       # is it up, and what did it last print
+journalctl --user -u gatekeep -f       # follow the log
 ```
 
 ---
@@ -879,10 +879,10 @@ dependency, or reload the running process — so the routine is:
 which is exactly:
 
 ```bash
-cd ~/gitit && git pull --ff-only
+cd ~/gatekeep && git pull --ff-only
 cd frontend && npm install && npm run build && cd ..
 cd backend && ~/.local/bin/uv pip install -e . && cd ..
-systemctl --user restart gitit
+systemctl --user restart gatekeep
 ```
 
 Database migrations run on the restart; there is nothing to do by hand. Two
@@ -894,6 +894,36 @@ service is back.
 If you run `./dev.sh serve` in a terminal instead of the service, `update` does
 everything but the restart and says so; stop and start it yourself.
 
+### Coming from gitit
+
+gatekeep used to be called gitit. An install from before the rename keeps
+its data — the database is picked up under its old file name on the first
+boot, tokens minted with the old `gitit_` prefix still authenticate, and role
+files that say `gitit-write-scope` still parse — but everything *outside* the
+repository that carried the name has to be moved by hand, once:
+
+```bash
+systemctl --user disable --now gitit                      # stop the old unit
+rm ~/.config/systemd/user/gitit.service
+mv ~/gitit ~/gatekeep && cd ~/gatekeep
+git remote set-url origin https://github.com/jaxsonoles/gatekeep.git
+git pull --ff-only
+./dev.sh setup                                            # the venv still points at the old package name
+cd frontend && npm run build && cd ..
+cp deploy/gatekeep.service ~/.config/systemd/user/         # then re-apply any GITIT_* edits as GATEKEEP_*
+systemctl --user daemon-reload
+systemctl --user enable --now gatekeep
+```
+
+Every environment variable is renamed `GITIT_*` → `GATEKEEP_*`, with no
+fallback, so an old variable set in the unit or a shell is silently ignored —
+check `systemctl --user cat gatekeep` before you trust the bind address or the
+worker switch. If you used `deploy/sudoers.gitit`, the group and the sudoers
+file are named `gatekeep` now; install the new file, then remove
+`/etc/sudoers.d/gitit`. Everyone signs in again (the session cookie changed
+name), and leftover `~/.cache/gitit` directories on server accounts are just
+old run scratch and can be deleted.
+
 ---
 
 ## Tests
@@ -902,7 +932,7 @@ everything but the restart and says so; stop and start it yourself.
 cd backend && .venv/bin/python -m pytest
 ```
 
-492 tests, ~250 seconds, no network and no tokens spent — the coding-agent
+500 tests, ~250 seconds, no network and no tokens spent — the coding-agent
 CLI is replaced by a stub that speaks the same stream-json protocol, so the whole
 worker pipeline (worktree, streaming, commit, card movement, cleanup) is covered
 without calling a model, and Telegram is a fake on loopback
@@ -917,7 +947,7 @@ the three things an agent must never be able to do.
 ## Layout
 
 ```
-backend/gitit/
+backend/gatekeep/
   main.py         app wiring, SPA serving, worker startup
   config.py       every environment variable
   db.py           schema, migrations, connection handling
@@ -942,8 +972,8 @@ backend/gitit/
 frontend/src/
   pages/repo/Board.tsx    the kanban board
   ...
-deploy/gitit.service      systemd user unit
+deploy/gatekeep.service      systemd user unit
 ```
 
 The on-disk repos under `data/repos/` are ordinary bare repos. You can `clone`,
-`fsck` or `gc` them by hand, and gitit will not mind.
+`fsck` or `gc` them by hand, and gatekeep will not mind.

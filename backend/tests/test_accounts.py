@@ -17,9 +17,9 @@ from pathlib import Path
 
 import pytest
 
-from gitit import claudecode, config, hostaccount, hostside, main, worker
-from gitit.db import cursor
-from gitit.hostaccount import HostAccount
+from gatekeep import claudecode, config, hostaccount, hostside, main, worker
+from gatekeep.db import cursor
+from gatekeep.hostaccount import HostAccount
 
 CLI = r"""#!/usr/bin/env bash
 case "$1" in
@@ -102,7 +102,7 @@ def host(tmp_path, monkeypatch):
     monkeypatch.setattr(hostaccount, "lookup", lambda name: accounts.get(name or ""))
     monkeypatch.setattr(hostaccount, "groups_of", lambda a: groups.get(a.name, set()))
     monkeypatch.setattr(hostaccount, "pam_check", pam)
-    # Anything that runs as the account gitit itself is gets a home under tmp,
+    # Anything that runs as the account gatekeep itself is gets a home under tmp,
     # never the real one.
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     claudecode.forget()
@@ -135,7 +135,7 @@ def _link(username: str, os_user: str) -> None:
 
 def _fresh_client():
     from fastapi.testclient import TestClient
-    from gitit.main import app
+    from gatekeep.main import app
     return TestClient(app)
 
 
@@ -194,13 +194,13 @@ class TestSystemSignIn:
         assert res.status_code == 403
 
     def test_allowed_group_is_enforced(self, client, host, monkeypatch):
-        monkeypatch.setattr(config, "ALLOWED_GROUP", "gitit")
+        monkeypatch.setattr(config, "ALLOWED_GROUP", "gatekeep")
         host.add("gina", other=False)
         assert _login(client, "gina", "pw-gina").status_code == 403
-        host.add("hank", other=False, group=["gitit"])
+        host.add("hank", other=False, group=["gatekeep"])
         assert _login(client, "hank", "pw-hank").status_code == 200
 
-    def test_a_same_named_gitit_account_is_never_taken_over(self, user, host):
+    def test_a_same_named_gatekeep_account_is_never_taken_over(self, user, host):
         """Made in password mode, perhaps for somebody else entirely."""
         with cursor() as conn:
             conn.execute("DELETE FROM users WHERE username = 'ivan'")
@@ -214,7 +214,7 @@ class TestSystemSignIn:
         host.add("ivan", other=False)
         res = _login(_fresh_client(), "ivan", "pw-ivan")
         assert res.status_code == 409
-        assert "python -m gitit link ivan ivan" in res.json()["detail"]
+        assert "python -m gatekeep link ivan ivan" in res.json()["detail"]
 
     def test_another_account_needs_sudo_permission(self, client, host, monkeypatch):
         host.add("judy")
@@ -235,7 +235,7 @@ class TestSystemSignIn:
         longer decides who anybody is."""
         assert user.get("/api/me").json()["user"] is None
 
-    def test_gitit_passwords_are_refused(self, user, host):
+    def test_gatekeep_passwords_are_refused(self, user, host):
         host.add("tester", other=False, group=["sudo"])
         _link("tester", "tester")
         assert user.post("/api/password", json={
@@ -344,10 +344,10 @@ class TestHostside:
     def test_paths_outside_the_cache_are_refused(self, tmp_path):
         env = {**os.environ, "HOME": str(tmp_path)}
         for bad in ("/etc/passwd", str(tmp_path / "run-1"),
-                    str(tmp_path / ".cache" / "gitit" / "../run-1"),
-                    str(tmp_path / ".cache" / "gitit" / "notes.txt")):
+                    str(tmp_path / ".cache" / "gatekeep" / "../run-1"),
+                    str(tmp_path / ".cache" / "gatekeep" / "notes.txt")):
             assert _hostside("cleanup", bad, env=env).returncode == hostside.EXIT_BAD_PATH
-        assert _hostside("mkdir", str(tmp_path / ".cache" / "gitit" / "run-7"),
+        assert _hostside("mkdir", str(tmp_path / ".cache" / "gatekeep" / "run-7"),
                          env=env).returncode == 0
 
     def test_closing_stdin_stops_the_whole_group(self, tmp_path):
@@ -377,12 +377,12 @@ class TestHostside:
             stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         assert proc.wait(timeout=20) == hostside.EXIT_TIMEOUT
 
-    def test_another_account_gets_none_of_gitits_environment(self, host, monkeypatch):
+    def test_another_account_gets_none_of_gatekeeps_environment(self, host, monkeypatch):
         monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-should-not-cross")
-        monkeypatch.setenv("GITIT_SECRET_THING", "nope")
+        monkeypatch.setenv("GATEKEEP_SECRET_THING", "nope")
         other = host.add("lena")
         env = hostaccount.account_env(other)
-        assert "ANTHROPIC_API_KEY" not in env and "GITIT_SECRET_THING" not in env
+        assert "ANTHROPIC_API_KEY" not in env and "GATEKEEP_SECRET_THING" not in env
         assert env["HOME"] == other.home and env["USER"] == "lena"
         argv, _ = hostaccount.command(other, "claude-status", "claude")
         assert argv[:5] == [config.SUDO_BIN, "-n", "-u", "lena", "--"]
@@ -539,8 +539,8 @@ class TestRunsAsTheAccount:
                                 repo["default_branch"]], capture_output=True,
                                text=True, check=True).stdout.strip()
         assert before == after
-        # Nothing left behind in the account's home, or in gitit's.
-        assert list((Path(acct.home) / ".cache" / "gitit").iterdir()) == []
+        # Nothing left behind in the account's home, or in gatekeep's.
+        assert list((Path(acct.home) / ".cache" / "gatekeep").iterdir()) == []
         assert not (config.WORK_DIR / f"run-{run['id']}").exists()
 
     def test_the_verify_command_runs_as_the_account_too(
@@ -605,7 +605,7 @@ class TestAnswersAsTheAsker:
         agent_msg = convo["messages"][-1]
         assert agent_msg["state"] == "done", agent_msg
         assert agent_msg["body"] == "Wrote NOTE.md"
-        assert list((Path(acct.home) / ".cache" / "gitit").iterdir()) == []
+        assert list((Path(acct.home) / ".cache" / "gatekeep").iterdir()) == []
         # Rule 17: an answer lands nothing.
         branches = subprocess.run(["git", "--git-dir", str(_git_dir(repo)), "branch",
                                    "--list"], capture_output=True, text=True).stdout

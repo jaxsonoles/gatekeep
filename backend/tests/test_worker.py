@@ -14,8 +14,8 @@ import time
 
 import pytest
 
-from gitit import config, roles, worker
-from gitit.db import cursor
+from gatekeep import config, roles, worker
+from gatekeep.db import cursor
 
 
 @pytest.fixture(autouse=True)
@@ -661,7 +661,7 @@ class TestAccounting:
 
 class TestOrphanReconciliation:
     """A run left 'running' by a dead process is invisible forever: claim_next
-    only takes 'queued'. deploy/gitit.service restarts on failure, so this is a
+    only takes 'queued'. deploy/gatekeep.service restarts on failure, so this is a
     thing that happens, not a thing that might."""
 
     def test_a_run_orphaned_by_a_restart_is_closed(self, user, repo, agent):

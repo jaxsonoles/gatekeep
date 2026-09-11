@@ -59,7 +59,7 @@ class TestVisibility:
 
     def test_anonymous_reads_come_back_when_login_is_optional(
             self, client, user, repo, private_repo, monkeypatch):
-        from gitit import config
+        from gatekeep import config
         monkeypatch.setattr(config, "REQUIRE_LOGIN", False)
         user.post("/api/logout")
         names = [r["name"] for r in client.get("/api/repos").json()["repos"]]
@@ -103,7 +103,7 @@ class TestGitHttp:
 
     def test_public_repo_advertises_refs_anonymously_when_login_is_optional(
             self, client, user, repo, monkeypatch):
-        from gitit import config
+        from gatekeep import config
         monkeypatch.setattr(config, "REQUIRE_LOGIN", False)
         user.post("/api/logout")
         res = client.get(f"/git/{repo['full_name']}/info/refs",

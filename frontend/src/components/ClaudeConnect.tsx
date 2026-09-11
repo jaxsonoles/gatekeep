@@ -158,8 +158,8 @@ export function ClaudeConnect({ onState }: { onState?: (s: ClaudeState) => void 
           </details>
           {auth !== 'system' && (
             <p className="tiny muted" style={{ margin: '8px 0 0' }}>
-              This gitit keeps its own passwords, so every run uses the Claude Code
-              of the account gitit runs as. Set <code>GITIT_AUTH=system</code> to
+              This gatekeep keeps its own passwords, so every run uses the Claude Code
+              of the account gatekeep runs as. Set <code>GATEKEEP_AUTH=system</code> to
               give each person their own.
             </p>
           )}

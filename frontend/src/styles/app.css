@@ -1,4 +1,4 @@
-/* gitit design system — a forge.
+/* gatekeep design system — a forge.
    System type, a global header on an inset ground, underline tabs, bordered
    boxes with row dividers, 6px radii, and a semantic palette: accent for
    links and focus, success for open and done-well, attention for anything
@@ -1124,7 +1124,7 @@ pre.codeblock {
 }
 .linkish:hover { text-decoration: underline; }
 
-/* One-click start commands gitit worked out from the ref. */
+/* One-click start commands gatekeep worked out from the ref. */
 .suggestions { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
 .suggestion {
   display: flex; flex-direction: column; gap: 3px; align-items: flex-start;

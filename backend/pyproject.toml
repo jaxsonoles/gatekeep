@@ -1,7 +1,7 @@
 [project]
-name = "gitit"
+name = "gatekeep"
 version = "0.1.0"
-description = "gitit — a local, agent-native git forge"
+description = "gatekeep — a local, agent-native git forge"
 requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.115",
@@ -20,7 +20,7 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
-packages = ["gitit"]
+packages = ["gatekeep"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -14,10 +14,10 @@ import time
 
 import pytest
 
-from gitit import config, preview
-from gitit.db import cursor
+from gatekeep import config, preview
+from gatekeep.db import cursor
 
-# Serves the checked-out worktree. $PORT comes from the environment gitit sets,
+# Serves the checked-out worktree. $PORT comes from the environment gatekeep sets,
 # which is also what a real repo's command is expected to read.
 SERVE = f"{sys.executable} -m http.server $PORT --bind 127.0.0.1"
 
@@ -67,7 +67,7 @@ def stop(user, repo, preview_id):
 
 def test_setting_the_start_command_is_human_only(user, repo, agent_token, as_agent):
     """Rule 1: it is arbitrary host execution, so no scope reaches it."""
-    from gitit.auth import ALL_SCOPES
+    from gatekeep.auth import ALL_SCOPES
     token = agent_token(list(ALL_SCOPES))
     res = user.put(f"/api/repos/{repo['owner']}/{repo['name']}/preview-cmd",
                    json={"preview_cmd": "echo hi"}, headers=as_agent(token))
@@ -77,7 +77,7 @@ def test_setting_the_start_command_is_human_only(user, repo, agent_token, as_age
 
 def test_starting_a_preview_is_human_only(user, previewable, agent_token, as_agent):
     """There is no preview scope on purpose — an agent cannot start a server."""
-    from gitit.auth import ALL_SCOPES
+    from gatekeep.auth import ALL_SCOPES
     token = agent_token(list(ALL_SCOPES))
     res = user.post(
         f"/api/repos/{previewable['owner']}/{previewable['name']}/previews",
@@ -88,7 +88,7 @@ def test_starting_a_preview_is_human_only(user, previewable, agent_token, as_age
 def test_no_preview_scope_was_added(user):
     """A new capability would need its own scope (rule 3). This one has none,
     because it is not an agent capability at all."""
-    from gitit.auth import ALL_SCOPES
+    from gatekeep.auth import ALL_SCOPES
     assert not [s for s in ALL_SCOPES if "preview" in s]
 
 
@@ -140,7 +140,7 @@ def test_a_preview_serves_the_ref_through_the_proxy(user, previewable):
 
 def test_absolute_paths_are_routed_back_by_the_referrer(user, previewable):
     """The bit that makes real apps work: `<link href="/style.css">` inside a
-    preview asks gitit for /style.css, and has to come back here."""
+    preview asks gatekeep for /style.css, and has to come back here."""
     started = start(user, previewable)
     try:
         assert wait_running(user, previewable, started["id"])["status"] == "running"
@@ -150,7 +150,7 @@ def test_absolute_paths_are_routed_back_by_the_referrer(user, previewable):
         assert res.status_code == 200
         assert "fixture repo" in res.text
 
-        # Without the referrer the same path is gitit's, not the preview's.
+        # Without the referrer the same path is gatekeep's, not the preview's.
         plain = user.get("/README.md")
         assert "fixture repo" not in plain.text
     finally:
@@ -158,10 +158,10 @@ def test_absolute_paths_are_routed_back_by_the_referrer(user, previewable):
 
 
 def test_an_app_owns_its_own_api_path(user, previewable):
-    """/api/… from inside a preview belongs to the app, not to gitit.
+    """/api/… from inside a preview belongs to the app, not to gatekeep.
 
     sample-app calls ``/api/stations``; nearly every real app has an /api.
-    Reserving gitit's prefixes here would answer those calls with the SPA and
+    Reserving gatekeep's prefixes here would answer those calls with the SPA and
     break the page while looking like it worked.
     """
     started = start(user, previewable)
@@ -171,15 +171,15 @@ def test_an_app_owns_its_own_api_path(user, previewable):
             "/api/health",
             headers={"referer": f"http://testserver/preview/{started['id']}/"})
         # http.server has no /api/health, and that 404 is the proof: the request
-        # reached the preview instead of gitit's own healthy endpoint.
+        # reached the preview instead of gatekeep's own healthy endpoint.
         assert referred.status_code == 404
 
-        assert user.get("/api/health").json()["service"] == "gitit"
+        assert user.get("/api/health").json()["service"] == "gatekeep"
     finally:
         stop(user, previewable, started["id"])
 
 
-def test_a_preview_cannot_call_the_gitit_api_from_its_own_pages(user, previewable):
+def test_a_preview_cannot_call_the_gatekeep_api_from_its_own_pages(user, previewable):
     """The same rule read as a boundary: a branch's code gets no purchase on
     the forge running it, because its own referrer sends it back to itself."""
     started = start(user, previewable)
@@ -193,8 +193,8 @@ def test_a_preview_cannot_call_the_gitit_api_from_its_own_pages(user, previewabl
         stop(user, previewable, started["id"])
 
 
-def test_the_preview_never_sees_the_gitit_session_cookie(user, previewable):
-    from gitit.auth import SESSION_COOKIE
+def test_the_preview_never_sees_the_gatekeep_session_cookie(user, previewable):
+    from gatekeep.auth import SESSION_COOKIE
     scrubbed = preview._scrub_cookie(f"{SESSION_COOKIE}=secret; theirs=fine")
     assert SESSION_COOKIE not in scrubbed
     assert "theirs=fine" in scrubbed
@@ -319,7 +319,7 @@ def test_a_command_that_exits_is_reported_as_exited(user, repo):
 
 
 def test_the_log_is_owner_only(user, previewable, agent_token, as_agent):
-    from gitit.auth import ALL_SCOPES
+    from gatekeep.auth import ALL_SCOPES
     started = start(user, previewable)
     try:
         token = agent_token(list(ALL_SCOPES))
@@ -362,7 +362,7 @@ def seed(user, files: dict[str, str], name: str | None = None) -> dict:
     import uuid
     from pathlib import Path
 
-    from gitit import gitcmd
+    from gatekeep import gitcmd
 
     name = name or f"s{uuid.uuid4().hex[:8]}"
     res = user.post("/api/repos", json={"name": name, "initialize": False})
@@ -453,7 +453,7 @@ def test_a_repo_it_cannot_read_gets_no_guesses(user):
 
 
 # --------------------------------------------------------------------------- #
-# a suggestion is gitit's sentence, never the branch's
+# a suggestion is gatekeep's sentence, never the branch's
 # --------------------------------------------------------------------------- #
 
 def test_a_hostile_script_name_never_reaches_a_command(user):
@@ -501,7 +501,7 @@ def test_a_broken_manifest_does_not_break_the_endpoint(user):
 
 
 def test_suggestions_are_human_only(user, repo, agent_token, as_agent):
-    from gitit.auth import ALL_SCOPES
+    from gatekeep.auth import ALL_SCOPES
     res = user.get(
         f"/api/repos/{repo['owner']}/{repo['name']}/preview-suggestions",
         headers=as_agent(agent_token(list(ALL_SCOPES))))
@@ -651,7 +651,7 @@ def test_a_fast_cli_keeps_its_exit_code(user, repo):
     throwing away the 0 that says it worked.
     """
     # Sweep constantly, so the race is certain rather than occasional.
-    import gitit.preview as pv
+    import gatekeep.preview as pv
 
     for _ in range(4):
         started, row = run_cmd(user, repo, "echo usage: thing [options]; exit 0")
@@ -784,7 +784,7 @@ class TestSandboxedPreview:
     def test_a_sandboxed_command_cannot_see_the_host(self, user, second_user, published):
         probe = (f"ls -A {config.DATA_DIR} 2>&1; echo HOME=$HOME; ls -A $HOME 2>&1 | wc -l; "
                  f"ls /home 2>&1; cat ~/.claude/x 2>&1; test -f .git && echo dotgit; "
-                 f"echo ANTH=${{ANTHROPIC_API_KEY:-unset}}; env | grep -c GITIT_DATA_DIR || true")
+                 f"echo ANTH=${{ANTHROPIC_API_KEY:-unset}}; env | grep -c GATEKEEP_DATA_DIR || true")
         user.put(f"/api/repos/{published['owner']}/{published['name']}/preview-cmd",
                  json={"preview_cmd": probe})
         base = f"/api/repos/{published['owner']}/{published['name']}"
@@ -801,7 +801,7 @@ class TestSandboxedPreview:
         assert f"HOME={preview.SANDBOX_HOME}" in log
         assert "dotgit" in log                                       # the checkout is there
         assert "ANTH=unset" in log
-        assert "\n0\n" in log                                        # no GITIT_* in env
+        assert "\n0\n" in log                                        # no GATEKEEP_* in env
         assert "repos" not in log.replace(published["name"], "")
 
     def test_the_reaper_does_not_kill_a_healthy_sandboxed_preview(
@@ -902,7 +902,7 @@ def test_a_start_command_that_changes_directory_is_not_reaped(user, previewable)
     """Pre-existing bug the start_time check also fixes: `cd sub && ...` moved
     the shell's cwd, the old cwd comparison said "gone", and a healthy server
     was reaped at the first sweep after the boot window."""
-    from gitit import gitcmd
+    from gatekeep import gitcmd
     gd = gitcmd.repo_path(previewable["owner"], previewable["name"])
     import subprocess, tempfile
     with tempfile.TemporaryDirectory() as tmp:

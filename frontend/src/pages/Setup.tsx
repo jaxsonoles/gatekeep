@@ -18,7 +18,7 @@ export function SetupPage({ onDone }: { onDone: () => void }) {
       <h1>Connect your agent</h1>
       <p className="setup-lede">
         Signed in as <b>{user?.os_user ?? user?.username}</b> on <b>{host}</b>.
-        Agents you run from gitit use this account's own Claude Code, so it needs
+        Agents you run from gatekeep use this account's own Claude Code, so it needs
         to be installed and signed in here.
       </p>
       <div className="setup-body">
@@ -28,7 +28,7 @@ export function SetupPage({ onDone }: { onDone: () => void }) {
         <button className="btn" onClick={() => void logout()}>Sign out</button>
         <span className="grow" />
         {ready
-          ? <button className="btn primary" onClick={onDone}>Continue to gitit</button>
+          ? <button className="btn primary" onClick={onDone}>Continue to gatekeep</button>
           : <button className="btn" onClick={onDone}>Skip for now</button>}
       </div>
     </div>

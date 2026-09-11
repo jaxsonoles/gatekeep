@@ -43,7 +43,7 @@ export function CommunityPage() {
         <div>
           <h1 className="h1">Community Tools</h1>
           <p className="lede-text">
-            What other people on this gitit chose to share — the repositories they
+            What other people on this gatekeep chose to share — the repositories they
             built, the roles they worked out, and the agents they wired up.
             Everyone here has an account, so you know who made each one.
           </p>
@@ -104,7 +104,7 @@ function Yours({ what, children }: { what: string; children: ReactNode }) {
       <div className="panel-head">
         <Icon name="star" size={13} /> <b>Published by you</b>
         <span className="tiny faint">
-          Listed above for everyone else on this gitit — never back to you.
+          Listed above for everyone else on this gatekeep — never back to you.
         </span>
       </div>
       <div className="itemlist" aria-label={`Your published ${what}`}>{children}</div>
@@ -117,7 +117,7 @@ function emptyText(what: string, filtering: boolean, yours: number) {
   if (yours > 0) {
     return {
       title: 'Only yours so far',
-      hint: `You have published ${yours === 1 ? `a ${what}` : `${yours} ${what}s`}, and everyone else on this gitit sees ${yours === 1 ? 'it' : 'them'} here. The catalog only ever shows you other people's work, so it stays empty until another account publishes.`,
+      hint: `You have published ${yours === 1 ? `a ${what}` : `${yours} ${what}s`}, and everyone else on this gatekeep sees ${yours === 1 ? 'it' : 'them'} here. The catalog only ever shows you other people's work, so it stays empty until another account publishes.`,
     }
   }
   return {

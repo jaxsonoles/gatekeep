@@ -1,7 +1,7 @@
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 
-const backend = process.env.GITIT_BACKEND ?? 'http://127.0.0.1:8811'
+const backend = process.env.GATEKEEP_BACKEND ?? 'http://127.0.0.1:8811'
 
 export default defineConfig({
   plugins: [react()],

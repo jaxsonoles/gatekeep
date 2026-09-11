@@ -154,7 +154,7 @@ function RoleEditor({ role, onSaved }: { role: AgentRole; onSaved: () => void })
       {error && <Alert>{error}</Alert>}
       {role.builtin === 1 && !role.edited && (
         <p className="muted tiny" style={{ marginTop: 0 }}>
-          A shipped role. Editing it stops gitit from updating it on future upgrades.
+          A shipped role. Editing it stops gatekeep from updating it on future upgrades.
         </p>
       )}
 
@@ -216,7 +216,7 @@ function RoleEditor({ role, onSaved }: { role: AgentRole; onSaved: () => void })
                   </label>
                 ))}
                 <span className="hint">
-                  Enforced when gitit stages the commit, so it holds whether or not the
+                  Enforced when gatekeep stages the commit, so it holds whether or not the
                   agent cooperates.
                 </span>
               </div>
@@ -282,7 +282,7 @@ function RoleEditor({ role, onSaved }: { role: AgentRole; onSaved: () => void })
   )
 }
 
-/** Listing a role hands every other account on this gitit the instructions and
+/** Listing a role hands every other account on this gatekeep the instructions and
  *  the tool policy their runs would work under. Its own panel and its own save,
  *  the way a repo's is, so it is never a checkbox somebody flips on the way past. */
 function SharePanel({ role, onSaved }: { role: AgentRole; onSaved: () => void }) {
@@ -319,7 +319,7 @@ function SharePanel({ role, onSaved }: { role: AgentRole; onSaved: () => void })
         {saved && (
           <Alert kind="ok">
             {published
-              ? 'Shared. Everyone else on this gitit can read it and take a copy — your own roles are never listed back to you there.'
+              ? 'Shared. Everyone else on this gatekeep can read it and take a copy — your own roles are never listed back to you there.'
               : 'Unlisted. Copies people already took are theirs and stay as they are.'}
           </Alert>
         )}
@@ -331,7 +331,7 @@ function SharePanel({ role, onSaved }: { role: AgentRole; onSaved: () => void })
             <span>
               {shipped
                 ? 'A shipped role — every account here already has it. Edit it first, and your version becomes shareable.'
-                : 'Lists it for everyone on this gitit. They can read the instructions and copy it; what they get commits nothing until they widen it themselves.'}
+                : 'Lists it for everyone on this gatekeep. They can read the instructions and copy it; what they get commits nothing until they widen it themselves.'}
             </span>
           </label>
         </div>

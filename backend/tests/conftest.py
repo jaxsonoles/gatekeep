@@ -1,6 +1,6 @@
 """Test fixtures.
 
-The environment has to be pointed at a scratch data directory *before* gitit is
+The environment has to be pointed at a scratch data directory *before* gatekeep is
 imported, because config reads it at import time. Every test therefore runs
 against its own database and its own repo store, never the live one.
 """
@@ -14,27 +14,27 @@ from pathlib import Path
 
 import pytest
 
-TMP = Path(tempfile.mkdtemp(prefix="gitit-tests-"))
-os.environ["GITIT_DATA_DIR"] = str(TMP)
-os.environ["GITIT_DB_PATH"] = str(TMP / "gitit.db")
-os.environ["GITIT_WORKER"] = "0"
-os.environ["GITIT_USER"] = "tester"
-os.environ["GITIT_PASSWORD"] = "hunter2"
-# The suite predates server accounts and pins gitit's own passwords; the tests
+TMP = Path(tempfile.mkdtemp(prefix="gatekeep-tests-"))
+os.environ["GATEKEEP_DATA_DIR"] = str(TMP)
+os.environ["GATEKEEP_DB_PATH"] = str(TMP / "gatekeep.db")
+os.environ["GATEKEEP_WORKER"] = "0"
+os.environ["GATEKEEP_USER"] = "tester"
+os.environ["GATEKEEP_PASSWORD"] = "hunter2"
+# The suite predates server accounts and pins gatekeep's own passwords; the tests
 # for system auth switch it on themselves. sudo is /bin/false so nothing here can
 # ever reach the real one, and the account-side helper runs on this interpreter.
-os.environ["GITIT_AUTH"] = "password"
-os.environ["GITIT_SUDO"] = "/bin/false"
-os.environ["GITIT_HOST_PYTHON"] = sys.executable
+os.environ["GATEKEEP_AUTH"] = "password"
+os.environ["GATEKEEP_SUDO"] = "/bin/false"
+os.environ["GATEKEEP_HOST_PYTHON"] = sys.executable
 # Nothing in the suite may reach Telegram: the API base is a port nothing
 # listens on, and the delivery threads are off so tests drive the outbox and
 # the poll by hand. Tests that need a bot start faketelegram and point at it.
-os.environ["GITIT_TELEGRAM_API"] = "http://127.0.0.1:9"
-os.environ["GITIT_NOTIFY"] = "0"
+os.environ["GATEKEEP_TELEGRAM_API"] = "http://127.0.0.1:9"
+os.environ["GATEKEEP_NOTIFY"] = "0"
 
 from fastapi.testclient import TestClient        # noqa: E402
-from gitit import hostaccount                    # noqa: E402
-from gitit.main import app                       # noqa: E402
+from gatekeep import hostaccount                    # noqa: E402
+from gatekeep.main import app                       # noqa: E402
 
 
 def pytest_sessionfinish(session, exitstatus):
