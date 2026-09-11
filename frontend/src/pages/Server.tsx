@@ -1,0 +1,141 @@
+import { FormEvent, useEffect, useState } from 'react'
+import { api, ServerNotify } from '../lib/api'
+import { useAsync } from '../lib/useAsync'
+import { useSession } from '../lib/session'
+import { timeAgo } from '../lib/format'
+import { Alert, Icon, Loading, Spinner } from '../components/ui'
+
+/** Instance settings an admin sets in the app. Today that is the one bot every
+ *  account's phone links to, and the address messages link back to. The token
+ *  is written here and never read back. */
+export function ServerPage() {
+  const { host } = useSession()
+  const state = useAsync(() => api.get<ServerNotify>('/api/server/notify'), [])
+  const [token, setToken] = useState('')
+  const [baseUrl, setBaseUrl] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [note, setNote] = useState<string | null>(null)
+  const [busy, setBusy] = useState<string | null>(null)
+  const data = state.data
+  const tg = data?.telegram
+
+  useEffect(() => { if (data && baseUrl === null) setBaseUrl(data.base_url) }, [data, baseUrl])
+
+  async function save(body: { bot_token?: string; base_url?: string }, done: string, label: string) {
+    setBusy(label); setError(null); setNote(null)
+    try {
+      state.setData(await api.put<ServerNotify>('/api/server/notify', body))
+      setNote(done)
+    } catch (e: any) {
+      setError(e.message ?? String(e))
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  function saveToken(e: FormEvent) {
+    e.preventDefault()
+    void save({ bot_token: token.trim() }, 'Bot connected. Everyone can now link a phone from their account page.', 'token')
+      .then(() => setToken(''))
+  }
+
+  function saveUrl(e: FormEvent) {
+    e.preventDefault()
+    void save({ base_url: (baseUrl ?? '').trim() }, 'Address saved.', 'url')
+  }
+
+  return (
+    <div className="page-narrow">
+      <div className="section-head">
+        <div>
+          <h1 className="h1">Server</h1>
+          <p className="lede-text">
+            Settings for this gitit on <b>{host}</b>. Anything here is set once for
+            everyone; what each person does with it is on their own account page.
+          </p>
+        </div>
+      </div>
+
+      {error && <Alert>{error}</Alert>}
+      {note && <Alert kind="ok">{note}</Alert>}
+      {state.loading && !data && <Loading />}
+      {state.error && <Alert>{state.error}</Alert>}
+
+      {data && tg && (
+        <>
+          <form className="panel" onSubmit={saveToken}>
+            <div className="panel-head">
+              <Icon name="activity" /> <b>Telegram bot</b>
+              <span className="grow" />
+              {tg.configured
+                ? <span className="badge green"><Icon name="check" /> @{tg.bot_username}</span>
+                : <span className="badge plain">Not connected</span>}
+            </div>
+            <div className="panel-body">
+              {!tg.enabled && (
+                <Alert kind="warn">Sending is switched off (<code>GITIT_NOTIFY=0</code>). The bot can be
+                  set up, but nothing leaves the server until it is turned on.</Alert>
+              )}
+              {tg.poll_error && <Alert kind="warn">Telegram: {tg.poll_error}</Alert>}
+              <p style={{ margin: '0 0 12px' }}>
+                One bot serves every account on this server: each person links their
+                own phone to it and gets their own messages. Make one in Telegram with{' '}
+                <b>@BotFather</b> (<code>/newbot</code>), paste its token here, and use
+                a bot of its own — a token can only be polled by one program at a time.
+              </p>
+              {tg.configured && (
+                <div className="row tiny faint wrap" style={{ gap: 12, marginBottom: 12 }}>
+                  <span>{data.linked_accounts} linked {data.linked_accounts === 1 ? 'phone' : 'phones'}</span>
+                  <span>{tg.polled_at ? `last heard from Telegram ${timeAgo(tg.polled_at)}` : 'not polled yet'}</span>
+                </div>
+              )}
+              <div className="field">
+                <label htmlFor="bt">{tg.configured ? 'Replace the token' : 'Bot token'}</label>
+                <input id="bt" className="input mono" type="password" value={token}
+                  autoComplete="off" spellCheck={false} placeholder="123456789:AAH…"
+                  onChange={(e) => setToken(e.target.value)} />
+                <span className="hint">
+                  Checked with Telegram before it is kept, and never shown again.
+                  {tg.configured && ' Switching to a different bot unlinks every phone.'}
+                </span>
+              </div>
+              <div className="row">
+                <button className="btn primary" disabled={!!busy || !token.trim()}>
+                  {busy === 'token' ? <Spinner /> : tg.configured ? 'Replace bot' : 'Connect bot'}
+                </button>
+                {tg.configured && (
+                  <button type="button" className="btn danger" disabled={!!busy} onClick={() => {
+                    if (confirm('Remove the bot? Every linked phone is unlinked and queued messages are dropped.'))
+                      void save({ bot_token: '' }, 'Bot removed.', 'remove')
+                  }}>Remove</button>
+                )}
+              </div>
+            </div>
+          </form>
+
+          <div style={{ height: 16 }} />
+
+          <form className="panel" onSubmit={saveUrl}>
+            <div className="panel-head"><Icon name="globe" /> <b>Address for links</b></div>
+            <div className="panel-body">
+              <p style={{ margin: '0 0 12px' }}>
+                Where a message's <b>Open in gitit</b> button points. Use the address
+                phones can reach — over Tailscale that is the <code>tailscale serve</code>{' '}
+                name, e.g. <code>https://{host || 'host'}.your-tailnet.ts.net</code>. Leave it
+                empty and messages carry no link.
+              </p>
+              <div className="field">
+                <label htmlFor="bu">Address</label>
+                <input id="bu" className="input mono" value={baseUrl ?? ''} spellCheck={false}
+                  placeholder="https://…" onChange={(e) => setBaseUrl(e.target.value)} />
+              </div>
+              <button className="btn primary" disabled={!!busy || baseUrl === null || baseUrl === data.base_url}>
+                {busy === 'url' ? <Spinner /> : 'Save address'}
+              </button>
+            </div>
+          </form>
+        </>
+      )}
+    </div>
+  )
+}

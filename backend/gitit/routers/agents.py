@@ -12,7 +12,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field, field_validator
 
-from .. import community
+from .. import community, notify, runs
 from .. import roles as rolelib
 from ..auth import (ALL_SCOPES, Actor, audit, current_actor, mint_token,
                     require_human)
@@ -451,21 +451,17 @@ def create_run(body: RunBody, actor: Actor = Depends(current_actor),
          f"run opened by {actor.kind} '{actor.name}' — {status}"),
     )
     audit(conn, actor, "run.create", body.repo_id, body.task[:180])
+    if gated:
+        notify.emit(conn, "approval", cur.lastrowid)
     return dict(conn.execute(
         "SELECT * FROM agent_runs WHERE id=?", (cur.lastrowid,)).fetchone())
 
 
 def _own_run(conn: sqlite3.Connection, actor: Actor, run_id: int) -> sqlite3.Row:
-    row = conn.execute(
-        """SELECT r.*, a.name AS agent_name, a.owner_id, rp.name AS repo_name,
-                  u.username AS repo_owner
-           FROM agent_runs r JOIN agents a ON a.id = r.agent_id
-           LEFT JOIN repos rp ON rp.id = r.repo_id
-           LEFT JOIN users u ON u.id = rp.owner_id
-           WHERE r.id = ?""", (run_id,)).fetchone()
-    if row is None or row["owner_id"] != actor.user_id:
+    try:
+        return runs.own_run(conn, actor, run_id)
+    except runs.RunNotFound:
         raise HTTPException(status_code=404, detail="run not found")
-    return row
 
 
 @router.get("/runs/{run_id}")
@@ -522,34 +518,27 @@ def set_status(run_id: int, body: RunStatusBody,
     return dict(conn.execute("SELECT * FROM agent_runs WHERE id=?", (run_id,)).fetchone())
 
 
+def _decide(conn: sqlite3.Connection, actor: Actor, run_id: int, decision: str) -> dict:
+    """The web's half of a decision. The phone's half is notify.py; both are
+    runs.decide, so the two can never disagree about what may be approved."""
+    try:
+        return dict(runs.decide(conn, actor, run_id, decision))
+    except runs.RunNotFound:
+        raise HTTPException(status_code=404, detail="run not found")
+    except runs.RunState as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+
+
 @router.post("/runs/{run_id}/approve")
 def approve(run_id: int, actor: Actor = Depends(require_human),
             conn: sqlite3.Connection = Depends(get_db)):
-    run = _own_run(conn, actor, run_id)
-    if run["status"] != "awaiting_approval":
-        raise HTTPException(status_code=409, detail="run is not awaiting approval")
-    conn.execute(
-        "UPDATE agent_runs SET status='queued', approved_by=?, approved_at=? WHERE id=?",
-        (actor.user_id, now(), run_id))
-    conn.execute("INSERT INTO run_events (run_id, ts, kind, message) VALUES (?,?,?,?)",
-                 (run_id, now(), "approval", f"approved by {actor.name}"))
-    audit(conn, actor, "run.approve", run["repo_id"], f"run #{run_id}")
-    return dict(conn.execute("SELECT * FROM agent_runs WHERE id=?", (run_id,)).fetchone())
+    return _decide(conn, actor, run_id, "approve")
 
 
 @router.post("/runs/{run_id}/deny")
 def deny(run_id: int, actor: Actor = Depends(require_human),
          conn: sqlite3.Connection = Depends(get_db)):
-    run = _own_run(conn, actor, run_id)
-    if run["status"] not in ("awaiting_approval", "queued", "running"):
-        raise HTTPException(status_code=409, detail="run is already finished")
-    conn.execute(
-        "UPDATE agent_runs SET status='denied', finished_at=? WHERE id=?",
-        (now(), run_id))
-    conn.execute("INSERT INTO run_events (run_id, ts, kind, message) VALUES (?,?,?,?)",
-                 (run_id, now(), "approval", f"denied by {actor.name}"))
-    audit(conn, actor, "run.deny", run["repo_id"], f"run #{run_id}")
-    return dict(conn.execute("SELECT * FROM agent_runs WHERE id=?", (run_id,)).fetchone())
+    return _decide(conn, actor, run_id, "deny")
 
 
 @router.get("/audit")

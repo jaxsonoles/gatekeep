@@ -258,6 +258,83 @@ speaks `-p` plus stream-json on stdout will work.
 
 ---
 
+## Phone notifications
+
+A run that needs you should not need you to be looking at the board. gitit can
+message your phone over Telegram when:
+
+- **a run needs approval** — an agent queued one on a guarded repo, and nothing
+  happens until somebody decides;
+- **work is ready for review** — a card landed in Review, or an agent opened a
+  pull request;
+- **a run failed** — it stopped, timed out, or the repository's check rejected it.
+
+Each message says which repository, which card, which agent, what happened and
+what it cost, with an **Open in gitit** button. An approval request also carries
+**Deny** and, once you have set a PIN, **Approve**.
+
+### Setting it up
+
+Once, by an admin, under **Server**:
+
+1. Make a bot in Telegram with **@BotFather** (`/newbot`). Use a bot of its own —
+   Telegram lets one program poll a token, so a bot shared with anything else
+   goes deaf here.
+2. Paste the token. gitit checks it with Telegram before keeping it, and it is
+   never shown again.
+3. Set the **address for links** — the one phones can reach. Over Tailscale that
+   is the `tailscale serve` name (see [Remote access](#remote-access)). Leave it
+   empty and messages simply carry no link.
+
+Then, by each person, under **Account → Phone notifications**:
+
+1. **Connect Telegram.** gitit hands out a one-time link; open it on the phone
+   and press Start. That Telegram account is now yours here, and no other one
+   can press your buttons.
+2. Pick which of the three events you want. All are on to begin with.
+3. Set an **Approve PIN** if you want to approve from the phone. Deny never needs
+   one.
+
+There is a **Send a test message** button, and **Unlink** ends it.
+
+### Approving from the phone
+
+**Deny** is one tap. **Approve** starts a run, which spends money, so the bot
+asks you to reply with your PIN; your reply is deleted from the chat as soon as
+it is read. Five wrong PINs lock phone approvals until you set a new PIN on the
+web. Either way the message is rewritten with the decision and loses its
+buttons — on every device that saw it — and the audit log records the decision
+as you, with a note that it came from Telegram.
+
+A link tapped in a message asks you to sign in first if you are not already,
+then opens the run it pointed at.
+
+### What keeps this safe
+
+- **Nothing here is a scope.** Linking a phone, setting a PIN and configuring
+  the bot are human-only; an agent token cannot reach any of it. The bot is an
+  admin's to set, like an account.
+- **A button is one tap, once, for one person.** It carries a random token that
+  expires after a day, works a single time, and is honoured only from the
+  Telegram account that redeemed your link. Anything else — a stale button, a
+  forged one, the right one from the wrong phone — gets "Not available" and
+  nothing about the run is confirmed.
+- **The same code decides on the web and on the phone.** Both are one function,
+  as the same user, so nothing a phone can approve is anything the web could not.
+- **Title-level only.** A message carries the repository, the card, the agent,
+  the outcome and the cost — never a diff, a log line, the task body, or the
+  agent's own words. Those stay on the server. What is sent is escaped; the
+  shape of a message is gitit's.
+- **Sending never blocks a run.** State changes write an outbox row in their own
+  transaction; a background thread delivers it and retries for an hour. A
+  Telegram outage delays a message, never a worker.
+- **The token stays put.** It is written through the API and never read back;
+  error text from Telegram is scrubbed of it before it reaches a page or the log.
+- **`GITIT_NOTIFY=0`** turns all of it off: nothing is sent and the bot is never
+  polled, whatever is configured.
+
+---
+
 ## Plan
 
 Tick **Plan it with an agent first** when you create a repository and you land in
@@ -662,10 +739,14 @@ gitit binds `127.0.0.1` by default and is not reachable from anywhere else.
 
 ```bash
 sudo tailscale serve --bg 8811     # then https://<host>.<tailnet>.ts.net/
+tailscale serve status             # shows the name it is serving on
 ```
 
 Requires HTTPS Certificates enabled for the tailnet. Use `serve`, never
-`funnel` — funnel publishes to the public internet.
+`funnel` — funnel publishes to the public internet. The `--bg` form persists
+across reboots. Put that `https://…ts.net` name in **Server → Address for
+links** so phone messages can open the run; every device on the tailnet can then
+reach the sign-in page, and nothing past it without an account.
 
 **Over SSH** — nothing exposed at all, works if you already SSH to the box:
 
@@ -729,6 +810,14 @@ a systemd unit, or a container.
 | `GITIT_PREVIEW_IDLE` | `1800` | seconds of no traffic before it is stopped |
 | `GITIT_PREVIEW_MAX_SECONDS` | `14400` | hard lifetime cap |
 | `GITIT_MAX_BLOB_BYTES` | `2097152` | largest file rendered in the browser |
+| `GITIT_NOTIFY` | `1` | `0` sends no phone messages and never polls the bot |
+| `GITIT_NOTIFY_RETRY` | `3600` | seconds a message keeps being retried |
+| `GITIT_NOTIFY_ACTION_TTL` | `86400` | seconds a phone button keeps working |
+| `GITIT_NOTIFY_PIN_TTL` / `GITIT_NOTIFY_PIN_FAILURES` | `300` / `5` | how long a tapped Approve waits for its PIN, and wrong PINs before it locks |
+| `GITIT_TELEGRAM_API` | `https://api.telegram.org` | the Bot API; tests point it at a fake |
+
+The Telegram bot token and the address messages link to are not environment
+variables: an admin sets them under **Server** and they live in the database.
 
 ---
 
@@ -755,10 +844,11 @@ everyone else.
 cd backend && .venv/bin/python -m pytest
 ```
 
-435 tests, ~215 seconds, no network and no tokens spent — the coding-agent CLI is
-replaced by a stub that speaks the same stream-json protocol, so the whole
+492 tests, ~250 seconds, no network and no tokens spent — the coding-agent
+CLI is replaced by a stub that speaks the same stream-json protocol, so the whole
 worker pipeline (worktree, streaming, commit, card movement, cleanup) is covered
-without calling a model.
+without calling a model, and Telegram is a fake on loopback
+(`tests/faketelegram.py`), so no message ever leaves the box.
 
 The suite runs against a scratch data directory, never your real one. The file
 worth keeping green is `tests/test_auth.py`: it pins the agent scope matrix and

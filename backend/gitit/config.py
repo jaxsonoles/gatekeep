@@ -205,6 +205,32 @@ PREVIEW_MAX_BODY_BYTES = int(
     os.environ.get("GITIT_PREVIEW_MAX_BODY", str(32 * 1024 * 1024)))
 
 
+# --------------------------------------------------------------------------- #
+# notify — a message to your phone when a run needs you
+# --------------------------------------------------------------------------- #
+
+# The bot token itself is not here: an admin pastes it into Server settings and
+# it lives in the database, so one instance serves everyone who links a phone.
+# This is only where the Bot API is; tests point it at a fake on loopback.
+TELEGRAM_API_BASE = os.environ.get("GITIT_TELEGRAM_API", "https://api.telegram.org")
+
+# Off, and nothing leaves the box: no messages are sent and the bot is never
+# polled. The outbox still fills, so turning it back on delivers what is due.
+NOTIFY_ENABLED = os.environ.get("GITIT_NOTIFY", "1") not in ("0", "false", "no")
+NOTIFY_POLL_SECONDS = float(os.environ.get("GITIT_NOTIFY_POLL", "3"))
+
+# How long a message keeps being retried before it is given up on. An approval
+# request is only worth delivering while somebody could still act on it.
+NOTIFY_RETRY_SECONDS = int(os.environ.get("GITIT_NOTIFY_RETRY", "3600"))
+
+# A button on a phone message works once, and only this long.
+NOTIFY_ACTION_SECONDS = int(os.environ.get("GITIT_NOTIFY_ACTION_TTL", str(24 * 3600)))
+# How long a tapped Approve waits for its PIN.
+NOTIFY_PIN_SECONDS = int(os.environ.get("GITIT_NOTIFY_PIN_TTL", "300"))
+# Wrong PINs before phone approvals lock until a new PIN is set on the web.
+NOTIFY_PIN_MAX_FAILURES = int(os.environ.get("GITIT_NOTIFY_PIN_FAILURES", "5"))
+
+
 def host_is_loopback(host: str | None = None) -> bool:
     """0.0.0.0 is not loopback. It is every interface — the LAN, the tailnet,
     and anything the router forwards — which is the case the guard exists for."""

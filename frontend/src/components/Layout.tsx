@@ -59,6 +59,11 @@ export function TopBar() {
               <Link to="/account" className="menu-item" onClick={close}>
                 <Icon name="person" /> Your account
               </Link>
+              {user.is_admin && (
+                <Link to="/server" className="menu-item" onClick={close}>
+                  <Icon name="settings" /> Server settings
+                </Link>
+              )}
               <div className="menu-divider" />
               <div className="menu-row">
                 <span>Theme</span>

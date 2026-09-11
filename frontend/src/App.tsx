@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
-import { Navigate, Route, Routes } from 'react-router-dom'
+import { Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import { api, ClaudeState } from './lib/api'
 import { useSession } from './lib/session'
+import { loginFor, safeNext } from './lib/next'
 import { Layout } from './components/Layout'
 import { RepoLayout } from './components/RepoLayout'
 import { Loading } from './components/ui'
@@ -17,6 +18,7 @@ import { RoleDetailPage } from './pages/RoleDetail'
 import { RunsPage } from './pages/Runs'
 import { RunDetailPage } from './pages/RunDetail'
 import { PeoplePage } from './pages/People'
+import { ServerPage } from './pages/Server'
 import { CommunityPage } from './pages/Community'
 
 import { AccountPage } from './pages/Account'
@@ -77,13 +79,16 @@ function useSetupGate() {
 export function App() {
   const { user, loading } = useSession()
   const setup = useSetupGate()
+  const location = useLocation()
 
   if (loading) return <Loading label="Starting gitit" />
   if (!user) {
+    // The page that was asked for survives the sign-in: a link tapped in a
+    // phone message should open that run, not the front page.
     return (
       <Routes>
         <Route path="/login" element={<LoginPage />} />
-        <Route path="*" element={<Navigate to="/login" replace />} />
+        <Route path="*" element={<Navigate to={loginFor(location.pathname, location.search)} replace />} />
       </Routes>
     )
   }
@@ -98,7 +103,7 @@ export function App() {
       <Routes>
         <Route element={<Layout />}>
           <Route path="/account" element={<AccountPage />} />
-          <Route path="*" element={<Navigate to="/account" replace />} />
+          <Route path="*" element={<Navigate to={{ pathname: '/account', search: location.search }} replace />} />
         </Route>
       </Routes>
     )
@@ -106,7 +111,7 @@ export function App() {
 
   return (
     <Routes>
-      <Route path="/login" element={<Navigate to="/" replace />} />
+      <Route path="/login" element={<Navigate to={safeNext(location.search)} replace />} />
 
       <Route element={<Layout />}>
         <Route index element={<DashboardPage />} />
@@ -114,6 +119,7 @@ export function App() {
         <Route path="community" element={<CommunityPage />} />
 
         {user.is_admin && <Route path="people" element={<PeoplePage />} />}
+        {user.is_admin && <Route path="server" element={<ServerPage />} />}
 
         <Route path="new" element={<NewRepoPage />} />
         <Route path="agents" element={<AgentsPage />} />

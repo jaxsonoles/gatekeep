@@ -37,7 +37,8 @@ from collections import deque
 from pathlib import Path
 from typing import Any
 
-from . import claudecode, config, gitcmd, homecopy, hostaccount, pipeline, roles
+from . import (claudecode, config, gitcmd, homecopy, hostaccount, notify, pipeline,
+               roles)
 from .db import cursor, now
 from .hostaccount import AccountError, HostAccount
 
@@ -79,6 +80,16 @@ def _finish(run_id: int, status: str, summary: str, exit_code: int | None,
         conn.execute(
             "INSERT INTO run_events (run_id, ts, kind, message) VALUES (?,?,?,?)",
             (run_id, now(), "status", f"run {status}"))
+        # A failure is told here, whatever path led to it. A success with a card
+        # is told by advance_card, which knows whether a person is next or
+        # another stage is; one without a card has nobody else to tell.
+        if status == "failed":
+            notify.emit(conn, "failed", run_id)
+        elif status == "succeeded":
+            card = conn.execute("SELECT card_id FROM agent_runs WHERE id=?",
+                                (run_id,)).fetchone()
+            if card is not None and not card["card_id"]:
+                notify.emit(conn, "review", run_id)
 
 
 def claim_next() -> sqlite3.Row | None:
@@ -731,6 +742,7 @@ def advance_card(run_id: int, card_id: int | None, branch: str) -> None:
             return
         if not board_automates(conn, card["board_id"]):
             land_card(run_id, card_id, branch, "review")
+            _needs_eyes(run_id)
             return
         pull = None
 
@@ -740,6 +752,7 @@ def advance_card(run_id: int, card_id: int | None, branch: str) -> None:
         if target is None:
             # The end of the board. Nothing after this but a person.
             land_card(run_id, card_id, branch, "review")
+            _needs_eyes(run_id)
             return
 
         pipeline.move_to(conn, card_id, target, branch)
@@ -774,6 +787,18 @@ def advance_card(run_id: int, card_id: int | None, branch: str) -> None:
         log_event(run_id, "system",
                   f"moved to '{target['name']}' — automation did not fire "
                   f"(no agent, or the card hit its auto-run limit)")
+    # A person is next unless another stage took the card; a pull is for a
+    # person even then.
+    if run is None:
+        _needs_eyes(run_id, f"moved to '{target['name']}'"
+                    + (" — automation did not fire" if target["auto_dispatch"] else ""))
+    elif pull is not None:
+        _needs_eyes(run_id, f"handed on to '{target['name']}' as run #{run['id']}")
+
+
+def _needs_eyes(run_id: int, note: str = "") -> None:
+    with cursor() as conn:
+        notify.emit(conn, "review", run_id, note)
 
 
 def _force_fail(run_id: int, summary: str) -> None:

@@ -127,6 +127,19 @@ class TestHumanOnlyControls:
         res = user.post(f"/api/runs/{run['id']}/approve", headers=as_agent(token))
         assert res.status_code == 403
 
+    def test_agent_cannot_reach_the_phone(self, user, agent_token, as_agent):
+        """Linking a phone and setting a PIN together open a second door to
+        approving a run; the bot is an admin's. None of it is a scope."""
+        h = as_agent(agent_token(list(ALL_SCOPES)))
+        assert user.get("/api/notify", headers=h).status_code == 403
+        assert user.post("/api/notify/telegram/link", headers=h).status_code == 403
+        assert user.put("/api/notify/pin", json={"pin": "1234"}, headers=h).status_code == 403
+        assert user.patch("/api/notify", json={"events": {}}, headers=h).status_code == 403
+        assert user.get("/api/server/notify", headers=h).status_code == 403
+        assert user.put("/api/server/notify", json={"bot_token": "x"},
+                        headers=h).status_code == 403
+        assert not [s for s in ALL_SCOPES if "notify" in s]
+
     def test_agent_cannot_move_its_own_run_out_of_the_gate(
             self, user, repo, agent, agent_token, as_agent):
         token = agent_token(list(ALL_SCOPES))
