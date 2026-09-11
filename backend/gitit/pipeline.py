@@ -12,7 +12,7 @@ import secrets
 import sqlite3
 from typing import Any
 
-from . import roles
+from . import notify, roles
 from .auth import Actor, audit
 from .db import now, retry_on_conflict
 
@@ -205,6 +205,8 @@ def open_run(conn: sqlite3.Connection, actor: Actor, repo: sqlite3.Row,
     conn.execute(
         "UPDATE cards SET run_id=?, agent_id=?, branch=?, updated_at=? WHERE id=?",
         (run_id, agent_id, branch, now(), card["id"]))
+    if gated:
+        notify.emit(conn, "approval", run_id)
     return conn.execute("SELECT * FROM agent_runs WHERE id=?", (run_id,)).fetchone()
 
 

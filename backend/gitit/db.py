@@ -391,6 +391,83 @@ CREATE TABLE IF NOT EXISTS conversation_messages (
 CREATE INDEX IF NOT EXISTS idx_conv_repo ON conversations(repo_id, id DESC);
 CREATE INDEX IF NOT EXISTS idx_conv_msgs ON conversation_messages(conversation_id, seq);
 
+-- ---- notify ----------------------------------------------------------------
+-- A message to a phone when a run needs a person. The bot is the instance's,
+-- set once by an admin; the link to a phone is each account's own.
+
+-- Instance-wide settings an admin sets in the app rather than the environment.
+-- The Telegram bot token lives here, write-only through the API.
+CREATE TABLE IF NOT EXISTS server_settings (
+    key        TEXT PRIMARY KEY,
+    value      TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS user_notify (
+    user_id          INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    -- Comma-joined subset of notify.EVENTS this account wants to hear about.
+    events           TEXT NOT NULL DEFAULT 'approval,review,failed',
+    telegram_chat_id INTEGER,
+    -- Who may press a button: the Telegram account that pressed Start, and no
+    -- other. Checked on every callback, not just at link time.
+    telegram_user_id INTEGER,
+    telegram_name    TEXT NOT NULL DEFAULT '',
+    linked_at        TEXT,
+    link_code        TEXT,
+    link_expires_at  TEXT,
+    -- Approving from the phone spends money, so it asks for this. Same
+    -- hashing as a password; '' means Approve is simply not offered.
+    pin_hash         TEXT NOT NULL DEFAULT '',
+    pin_failures     INTEGER NOT NULL DEFAULT 0,
+    pin_locked       INTEGER NOT NULL DEFAULT 0,
+    updated_at       TEXT NOT NULL
+);
+
+-- The outbox. A run's state change writes a row in the same transaction and a
+-- background thread delivers it, so a slow or absent Telegram never holds up
+-- the worker, and a rolled-back change sends nothing.
+CREATE TABLE IF NOT EXISTS notifications (
+    id         INTEGER PRIMARY KEY,
+    user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    run_id     INTEGER REFERENCES agent_runs(id) ON DELETE SET NULL,
+    event      TEXT NOT NULL,
+    -- message: a new one. edit: rewrite an earlier one, once it has been
+    -- decided, so the buttons go away everywhere the message was seen.
+    kind       TEXT NOT NULL DEFAULT 'message',
+    text       TEXT NOT NULL,
+    url        TEXT NOT NULL DEFAULT '',
+    status     TEXT NOT NULL DEFAULT 'pending',    -- pending | sent | failed
+    attempts   INTEGER NOT NULL DEFAULT 0,
+    next_at    TEXT NOT NULL,
+    error      TEXT NOT NULL DEFAULT '',
+    chat_id    INTEGER,
+    message_id INTEGER,
+    edit_of    INTEGER REFERENCES notifications(id) ON DELETE CASCADE,
+    created_at TEXT NOT NULL,
+    sent_at    TEXT
+);
+
+-- One button press. The token is what the button carries; it is single-use,
+-- expires, and is only honoured from the Telegram account the row's user
+-- linked. An Approve that has been tapped parks here until its PIN arrives.
+CREATE TABLE IF NOT EXISTS notify_actions (
+    id                INTEGER PRIMARY KEY,
+    token             TEXT NOT NULL UNIQUE,
+    notification_id   INTEGER NOT NULL REFERENCES notifications(id) ON DELETE CASCADE,
+    user_id           INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    run_id            INTEGER NOT NULL REFERENCES agent_runs(id) ON DELETE CASCADE,
+    action            TEXT NOT NULL,               -- approve | deny
+    expires_at        TEXT NOT NULL,
+    used_at           TEXT,
+    pin_expires_at    TEXT,
+    prompt_message_id INTEGER,
+    created_at        TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_notify_pending ON notifications(status, next_at);
+CREATE INDEX IF NOT EXISTS idx_notify_run ON notifications(run_id);
+CREATE INDEX IF NOT EXISTS idx_notify_actions_run ON notify_actions(run_id);
+
 CREATE INDEX IF NOT EXISTS idx_issues_repo   ON issues(repo_id, state);
 CREATE INDEX IF NOT EXISTS idx_pulls_repo    ON pulls(repo_id, state);
 CREATE INDEX IF NOT EXISTS idx_runs_agent    ON agent_runs(agent_id, created_at DESC);

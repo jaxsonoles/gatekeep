@@ -1,11 +1,16 @@
 import { FormEvent, useState } from 'react'
+import { useLocation, useNavigate } from 'react-router-dom'
 import { api } from '../lib/api'
 import { useSession } from '../lib/session'
+import { safeNext } from '../lib/next'
 import { Alert, Avatar, Spinner } from '../components/ui'
 import { ClaudeConnect } from '../components/ClaudeConnect'
+import { PhoneNotify } from '../components/PhoneNotify'
 
 export function AccountPage() {
   const { user, refresh, auth, host } = useSession()
+  const location = useLocation()
+  const navigate = useNavigate()
   const [current, setCurrent] = useState('')
   const [next, setNext] = useState('')
   const [again, setAgain] = useState('')
@@ -23,7 +28,10 @@ export function AccountPage() {
       await api.post('/api/password', { current_password: current, new_password: next })
       setCurrent(''); setNext(''); setAgain('')
       setSaved(true)
+      const handedOver = user?.must_change_password
       await refresh()
+      // The forced change was standing between them and the page they came for.
+      if (handedOver) navigate(safeNext(location.search, '/account'), { replace: true })
     } catch (err: any) {
       setError(err.message ?? 'Could not change the password')
     } finally {
@@ -90,6 +98,8 @@ export function AccountPage() {
 
       <div style={{ height: 16 }} />
       <ClaudeConnect />
+      <div style={{ height: 16 }} />
+      <PhoneNotify />
     </div>
   )
 }

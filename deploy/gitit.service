@@ -20,9 +20,14 @@ Restart=on-failure
 RestartSec=5
 
 # Bind address. 127.0.0.1 keeps it local; put it behind `tailscale serve` or an
-# SSH tunnel rather than binding 0.0.0.0.
+# SSH tunnel rather than binding 0.0.0.0:
+#   sudo tailscale serve --bg 8811    # https://<host>.<tailnet>.ts.net -> here
 Environment=GITIT_HOST=127.0.0.1
 Environment=GITIT_PORT=8811
+
+# Phone notifications are on; the Telegram bot itself is set in the app under
+# Server, not here. Set GITIT_NOTIFY=0 to send nothing and never poll the bot.
+# Environment=GITIT_NOTIFY=0
 
 # The worker executes agent runs by driving a coding-agent CLI. It is OFF here
 # on purpose — flip it to 1 once you have read the safety notes in the README.

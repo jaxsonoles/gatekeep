@@ -26,6 +26,11 @@ os.environ["GITIT_PASSWORD"] = "hunter2"
 os.environ["GITIT_AUTH"] = "password"
 os.environ["GITIT_SUDO"] = "/bin/false"
 os.environ["GITIT_HOST_PYTHON"] = sys.executable
+# Nothing in the suite may reach Telegram: the API base is a port nothing
+# listens on, and the delivery threads are off so tests drive the outbox and
+# the poll by hand. Tests that need a bot start faketelegram and point at it.
+os.environ["GITIT_TELEGRAM_API"] = "http://127.0.0.1:9"
+os.environ["GITIT_NOTIFY"] = "0"
 
 from fastapi.testclient import TestClient        # noqa: E402
 from gitit import hostaccount                    # noqa: E402

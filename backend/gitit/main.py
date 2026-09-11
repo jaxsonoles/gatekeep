@@ -11,13 +11,13 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import chat, claudecode, config, hostaccount, preview, roles as rolelib
+from . import chat, claudecode, config, hostaccount, notify, preview, roles as rolelib
 from .auth import Actor, hash_password, link_account, verify_password
 from .db import cursor, init_db, now
 from .gitcmd import GitError
 from .worker import Worker
 from .routers import (agents, auth, boards, claude, conversations, git_http, issues,
-                      previews, repos, roles, users)
+                      notify as notify_router, previews, repos, roles, users)
 
 
 FRONTEND_DIST = config.ROOT / "frontend" / "dist"
@@ -154,12 +154,19 @@ async def lifespan(app: FastAPI):
     # so it has to be cleaned up even on a forge that never executes runs.
     reaper = preview.Reaper()
     reaper.start()
+    # Also unconditional: a phone message is about a run somebody is waiting on,
+    # whichever process ends up executing it. GITIT_NOTIFY=0 is the off switch.
+    notifier = notify.Notifier() if config.NOTIFY_ENABLED else None
+    if notifier:
+        notifier.start()
     try:
         yield
     finally:
         if worker:
             worker.stop()
         reaper.stop()
+        if notifier:
+            notifier.stop()
         claudecode.forget()
 
 
@@ -186,6 +193,7 @@ async def integrity_handler(request: Request, exc: sqlite3.IntegrityError):
 
 app.include_router(auth.router)
 app.include_router(users.router)
+app.include_router(notify_router.router)
 app.include_router(claude.router)
 app.include_router(repos.router)
 

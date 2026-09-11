@@ -82,6 +82,43 @@ export interface ClaudeState {
 }
 
 
+/* ---------- notify ---------- */
+
+export type NotifyEvent = 'approval' | 'review' | 'failed'
+
+/** Your own phone link. The bot is the instance's (an admin set it); the link
+ *  to a phone is yours, and so are the PIN and the choice of events. */
+export interface NotifyState {
+  /** An admin has connected a bot, so Connect is possible at all. */
+  available: boolean
+  /** GITIT_NOTIFY is on: messages actually leave the server. */
+  enabled: boolean
+  bot_username: string
+  linked: boolean
+  telegram_name: string
+  linked_at: string | null
+  /** A t.me link with a live one-time code, while a Connect is in progress. */
+  link_url: string | null
+  events: Record<NotifyEvent, boolean>
+  pin_set: boolean
+  /** Too many wrong PINs on the phone; a new PIN here unlocks. */
+  pin_locked: boolean
+  /** Whether messages carry an "Open in gitit" link (the admin set an address). */
+  has_link: boolean
+}
+
+export interface ServerNotify {
+  telegram: {
+    configured: boolean
+    bot_username: string
+    poll_error: string
+    polled_at: string | null
+    enabled: boolean
+  }
+  base_url: string
+  linked_accounts: number
+}
+
 export interface Commit {
   sha: string; short_sha: string
   author: { name: string; email: string }
