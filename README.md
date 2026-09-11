@@ -56,6 +56,10 @@ account, gitit says so and offers to do both before you go further. See
 `./dev.sh dev` instead runs the backend with reload plus the Vite dev server on
 :5273, which proxies `/api` and `/git` back to the backend.
 
+To keep it running on a server rather than in a terminal, see
+[Running as a service](#running-as-a-service); to pull a new version afterwards,
+[Updating](#updating) — `./dev.sh update` is the whole routine.
+
 ### The loop
 
 1. **Add cards** to Backlog. The title is the ask; the body is the context the
@@ -275,27 +279,41 @@ what it cost, with an **Open in gitit** button. An approval request also carries
 
 ### Setting it up
 
-Once, by an admin, under **Server**:
+Two halves, and both are needed: the bot is the instance's, the phone is yours.
+The token alone sends nothing — it only says which bot gitit speaks through,
+not who it speaks to.
+
+**Once, by an admin.** In gitit, click the round initials button in the
+top-right corner and choose **Server settings**:
 
 1. Make a bot in Telegram with **@BotFather** (`/newbot`). Use a bot of its own —
    Telegram lets one program poll a token, so a bot shared with anything else
    goes deaf here.
-2. Paste the token. gitit checks it with Telegram before keeping it, and it is
-   never shown again.
-3. Set the **address for links** — the one phones can reach. Over Tailscale that
-   is the `tailscale serve` name (see [Remote access](#remote-access)). Leave it
-   empty and messages simply carry no link.
+2. Paste the token under **Telegram bot** and press **Connect bot**. gitit
+   checks it with Telegram before keeping it, and it is never shown again. The
+   badge turns into the bot's `@name`.
+3. Under **Address for links**, enter the address phones can reach — over
+   Tailscale that is the `tailscale serve` name, e.g.
+   `https://host.your-tailnet.ts.net` (see [Remote access](#remote-access)).
+   Leave it empty and messages simply carry no link.
 
-Then, by each person, under **Account → Phone notifications**:
+**Then, by each person.** Same initials button, **Your account**, scroll to the
+**Phone notifications** box at the bottom. Nothing starts inside Telegram; it
+starts here:
 
-1. **Connect Telegram.** gitit hands out a one-time link; open it on the phone
-   and press Start. That Telegram account is now yours here, and no other one
-   can press your buttons.
-2. Pick which of the three events you want. All are on to begin with.
-3. Set an **Approve PIN** if you want to approve from the phone. Deny never needs
+1. Press **Connect Telegram**. A button appears: **Open @yourbot in Telegram**.
+   Open it on the phone — it opens a chat with the bot showing a **Start**
+   button — and press Start. Back in gitit the box flips to *Telegram linked* by
+   itself. The link is good for fifteen minutes and for one phone, and that
+   Telegram account is now yours here: no other one can press your buttons.
+2. Press **Send a test message** to prove it.
+3. Pick which of the three events you want. All are on to begin with.
+4. Set an **Approve PIN** if you want to approve from the phone. Deny never needs
    one.
 
-There is a **Send a test message** button, and **Unlink** ends it.
+**Unlink** ends it. Messages go to whoever *owns the agent* that ran, so link the
+phone on the account you dispatch cards from. Nothing is announced after the
+fact: a run that finished before the phone was linked stays quiet.
 
 ### Approving from the phone
 
@@ -835,6 +853,46 @@ Edit the unit first — it carries the `GITIT_WORKER` setting, and the worker is
 off in the shipped copy. It runs as your account, which is the account that
 signs in without any further setup; see [Server accounts](#server-accounts) for
 everyone else.
+
+Once installed it starts on boot, restarts itself after a crash, and keeps the
+worker, the preview reaper and the phone notifier running whether or not anyone
+is logged in. `./dev.sh serve` is then only for development — do not run both,
+they want the same port.
+
+```bash
+systemctl --user status gitit       # is it up, and what did it last print
+journalctl --user -u gitit -f       # follow the log
+```
+
+---
+
+## Updating
+
+`git pull` is still how you update. What a pull does not do is rebuild the UI
+(the backend serves `frontend/dist`, which is built output), install a new
+dependency, or reload the running process — so the routine is:
+
+```bash
+./dev.sh update
+```
+
+which is exactly:
+
+```bash
+cd ~/gitit && git pull --ff-only
+cd frontend && npm install && npm run build && cd ..
+cd backend && ~/.local/bin/uv pip install -e . && cd ..
+systemctl --user restart gitit
+```
+
+Database migrations run on the restart; there is nothing to do by hand. Two
+things to know about the restart: a run in flight is closed as failed and its
+card holds (the worker reconciles on startup), so update between runs if you
+can, and queued phone messages survive it — they sit in the database until the
+service is back.
+
+If you run `./dev.sh serve` in a terminal instead of the service, `update` does
+everything but the restart and says so; stop and start it yourself.
 
 ---
 
