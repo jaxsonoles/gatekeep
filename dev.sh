@@ -5,6 +5,7 @@
 #   ./dev.sh dev       backend on :8811 + Vite dev server on :5273 (hot reload)
 #   ./dev.sh serve     build the frontend, then serve everything from :8811
 #   ./dev.sh stop      stop whatever is listening on the gitit port
+#   ./dev.sh update    git pull, rebuild, reinstall, restart the service
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -42,6 +43,22 @@ case "${1:-dev}" in
 
   stop)
     stop_backend
+    ;;
+
+  update)
+    # The three things a pull does not do by itself: the served UI is built
+    # output, Python is loaded at start, and a new dependency needs installing.
+    # --ff-only so a local edit is never silently merged over.
+    (cd "$ROOT" && git pull --ff-only)
+    (cd "$ROOT/frontend" && npm install --silent && npm run build)
+    (cd "$ROOT/backend" && "$UV" pip install -q -e .)
+    if systemctl --user is-enabled gitit >/dev/null 2>&1; then
+      systemctl --user restart gitit
+      echo "restarted the gitit service — migrations run on this boot"
+    else
+      echo "updated. gitit is not installed as a service; restart it yourself"
+      echo "(or install it: see 'Running as a service' in the README)"
+    fi
     ;;
 
   *)
