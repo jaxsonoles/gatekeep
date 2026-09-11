@@ -100,7 +100,7 @@ export function RepoSettingsPage() {
               onChange={(e) => { setIsPrivate(e.target.checked); setSaved(false) }} />
             <label htmlFor="pv" className="body">
               <b>Private</b>
-              <span>Only you and your tokens can read it. Otherwise every account on this gitit can.</span>
+              <span>Only you and your tokens can read it. Otherwise every account on this gatekeep can.</span>
             </label>
           </div>
 
@@ -116,8 +116,8 @@ export function RepoSettingsPage() {
           {pubSaved && (
             <Alert kind="ok">
               {published
-                ? 'Published. It is listed in Community Tools for the other accounts on this gitit — your own repos are never listed back to you there, so the catalog looks unchanged from here.'
-                : 'Unlisted. It is out of Community Tools; every account on this gitit can still read it.'}
+                ? 'Published. It is listed in Community Tools for the other accounts on this gatekeep — your own repos are never listed back to you there, so the catalog looks unchanged from here.'
+                : 'Unlisted. It is out of Community Tools; every account on this gatekeep can still read it.'}
             </Alert>
           )}
           <div className="checkline">
@@ -128,7 +128,7 @@ export function RepoSettingsPage() {
               <span>
                 {repo.is_private
                   ? 'A private repository cannot be published — make it internal first.'
-                  : 'Lists it for everyone on this gitit as a tool worth trying. Every account can already read it; this says you meant them to.'}
+                  : 'Lists it for everyone on this gatekeep as a tool worth trying. Every account can already read it; this says you meant them to.'}
               </span>
             </label>
           </div>

@@ -3,7 +3,7 @@
 The apply path is the only place in the conversation feature that writes
 anything, so most of what is pinned here is what it refuses. As in the worker
 and chat suites, the model is a stub — the proposal is fixed text, and what is
-being tested is what gitit does with it.
+being tested is what gatekeep does with it.
 """
 from __future__ import annotations
 
@@ -15,8 +15,8 @@ import uuid
 
 import pytest
 
-from gitit import chat, config, roles
-from gitit.db import cursor
+from gatekeep import chat, config, roles
+from gatekeep.db import cursor
 
 PROPOSAL = {
     "summary": "a small link shortener",
@@ -34,7 +34,7 @@ PROPOSAL = {
 def _reply(proposal: dict | None, prose: str = "Here is what I suggest.") -> str:
     if proposal is None:
         return prose
-    return f"{prose}\n\n```gitit-plan\n{json.dumps(proposal, indent=2)}\n```\n"
+    return f"{prose}\n\n```gatekeep-plan\n{json.dumps(proposal, indent=2)}\n```\n"
 
 
 @pytest.fixture()
@@ -111,10 +111,10 @@ class TestProposalParsing:
 
     def test_a_malformed_block_stays_visible(self):
         """Silently swallowing it would look like the agent forgot to propose."""
-        text = "Here you go.\n\n```gitit-plan\n{not json,,}\n```\n"
+        text = "Here you go.\n\n```gatekeep-plan\n{not json,,}\n```\n"
         prose, parsed = chat.split_proposal(text)
         assert parsed is None
-        assert "gitit-plan" in prose
+        assert "gatekeep-plan" in prose
 
     def test_a_reply_with_no_block_is_untouched(self):
         prose, parsed = chat.split_proposal("Tell me who this is for.")

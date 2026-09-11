@@ -63,7 +63,7 @@ export function NewRepoPage() {
               onChange={(e) => setIsPrivate(e.target.checked)} />
             <label htmlFor="priv" className="body">
               <b>Private</b>
-              <span>Only you and your tokens can read it. Otherwise every account on this gitit can read and clone it.</span>
+              <span>Only you and your tokens can read it. Otherwise every account on this gatekeep can read and clone it.</span>
             </label>
           </div>
 

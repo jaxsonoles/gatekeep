@@ -43,7 +43,7 @@ import { RepoRunsPage } from './pages/repo/RepoRuns'
 import { AuditPage } from './pages/repo/Audit'
 import { RepoSettingsPage } from './pages/repo/Settings'
 
-const setupKey = (id: number) => `gitit.setup.${id}`
+const setupKey = (id: number) => `gatekeep.setup.${id}`
 
 function settled(id: number) {
   try { return sessionStorage.getItem(setupKey(id)) === '1' } catch { return false }
@@ -81,7 +81,7 @@ export function App() {
   const setup = useSetupGate()
   const location = useLocation()
 
-  if (loading) return <Loading label="Starting gitit" />
+  if (loading) return <Loading label="Starting gatekeep" />
   if (!user) {
     // The page that was asked for survives the sign-in: a link tapped in a
     // phone message should open that run, not the front page.

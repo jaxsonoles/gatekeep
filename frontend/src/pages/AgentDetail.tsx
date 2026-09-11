@@ -62,14 +62,14 @@ export function AgentDetailPage() {
           <div className="panel-head"><Icon name="shield" size={13} /> <b>New token — copy it now</b></div>
           <div className="panel-body">
             <p className="tiny muted" style={{ marginTop: 0 }}>
-              gitit stores only a hash of this token. It will never be shown again.
+              gatekeep stores only a hash of this token. It will never be shown again.
             </p>
             <CopyField value={minted.token} />
             <div className="row wrap tiny faint" style={{ marginTop: 12, gap: 8 }}>
               <span>Use it as the password when pushing:</span>
             </div>
             <pre className="codeblock">
-{`git remote add gitit http://${agent.name}:${minted.token}@${window.location.host}/git/<owner>/<repo>.git`}
+{`git remote add gatekeep http://${agent.name}:${minted.token}@${window.location.host}/git/<owner>/<repo>.git`}
             </pre>
             <div className="row" style={{ marginTop: 12 }}>
               <button className="btn sm" onClick={() => setMinted(null)}>Done</button>
@@ -201,14 +201,14 @@ function TokenSection({ agentId, tokens, repos, onMinted, onRevoked }: {
       )}
 
       {tokens.length === 0 ? (
-        <Empty title="No tokens" hint="An agent cannot reach gitit until you mint it one." />
+        <Empty title="No tokens" hint="An agent cannot reach gatekeep until you mint it one." />
       ) : (
         <div className="itemlist">
           {tokens.map((t) => (
             <div className="itemrow" key={t.id} style={{ opacity: t.revoked ? 0.45 : 1 }}>
               <div className="grow">
                 <div className="row wrap" style={{ gap: 8 }}>
-                  <span className="mono tiny">gitit_{t.prefix}_…</span>
+                  <span className="mono tiny">gatekeep_{t.prefix}_…</span>
                   {t.name && <b className="tiny">{t.name}</b>}
                   {t.revoked ? <span className="badge red">revoked</span> : null}
                   {t.repo_name
@@ -334,7 +334,7 @@ function SharePanel({ agent, role, onSaved }: {
             <b>Share this agent</b>
             <span>
               Lists the recipe — provider, model and role — for everyone on this
-              gitit. Your tokens, runs and spend are never part of it, and nobody
+              gatekeep. Your tokens, runs and spend are never part of it, and nobody
               who copies it is handed a credential.
             </span>
           </label>

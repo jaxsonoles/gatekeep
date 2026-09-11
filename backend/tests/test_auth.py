@@ -1,16 +1,16 @@
 """The authorisation boundary: passwords, sessions, and the agent scope matrix.
 
-This is the file to keep green. Everything else in gitit is a convenience; this
+This is the file to keep green. Everything else in gatekeep is a convenience; this
 is the part that decides whether an agent token can do something it shouldn't.
 """
 import json
 
 import pytest
 
-from gitit import config
-from gitit.auth import ALL_SCOPES, hash_password, mint_token, verify_password
-from gitit.db import cursor
-from gitit.main import guard_exposure
+from gatekeep import config
+from gatekeep.auth import ALL_SCOPES, hash_password, mint_token, verify_password
+from gatekeep.db import cursor
+from gatekeep.main import guard_exposure
 
 
 class TestPasswords:
@@ -32,7 +32,7 @@ class TestPasswords:
 class TestTokens:
     def test_mint_shape(self):
         full, prefix, digest = mint_token()
-        assert full.startswith(f"gitit_{prefix}_")
+        assert full.startswith(f"gatekeep_{prefix}_")
         assert len(digest) == 64
 
     def test_tokens_are_unique(self):
@@ -503,7 +503,7 @@ class TestNothingIsOpenByAccident:
 
     def test_every_api_route_resolves_an_actor(self):
         from fastapi.routing import APIRoute
-        from gitit.main import app
+        from gatekeep.main import app
         open_routes = []
         for route in app.routes:
             if not isinstance(route, APIRoute):

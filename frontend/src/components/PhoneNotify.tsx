@@ -64,7 +64,7 @@ export function PhoneNotify() {
         {error && <Alert>{error}</Alert>}
         {note && <Alert kind="ok">{note}</Alert>}
         {!data.enabled && (
-          <Alert kind="warn">Sending is switched off on this server (<code>GITIT_NOTIFY=0</code>).
+          <Alert kind="warn">Sending is switched off on this server (<code>GATEKEEP_NOTIFY=0</code>).
             Messages queue until it is turned on.</Alert>
         )}
 
@@ -123,7 +123,7 @@ export function PhoneNotify() {
                     Remove
                   </button>
                 )} />
-              <Row ok={data.has_link} label="Open in gitit"
+              <Row ok={data.has_link} label="Open in gatekeep"
                 detail={data.has_link
                   ? 'Messages link to the run.'
                   : 'No link — an admin has not set this server’s address under Server.'} />

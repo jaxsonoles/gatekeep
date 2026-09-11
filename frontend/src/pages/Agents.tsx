@@ -37,7 +37,7 @@ export function AgentsPage() {
       {agents.data && (agents.data.agents.length === 0 ? (
         <div className="panel">
           <Empty title="No agents yet"
-            hint="Create one, mint it a scoped token, and point your coding tool at gitit."
+            hint="Create one, mint it a scoped token, and point your coding tool at gatekeep."
             action={<button className="btn primary" onClick={() => setCreating(true)}>Create an agent</button>} />
         </div>
       ) : (

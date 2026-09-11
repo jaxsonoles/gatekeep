@@ -5,7 +5,7 @@ import { useEffect, useState } from 'react'
  *  already right; keep the two in step. */
 export type Theme = 'system' | 'light' | 'dark'
 
-const KEY = 'gitit.theme'
+const KEY = 'gatekeep.theme'
 const listeners = new Set<(t: Theme) => void>()
 
 export function getTheme(): Theme {

@@ -50,7 +50,7 @@ export function ServerPage() {
         <div>
           <h1 className="h1">Server</h1>
           <p className="lede-text">
-            Settings for this gitit on <b>{host}</b>. Anything here is set once for
+            Settings for this gatekeep on <b>{host}</b>. Anything here is set once for
             everyone; what each person does with it is on their own account page.
           </p>
         </div>
@@ -73,7 +73,7 @@ export function ServerPage() {
             </div>
             <div className="panel-body">
               {!tg.enabled && (
-                <Alert kind="warn">Sending is switched off (<code>GITIT_NOTIFY=0</code>). The bot can be
+                <Alert kind="warn">Sending is switched off (<code>GATEKEEP_NOTIFY=0</code>). The bot can be
                   set up, but nothing leaves the server until it is turned on.</Alert>
               )}
               {tg.poll_error && <Alert kind="warn">Telegram: {tg.poll_error}</Alert>}
@@ -119,7 +119,7 @@ export function ServerPage() {
             <div className="panel-head"><Icon name="globe" /> <b>Address for links</b></div>
             <div className="panel-body">
               <p style={{ margin: '0 0 12px' }}>
-                Where a message's <b>Open in gitit</b> button points. Use the address
+                Where a message's <b>Open in gatekeep</b> button points. Use the address
                 phones can reach — over Tailscale that is the <code>tailscale serve</code>{' '}
                 name, e.g. <code>https://{host || 'host'}.your-tailnet.ts.net</code>. Leave it
                 empty and messages carry no link.

@@ -1,6 +1,6 @@
 /** Where to go once signed in. A link in a phone message lands on the sign-in
  *  page first; the page it wanted rides along as `?next=` and is honoured only
- *  when it is one of gitit's own paths — never a scheme, a host, or `//`. */
+ *  when it is one of gatekeep's own paths — never a scheme, a host, or `//`. */
 
 export const NEXT_PARAM = 'next'
 

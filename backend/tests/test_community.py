@@ -62,7 +62,7 @@ class TestCatalog:
 
     def test_an_agent_cannot_publish_its_owners_repo(self, user, repo, agent_token, as_agent):
         """Publishing widens who may execute the start command (rule 1)."""
-        from gitit.auth import ALL_SCOPES
+        from gatekeep.auth import ALL_SCOPES
         token = agent_token(list(ALL_SCOPES))
         res = user.put(f"/api/repos/{repo['full_name']}/publish",
                        json={"published": True}, headers=as_agent(token))
@@ -121,8 +121,8 @@ class TestTopics:
 class TestCatalogCost:
     def test_the_catalog_never_shells_out_to_git(self, user, second_user, theirs, monkeypatch):
         """Every published repo on the instance is one page; two git processes
-        per card would make it the slowest page in gitit."""
-        from gitit import gitcmd
+        per card would make it the slowest page in gatekeep."""
+        from gatekeep import gitcmd
         publish(second_user, theirs)
 
         def boom(*a, **k):
@@ -216,7 +216,7 @@ class TestRoleCatalog:
     def test_an_agent_cannot_publish_a_role(self, user, agent_token, as_agent):
         """A listed role hands other accounts a system prompt and a tool policy.
         That is authority leaving the account, so it needs a human (rule 1)."""
-        from gitit.auth import ALL_SCOPES
+        from gatekeep.auth import ALL_SCOPES
         token = agent_token(list(ALL_SCOPES))
         role = user.get("/api/roles").json()["roles"][0]
         res = user.put(f"/api/roles/{role['id']}/publish", json={"published": True},
@@ -320,7 +320,7 @@ class TestAdoptingARole:
                                    author, their_role):
         """Adopting writes a role, and writing a role decides what an agent may
         do (rule 1)."""
-        from gitit.auth import ALL_SCOPES
+        from gatekeep.auth import ALL_SCOPES
         publish_role(author, their_role)
         token = agent_token(list(ALL_SCOPES))
         res = user.post(f"/api/roles/{their_role['id']}/adopt",
@@ -393,7 +393,7 @@ class TestAgentCatalog:
 
     def test_an_agent_token_cannot_publish_an_agent(
             self, user, agent, agent_token, as_agent):
-        from gitit.auth import ALL_SCOPES
+        from gatekeep.auth import ALL_SCOPES
         token = agent_token(list(ALL_SCOPES))
         res = user.put(f"/api/agents/{agent['id']}/publish",
                        json={"published": True}, headers=as_agent(token))
@@ -460,7 +460,7 @@ class TestAdoptingAnAgent:
 
     def test_an_agent_cannot_adopt(self, user, agent_token, as_agent,
                                    author, their_agent):
-        from gitit.auth import ALL_SCOPES
+        from gatekeep.auth import ALL_SCOPES
         publish_agent(author, their_agent)
         token = agent_token(list(ALL_SCOPES))
         res = user.post(f"/api/agents/{their_agent['id']}/adopt",

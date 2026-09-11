@@ -10,9 +10,9 @@ import stat
 
 import pytest
 
-from gitit import config, worker
-from gitit.auth import ALL_SCOPES
-from gitit.db import cursor
+from gatekeep import config, worker
+from gatekeep.auth import ALL_SCOPES
+from gatekeep.db import cursor
 
 
 @pytest.fixture(autouse=True)
@@ -264,7 +264,7 @@ class TestTheBrakes:
 
 
 class TestAttribution:
-    def test_an_automated_run_is_opened_by_gitit_not_by_a_person(
+    def test_an_automated_run_is_opened_by_gatekeep_not_by_a_person(
             self, user, repo, agent, stub_cli):
         """Nobody clicked anything. Recording a user here would put their name
         on a decision they did not make; recording the agent would park the run

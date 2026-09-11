@@ -70,7 +70,7 @@ export function BoardPage() {
           <h2 className="h2" style={{ margin: 0 }}>{data.board.name}</h2>
           <p className="muted tiny" style={{ margin: '4px 0 0', maxWidth: 620 }}>
             Plan work as cards, then hand one to an agent. Dispatching a card opens a
-            run: gitit builds a throwaway worktree, drives your coding CLI inside it,
+            run: gatekeep builds a throwaway worktree, drives your coding CLI inside it,
             and brings the card back here with a branch to review.
           </p>
         </div>

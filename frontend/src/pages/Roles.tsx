@@ -75,7 +75,7 @@ function RoleCard({ role }: { role: AgentRole }) {
 
 /** Paste a Claude Code subagent definition and get a role.
  *
- *  The textarea is the whole interface on purpose: gitit takes the file's text,
+ *  The textarea is the whole interface on purpose: gatekeep takes the file's text,
  *  never a path to it, because an endpoint that opens a path the caller names is
  *  a file-read primitive whatever it is called.
  */
@@ -122,7 +122,7 @@ function ImportForm({ onDone }: { onDone: () => void }) {
         </div>
         <p className="hint" style={{ marginTop: 10 }}>
           It arrives able to commit nothing, with the damaging tools denied. The
-          file never said what gitit should let it write, so gitit does not guess
+          file never said what gatekeep should let it write, so gatekeep does not guess
           — widen it yourself once you have read it.
         </p>
       </div>

@@ -9,7 +9,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from typing import Any
 
 GOOD_TOKEN = "123456:good-token"
-BOT_USERNAME = "gitit_test_bot"
+BOT_USERNAME = "gatekeep_test_bot"
 
 
 class FakeTelegram:

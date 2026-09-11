@@ -138,7 +138,7 @@ function Proposal({ message, convo, reload }: {
       {state === 'open' && proposal.errors.length === 0 && !done && (
         <div className="row">
           <span className="hint grow">
-            gitit makes the commit, not the agent. Ask for changes instead if
+            gatekeep makes the commit, not the agent. Ask for changes instead if
             this isn't right.
           </span>
           <button type="button" className="btn primary" disabled={busy}

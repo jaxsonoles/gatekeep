@@ -29,7 +29,7 @@ export function PeoplePage() {
         <div>
           <h1 className="h1">People</h1>
           <p className="lede-text">
-            Everyone with a login on this gitit. A repo that is not private is
+            Everyone with a login on this gatekeep. A repo that is not private is
             visible to all of them — that is what makes it internal rather than
             public. Accounts are disabled, never deleted, so what someone built
             stays attributed to them.

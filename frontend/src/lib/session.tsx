@@ -5,7 +5,7 @@ interface SessionValue {
   user: User | null
   /** Whether this server will execute a dispatched run, or only queue it. */
   worker: boolean
-  /** system: you sign in with your account on `host`. password: gitit's own. */
+  /** system: you sign in with your account on `host`. password: gatekeep's own. */
   auth: AuthMode
   host: string
   loading: boolean
@@ -51,7 +51,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const logout = useCallback(async () => {
     await api.post('/api/logout')
     try {
-      Object.keys(sessionStorage).filter((k) => k.startsWith('gitit.setup.'))
+      Object.keys(sessionStorage).filter((k) => k.startsWith('gatekeep.setup.'))
         .forEach((k) => sessionStorage.removeItem(k))
     } catch { /* private mode */ }
     setUser(null)

@@ -5,8 +5,8 @@ import stat
 
 import pytest
 
-from gitit import config, notify, worker
-from gitit.db import cursor
+from gatekeep import config, notify, worker
+from gatekeep.db import cursor
 
 from faketelegram import (BOT_USERNAME, GOOD_TOKEN, FakeTelegram, callback,
                           private_message)
@@ -41,7 +41,7 @@ def configured(user, bot):
 
 
 def _link(client, bot, telegram_user=777):
-    """Walk one account through Connect: gitit hands out a code, the person
+    """Walk one account through Connect: gatekeep hands out a code, the person
     opens the bot with it, the poller sees the /start."""
     res = client.post("/api/notify/telegram/link")
     assert res.status_code == 200, res.text
@@ -139,7 +139,7 @@ class TestLinkingAPhone:
     def test_connect_is_a_one_time_code_the_bot_redeems(self, configured, bot):
         state = _link(configured, bot)
         assert state["telegram_name"] == "Jax (@jax)"
-        assert "Linked to gitit as <b>tester</b>" in bot.last()["text"]
+        assert "Linked to gatekeep as <b>tester</b>" in bot.last()["text"]
         audit = configured.get("/api/audit").json()["events"]
         assert any(e["action"] == "notify.link" for e in audit)
 
@@ -223,7 +223,7 @@ class TestWhatIsSent:
         assert "Add dark mode toggle" in sent["text"]
         assert "budget $" in sent["text"]
         assert sent["parse_mode"] == "HTML"
-        assert _buttons(sent) == ["Deny", "Open in gitit"]
+        assert _buttons(sent) == ["Deny", "Open in gatekeep"]
         assert sent["reply_markup"]["inline_keyboard"][-1][0]["url"] == \
             f"https://forge.example.ts.net/runs/{run['id']}"
 
@@ -232,7 +232,7 @@ class TestWhatIsSent:
         assert linked.put("/api/notify/pin", json={"pin": "246810"}).json()["pin_set"]
         _gated_run(linked, repo, agent, agent_token, as_agent)
         notify.deliver()
-        assert _buttons(bot.last()) == ["Approve", "Deny", "Open in gitit"]
+        assert _buttons(bot.last()) == ["Approve", "Deny", "Open in gatekeep"]
 
     def test_no_link_address_means_no_link(
             self, linked, bot, repo, agent, agent_token, as_agent):
@@ -326,7 +326,7 @@ class TestDenyFromThePhone:
         notify.deliver()
         edit = bot.last("editMessageText")
         assert "Denied by tester" in edit["text"]
-        assert _buttons(edit) == ["Open in gitit"]
+        assert _buttons(edit) == ["Open in gatekeep"]
 
     def test_a_button_works_once(self, linked, bot, repo, agent, agent_token, as_agent):
         run, sent = self._request(linked, bot, repo, agent, agent_token, as_agent)
@@ -400,7 +400,7 @@ class TestApproveNeedsThePin:
 
     def test_tapping_approve_asks_for_the_pin(self, request_, bot):
         prompt = bot.last()
-        assert "Reply with your gitit PIN" in prompt["text"]
+        assert "Reply with your gatekeep PIN" in prompt["text"]
         assert prompt["reply_markup"]["force_reply"] is True
         assert bot.last("answerCallbackQuery")["text"] == "Reply with your PIN."
 

@@ -11,7 +11,7 @@ export function Avatar({ name, size = 'md', agent = false }:
 // hand-placed copies that drift apart the first time anyone tunes the shape.
 const ARMS = [0, 45, 90, 135, 180, 225, 270, 315]
 
-/** The gitit mark: mark 11 from the Owl & Octopus exploration — radial, eight
+/** The gatekeep mark: mark 11 from the Owl & Octopus exploration — radial, eight
  *  arms as a hub. The geometry is the handoff SVG's, unchanged.
  *
  *  One `currentColor` silhouette, so light and dark need no separate variant.

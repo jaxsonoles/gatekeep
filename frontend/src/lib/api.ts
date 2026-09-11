@@ -91,7 +91,7 @@ export type NotifyEvent = 'approval' | 'review' | 'failed'
 export interface NotifyState {
   /** An admin has connected a bot, so Connect is possible at all. */
   available: boolean
-  /** GITIT_NOTIFY is on: messages actually leave the server. */
+  /** GATEKEEP_NOTIFY is on: messages actually leave the server. */
   enabled: boolean
   bot_username: string
   linked: boolean
@@ -103,7 +103,7 @@ export interface NotifyState {
   pin_set: boolean
   /** Too many wrong PINs on the phone; a new PIN here unlocks. */
   pin_locked: boolean
-  /** Whether messages carry an "Open in gitit" link (the admin set an address). */
+  /** Whether messages carry an "Open in gatekeep" link (the admin set an address). */
   has_link: boolean
 }
 
@@ -318,7 +318,7 @@ export interface Preview {
   kind: PreviewKind
   /** Why it is in that state, when there is anything to say. */
   detail: string
-  /** Where to point a tab or a frame. Proxied, so it is on gitit's own host. */
+  /** Where to point a tab or a frame. Proxied, so it is on gatekeep's own host. */
   url: string
   started_by: string
   created_at: string; ready_at: string | null
@@ -345,8 +345,8 @@ export interface PreviewList {
 
 export const LIVE_PREVIEW: PreviewStatus[] = ['starting', 'running']
 
-/** A start command gitit worked out from the ref, with what gave it away.
- *  Always built from gitit's own templates — never assembled out of repo text,
+/** A start command gatekeep worked out from the ref, with what gave it away.
+ *  Always built from gatekeep's own templates — never assembled out of repo text,
  *  because saving one is a click away from host execution. */
 export interface PreviewSuggestion { command: string; why: string }
 

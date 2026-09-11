@@ -10,7 +10,7 @@ const THEMES: { id: Theme; label: string; icon: string }[] = [
   { id: 'dark', label: 'Dark', icon: 'moon' },
 ]
 
-/** The global header, identical on every screen. gitit's own sections ride in
+/** The global header, identical on every screen. gatekeep's own sections ride in
  *  the bar itself; a repo's tabs live in its head instead, so Community and
  *  Agents stay one click away from inside a repo. */
 export function TopBar() {
@@ -22,7 +22,7 @@ export function TopBar() {
   return (
     <header className="topbar">
       <Link to="/" className="wordmark" title="Home">
-        <Mark eyes={false} />gitit
+        <Mark eyes={false} />gatekeep
       </Link>
       <GlobalTabs />
       <span className="spacer" />
