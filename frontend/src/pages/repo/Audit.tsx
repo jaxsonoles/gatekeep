@@ -5,7 +5,6 @@ import { fullDate, timeAgo } from '../../lib/format'
 import { useRepo } from '../../components/RepoLayout'
 import { Alert, Avatar, Empty, Loading } from '../../components/ui'
 
-const COLS = '150px 210px 1.3fr 1fr'
 const FILTERS = [
   { key: '', label: 'All actors' },
   { key: 'user', label: 'Humans' },
@@ -46,12 +45,12 @@ export function AuditPage() {
         <Empty title={kind ? `Nothing from ${kind === 'agent' ? 'agents' : 'humans'} yet` : 'Nothing has happened yet'}
           hint="Every write path records who did it and under which account." />
       ) : (
-        <div className="dtable">
-          <div className="thead" style={{ gridTemplateColumns: COLS }}>
+        <div className="dtable audit">
+          <div className="thead">
             <span>When</span><span>Actor</span><span>Action</span><span>Detail</span>
           </div>
           {events.map((e) => (
-            <div className="trow" key={e.id} style={{ gridTemplateColumns: COLS }}>
+            <div className="trow" key={e.id}>
               <span className="mono tiny faint" title={fullDate(e.ts)}>
                 {timeAgo(e.ts).replace(' ago', '')}
               </span>

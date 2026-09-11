@@ -37,7 +37,7 @@ export function PullDetailPage() {
 
   return (
     <>
-      <h1 className="h1" style={{ marginBottom: 8, fontSize: 32, fontWeight: 400 }}>
+      <h1 className="h1 display">
         {pull.title} <span className="faint">#{pull.number}</span>
       </h1>
       <div className="row wrap" style={{ marginBottom: 18 }}>

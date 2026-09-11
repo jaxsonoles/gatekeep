@@ -27,7 +27,7 @@ export function LoginPage() {
     <div className="signin">
       <span className="wordmark"><Mark /></span>
       <h1>{system ? <>Sign in to gitit on <b>{host}</b></> : 'Sign in to gitit'}</h1>
-      {error && <div style={{ width: 340 }}><Alert>{error}</Alert></div>}
+      {error && <div className="signin-error"><Alert>{error}</Alert></div>}
       <form className="signin-card" onSubmit={submit}>
         <div className="field" style={{ marginBottom: 0 }}>
           <label htmlFor="u">{system ? 'Server username' : 'Username'}</label>
