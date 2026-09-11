@@ -9,7 +9,7 @@ export function RolesPage() {
   const [importing, setImporting] = useState(false)
 
   return (
-    <div style={{ maxWidth: 900, margin: '0 auto' }}>
+    <div>
       <div className="section-head">
         <div>
           <h1 className="h1">Roles</h1>

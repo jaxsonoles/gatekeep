@@ -15,7 +15,7 @@ export function RoleDetailPage() {
   const role = useAsync(() => api.get<AgentRole>(`/api/roles/${roleId}`), [roleId])
   const mine = role.data?.mine !== false
   return (
-    <div style={{ maxWidth: 820, margin: '0 auto' }}>
+    <div>
       <Link to={mine ? '/roles' : '/community?tab=roles'} className="muted tiny">
         ← {mine ? 'Roles' : 'Community Tools'}
       </Link>
@@ -158,120 +158,126 @@ function RoleEditor({ role, onSaved }: { role: AgentRole; onSaved: () => void })
         </p>
       )}
 
-      <div className="panel">
-        <div className="panel-head"><b>Behaviour</b></div>
-        <div className="panel-body">
-          <div className="field">
-            <label htmlFor="rn">Name</label>
-            <input id="rn" className="input" value={draft.name}
-              onChange={(e) => set('name', e.target.value)} />
-          </div>
-          <div className="field">
-            <label htmlFor="rd">What it is for</label>
-            <input id="rd" className="input" value={draft.description}
-              onChange={(e) => set('description', e.target.value)} />
-          </div>
-          <div className="field">
-            <label htmlFor="rp">Instructions</label>
-            <textarea id="rp" className="input mono" rows={16} value={draft.system_prompt ?? ''}
-              onChange={(e) => set('system_prompt', e.target.value)} />
-            <span className="hint">
-              Appended to the agent's system prompt. Nothing from a card, issue or
-              repository is ever added to this — only what you write here.
-            </span>
-          </div>
-          <div className="row" style={{ gap: 12 }}>
-            <div className="field grow">
-              <label htmlFor="rm">Model</label>
-              <input id="rm" className="input mono" value={draft.model} placeholder="sonnet"
-                onChange={(e) => set('model', e.target.value)} />
+      {/* What it is told on one side, what it may do on the other: a wide
+          window gets two columns of form instead of one stretched one. */}
+      <div className="review-grid">
+        <div className="panel">
+          <div className="panel-head"><b>Behaviour</b></div>
+          <div className="panel-body">
+            <div className="field">
+              <label htmlFor="rn">Name</label>
+              <input id="rn" className="input" value={draft.name}
+                onChange={(e) => set('name', e.target.value)} />
             </div>
-            <div className="field grow">
-              <label htmlFor="re">Effort</label>
-              <select id="re" className="input" value={draft.effort}
-                onChange={(e) => set('effort', e.target.value)}>
-                {['', 'low', 'medium', 'high', 'xhigh', 'max'].map((v) => (
-                  <option key={v} value={v}>{v || 'default'}</option>
-                ))}
-              </select>
+            <div className="field">
+              <label htmlFor="rd">What it is for</label>
+              <input id="rd" className="input" value={draft.description}
+                onChange={(e) => set('description', e.target.value)} />
             </div>
-          </div>
-        </div>
-      </div>
-
-      <div className="panel">
-        <div className="panel-head"><b>Limits</b></div>
-        <div className="panel-body">
-          <div className="field">
-            <label>What it may commit</label>
-            {SCOPES.map((s) => (
-              <label key={s.id} className="checkline">
-                <input type="radio" name="scope" checked={draft.write_scope === s.id}
-                  onChange={() => set('write_scope', s.id)} />
-                <span><b>{s.label}</b> — <span className="muted">{s.hint}</span></span>
-              </label>
-            ))}
-            <span className="hint">
-              Enforced when gitit stages the commit, so it holds whether or not the
-              agent cooperates.
-            </span>
-          </div>
-
-          <div className="row" style={{ gap: 12 }}>
-            <div className="field grow">
-              <label htmlFor="rb">Budget (USD)</label>
-              <input id="rb" className="input mono" type="number" step="0.25" min="0"
-                value={draft.max_budget_usd}
-                onChange={(e) => set('max_budget_usd', Number(e.target.value))} />
-              <span className="hint">The CLI stops the run at this. 0 uses the server default.</span>
-            </div>
-            <div className="field grow">
-              <label htmlFor="rt">Timeout (seconds)</label>
-              <input id="rt" className="input mono" type="number" min="0"
-                value={draft.timeout_seconds}
-                onChange={(e) => set('timeout_seconds', Number(e.target.value))} />
-            </div>
-          </div>
-
-          <div className="field">
-            <label htmlFor="rtools">Tools available</label>
-            <input id="rtools" className="input mono" value={draft.tools}
-              placeholder="Read, Glob, Grep, Write, Edit"
-              onChange={(e) => set('tools', e.target.value)} />
-            <span className="hint">The whole toolset this role gets. Empty means the CLI default.</span>
-          </div>
-          <div className="field">
-            <label htmlFor="rdeny">Tools denied</label>
-            <input id="rdeny" className="input mono" value={draft.disallowed_tools}
-              placeholder="Bash, Task, WebFetch"
-              onChange={(e) => set('disallowed_tools', e.target.value)} />
-            <span className="hint">Task is always denied — a subagent escapes this role's budget.</span>
-          </div>
-          <div className="field">
-            <label htmlFor="rallow">Pre-approved</label>
-            <input id="rallow" className="input mono" value={draft.allowed_tools}
-              placeholder="Bash(git diff:*)"
-              onChange={(e) => set('allowed_tools', e.target.value)} />
-            <span className="hint">
-              This <em>grants</em> — it skips the permission prompt for what it lists.
-              It never narrows anything.
-            </span>
-          </div>
-
-          <label className="checkline">
-            <input type="checkbox" checked={!!draft.restricted}
-              onChange={(e) => set('restricted', e.target.checked ? 1 : 0)} />
-            <span>
-              <b>Restricted</b> — <span className="muted">
-                drops the command-running tools and confines file access to the
-                worktree. Right for anything that only reads and writes prose.
+            <div className="field">
+              <label htmlFor="rp">Instructions</label>
+              <textarea id="rp" className="input mono" rows={16} value={draft.system_prompt ?? ''}
+                onChange={(e) => set('system_prompt', e.target.value)} />
+              <span className="hint">
+                Appended to the agent's system prompt. Nothing from a card, issue or
+                repository is ever added to this — only what you write here.
               </span>
-            </span>
-          </label>
+            </div>
+            <div className="row" style={{ gap: 12 }}>
+              <div className="field grow">
+                <label htmlFor="rm">Model</label>
+                <input id="rm" className="input mono" value={draft.model} placeholder="sonnet"
+                  onChange={(e) => set('model', e.target.value)} />
+              </div>
+              <div className="field grow">
+                <label htmlFor="re">Effort</label>
+                <select id="re" className="input" value={draft.effort}
+                  onChange={(e) => set('effort', e.target.value)}>
+                  {['', 'low', 'medium', 'high', 'xhigh', 'max'].map((v) => (
+                    <option key={v} value={v}>{v || 'default'}</option>
+                  ))}
+                </select>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div>
+          <div className="panel">
+            <div className="panel-head"><b>Limits</b></div>
+            <div className="panel-body">
+              <div className="field">
+                <label>What it may commit</label>
+                {SCOPES.map((s) => (
+                  <label key={s.id} className="checkline">
+                    <input type="radio" name="scope" checked={draft.write_scope === s.id}
+                      onChange={() => set('write_scope', s.id)} />
+                    <span><b>{s.label}</b> — <span className="muted">{s.hint}</span></span>
+                  </label>
+                ))}
+                <span className="hint">
+                  Enforced when gitit stages the commit, so it holds whether or not the
+                  agent cooperates.
+                </span>
+              </div>
+
+              <div className="row" style={{ gap: 12 }}>
+                <div className="field grow">
+                  <label htmlFor="rb">Budget (USD)</label>
+                  <input id="rb" className="input mono" type="number" step="0.25" min="0"
+                    value={draft.max_budget_usd}
+                    onChange={(e) => set('max_budget_usd', Number(e.target.value))} />
+                  <span className="hint">The CLI stops the run at this. 0 uses the server default.</span>
+                </div>
+                <div className="field grow">
+                  <label htmlFor="rt">Timeout (seconds)</label>
+                  <input id="rt" className="input mono" type="number" min="0"
+                    value={draft.timeout_seconds}
+                    onChange={(e) => set('timeout_seconds', Number(e.target.value))} />
+                </div>
+              </div>
+
+              <div className="field">
+                <label htmlFor="rtools">Tools available</label>
+                <input id="rtools" className="input mono" value={draft.tools}
+                  placeholder="Read, Glob, Grep, Write, Edit"
+                  onChange={(e) => set('tools', e.target.value)} />
+                <span className="hint">The whole toolset this role gets. Empty means the CLI default.</span>
+              </div>
+              <div className="field">
+                <label htmlFor="rdeny">Tools denied</label>
+                <input id="rdeny" className="input mono" value={draft.disallowed_tools}
+                  placeholder="Bash, Task, WebFetch"
+                  onChange={(e) => set('disallowed_tools', e.target.value)} />
+                <span className="hint">Task is always denied — a subagent escapes this role's budget.</span>
+              </div>
+              <div className="field">
+                <label htmlFor="rallow">Pre-approved</label>
+                <input id="rallow" className="input mono" value={draft.allowed_tools}
+                  placeholder="Bash(git diff:*)"
+                  onChange={(e) => set('allowed_tools', e.target.value)} />
+                <span className="hint">
+                  This <em>grants</em> — it skips the permission prompt for what it lists.
+                  It never narrows anything.
+                </span>
+              </div>
+
+              <label className="checkline">
+                <input type="checkbox" checked={!!draft.restricted}
+                  onChange={(e) => set('restricted', e.target.checked ? 1 : 0)} />
+                <span>
+                  <b>Restricted</b> — <span className="muted">
+                    drops the command-running tools and confines file access to the
+                    worktree. Right for anything that only reads and writes prose.
+                  </span>
+                </span>
+              </label>
+            </div>
+          </div>
+
+          <SharePanel role={role} onSaved={onSaved} />
         </div>
       </div>
-
-      <SharePanel role={role} onSaved={onSaved} />
     </>
   )
 }

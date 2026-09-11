@@ -38,7 +38,7 @@ export function CommunityPage() {
   const tabHref = (t: Tab) => (t === 'repos' ? '/community' : `/community?tab=${t}`)
 
   return (
-    <div className="page-mid">
+    <div>
       <div className="section-head">
         <div>
           <h1 className="h1">Community Tools</h1>

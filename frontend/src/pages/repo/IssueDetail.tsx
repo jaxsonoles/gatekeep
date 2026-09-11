@@ -35,7 +35,7 @@ export function IssueDetailPage() {
   const { issue, comments } = data.data
 
   return (
-    <div style={{ maxWidth: 900 }}>
+    <div>
       <h1 className="h1" style={{ marginBottom: 8, fontSize: 32, fontWeight: 400 }}>
         {issue.title} <span className="faint">#{issue.number}</span>
       </h1>
