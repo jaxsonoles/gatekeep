@@ -1,5 +1,5 @@
 import { Link, NavLink, Outlet, useNavigate } from 'react-router-dom'
-import { ReactNode, useState } from 'react'
+import { useState } from 'react'
 import { useSession } from '../lib/session'
 import { useTheme, Theme } from '../lib/theme'
 import { Avatar, Dropdown, Icon, Mark } from './ui'
@@ -10,13 +10,10 @@ const THEMES: { id: Theme; label: string; icon: string }[] = [
   { id: 'dark', label: 'Dark', icon: 'moon' },
 ]
 
-/** The global header. `tabs` is the rail, which rides in the bar itself rather
- *  than in a band underneath it — and it is the rail *for where you are*: the
- *  global sections everywhere else, the repo's own tabs once you are inside a
- *  repo, so the top of the window always navigates the thing you are looking
- *  at. `context` is the owner / repo crumb, for the states that have no tabs
- *  to show. Everything else is the same on every screen. */
-export function TopBar({ context, tabs }: { context?: ReactNode; tabs?: ReactNode }) {
+/** The global header, identical on every screen. gitit's own sections ride in
+ *  the bar itself; a repo's tabs live in its head instead, so Community and
+ *  Agents stay one click away from inside a repo. */
+export function TopBar() {
   const { user, worker, logout } = useSession()
   const navigate = useNavigate()
   const [q, setQ] = useState('')
@@ -27,9 +24,7 @@ export function TopBar({ context, tabs }: { context?: ReactNode; tabs?: ReactNod
       <Link to="/" className="wordmark" title="Home">
         <Mark eyes={false} />gitit
       </Link>
-      {context && <div className="context"><span className="sep">/</span>{context}</div>}
-
-      {tabs}
+      <GlobalTabs />
       <span className="spacer" />
       <form
         className="searchbox"
@@ -89,7 +84,6 @@ export function TopBar({ context, tabs }: { context?: ReactNode; tabs?: ReactNod
   )
 }
 
-/** The rail outside a repo: gitit's own sections. */
 function GlobalTabs() {
   const { user } = useSession()
   return (
@@ -107,7 +101,7 @@ function GlobalTabs() {
 export function Layout() {
   return (
     <div className="shell">
-      <TopBar tabs={<GlobalTabs />} />
+      <TopBar />
       <div className="page"><Outlet /></div>
     </div>
   )

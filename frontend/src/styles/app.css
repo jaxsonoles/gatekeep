@@ -286,12 +286,6 @@ button, input, select, textarea { font: inherit; color: inherit; }
 }
 .wordmark .mark svg { width: 100%; height: 100%; }
 
-/* owner / repo beside the mark, on repo pages. */
-.topbar .context { display: flex; align-items: center; gap: 6px; font-size: 16px; min-width: 0; margin-left: -6px; }
-.topbar .context a { color: var(--fg); white-space: nowrap; }
-.topbar .context a:hover { text-decoration: underline; }
-.topbar .context .sep { color: var(--fg-muted); }
-.topbar .context b { font-weight: 600; }
 .topbar .spacer { flex: 1; }
 
 .searchbox {
@@ -353,31 +347,11 @@ button, input, select, textarea { font: inherit; color: inherit; }
 }
 @media (max-width: 1180px) {
   .topbar .worker-state { display: none; }
-  /* Only on a repo page — the sibling combinator matches nothing without the
-     repo rail — where the tabs are worth more than a box that searches
-     something else. */
-  .topbar .rail-wrap ~ .searchbox { display: none; }
 }
-/* The overflow menu sits beside the rail rather than in it: the rail is a
-   scroll container, and a scroll container clips the panel that drops out of
-   it. The trigger still wears the tab's clothes — same height, same active
-   mark — so a section hiding behind it reads as the section you are in. */
-.rail-wrap {
-  display: flex; align-items: stretch; gap: 4px;
-  flex: 0 1 auto; min-width: 0; align-self: stretch;
-}
-.rail-wrap .more {
-  display: flex; align-items: center; gap: 8px; height: 100%;
-  padding: 0 8px; background: none; border: 0;
-  border-bottom: 2px solid transparent; border-radius: 0;
-  color: var(--fg); font-size: 14px; white-space: nowrap;
-  cursor: pointer;
-}
-.rail-wrap .more:hover { background: var(--action-hover); }
-.rail-wrap .more.active { font-weight: 600; border-bottom-color: var(--tab-active); }
-.rail-wrap .more svg { color: var(--fg-muted); flex: none; }
-.rail-wrap .more.active svg { color: var(--fg); }
-.rail-wrap .dropdown-host { align-self: stretch; }
+/* Every repo section is a tab here, so the row runs at the bar's tighter gap
+   to fit the grid. */
+.repo-head .rail { gap: 4px; }
+.rail-divider { flex: none; width: 1px; margin: 14px 4px 16px; background: var(--border); }
 .rail a {
   position: relative;
   display: flex; align-items: center; gap: 8px;
@@ -410,7 +384,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 /* ---------- repo header ---------- */
 .repo-head { background: var(--canvas-inset); border-bottom: 1px solid var(--border); }
 .repo-head-inner {
-  width: 100%; max-width: 1280px; margin: 0 auto; padding: 16px 32px;
+  width: 100%; max-width: 1280px; margin: 0 auto; padding: 16px 32px 8px;
   display: flex; align-items: flex-start; gap: 16px; flex-wrap: wrap;
 }
 .repo-title { display: flex; align-items: center; gap: 8px; font-size: 20px; font-weight: 400; margin: 0; line-height: 1.25; }
@@ -420,7 +394,9 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .repo-title a { font-weight: 600; }
 .repo-desc { color: var(--fg-muted); font-size: 14px; margin: 6px 0 0; max-width: 720px; }
 .repo-stats { display: flex; align-items: center; gap: 16px; font-size: 12px; color: var(--fg-muted); padding-top: 6px; }
-.repo-stats span { display: inline-flex; align-items: center; gap: 5px; }
+.repo-stats span, .repo-stats a { display: inline-flex; align-items: center; gap: 5px; }
+.repo-stats a { color: inherit; }
+.repo-stats a:hover, .repo-stats a.active { color: var(--accent); }
 
 .repo-layout { width: 100%; max-width: 1280px; margin: 0 auto; padding: 24px 32px 80px; }
 
@@ -936,12 +912,9 @@ pre.codeblock {
   .topbar, .repo-head-inner, .repo-layout, .page { padding-left: 16px; padding-right: 16px; }
   .rail { padding-left: 8px; padding-right: 8px; }
   .searchbox { min-width: 0; }
-  /* Same trade as the search box one breakpoint up: on a repo page the tab row
-     is what the bar is for, so the control that is about some other repo goes. */
-  .topbar .rail-wrap ~ .btn { display: none; }
 }
 @media (max-width: 760px) {
-  .searchbox, .worker-state, .topbar .context { display: none; }
+  .searchbox, .worker-state { display: none; }
 }
 
 /* ---------- highlight.js ---------- */

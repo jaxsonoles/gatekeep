@@ -1,4 +1,4 @@
-import { NavLink, Outlet, useLocation, useOutletContext, useParams, useSearchParams } from 'react-router-dom'
+import { NavLink, Outlet, useOutletContext, useParams, useSearchParams } from 'react-router-dom'
 import { Fragment } from 'react'
 import { api, Repo } from '../lib/api'
 import { useAsync } from '../lib/useAsync'
@@ -6,7 +6,7 @@ import { bytes } from '../lib/format'
 import { useSession } from '../lib/session'
 import { TopBar } from './Layout'
 
-import { Alert, Dropdown, Icon, Loading } from './ui'
+import { Alert, Icon, Loading } from './ui'
 
 export interface RepoContext {
   repo: Repo
@@ -22,7 +22,7 @@ export interface RepoContext {
 
 export const useRepo = () => useOutletContext<RepoContext>()
 
-interface MoreTab {
+interface Tab {
   slug: string
   icon: string
   label: string
@@ -34,21 +34,16 @@ interface MoreTab {
 export function RepoLayout() {
   const { owner, repo: name } = useParams()
   const { user } = useSession()
-  const { pathname } = useLocation()
   const [params, setParams] = useSearchParams()
 
   const { data, error, loading, reload } =
     useAsync(() => api.get<Repo>(`/api/repos/${owner}/${name}`), [owner, name])
 
-  // Before the repo loads there are no tabs to draw, so the bar says which repo
-  // is on its way instead.
-  const crumb = <><span>{owner}</span><span className="sep">/</span><b>{name}</b></>
-
-  if (loading) return <><TopBar context={crumb} /><Loading /></>
+  if (loading) return <><TopBar /><Loading /></>
   if (error || !data) {
     return (
       <>
-        <TopBar context={crumb} />
+        <TopBar />
         <div className="page page-narrow"><Alert>{error ?? 'Repository not found'}</Alert></div>
       </>
     )
@@ -68,13 +63,11 @@ export function RepoLayout() {
   const withRef = (path: string) =>
     ref === data.default_branch ? path : `${path}?ref=${encodeURIComponent(ref)}`
 
-  // The rail is capped by the width of the bar, so the tabs a visitor reads —
-  // the repo's own contents — stay in it and the rest lives one click away.
-  // The trigger wears the active section's own icon while you are inside it,
-  // which is how a page behind the menu still says where you are.
-  const more: MoreTab[] = [
-    { slug: 'branches', icon: 'branch', label: 'Branches', to: `${base}/branches`,
-      count: data.branches?.length ?? 0 },
+  // Past the repo's own contents, a divider sets off what the owner does with
+  // agents, so the row still reads as two groups without a menu to hide one in.
+  // Branches is not among them: it is reached from the count in the head, which
+  // is what lets the whole row fit the grid.
+  const tabs: Tab[] = [
     ...(mine || data.can_quick_start
       ? [{ slug: 'preview', icon: 'preview', label: mine ? 'Preview' : 'Quick start',
            to: withRef(`${base}/preview`) }]
@@ -94,47 +87,10 @@ export function RepoLayout() {
         ]
       : []),
   ]
-  const here = more.find((tab) => pathname.startsWith(`${base}/${tab.slug}`))
 
   return (
     <div className="shell">
-      <TopBar tabs={
-        <div className="rail-wrap">
-          <nav className="rail inbar">
-            <NavLink to={base} end><Icon name="code" /> Code</NavLink>
-            <NavLink to={withRef(`${base}/commits`)}><Icon name="history" /> Commits</NavLink>
-            <NavLink to={`${base}/issues`}>
-              <Icon name="issue-open" /> Issues
-              <span className="count">{data.open_issues}</span>
-            </NavLink>
-            <NavLink to={`${base}/pulls`}>
-              <Icon name="pull" /> Pull requests
-              <span className="count">{data.open_pulls}</span>
-            </NavLink>
-            <NavLink to={`${base}/board`}>
-              <Icon name="board" /> Board
-              <span className="count">{data.card_count ?? 0}</span>
-            </NavLink>
-          </nav>
-          <Dropdown align="right"
-            trigger={(toggle, open) => (
-              <button className={`more${open || here ? ' active' : ''}`} onClick={toggle}
-                aria-expanded={open} aria-label={here?.label ?? 'More'} title={here?.label ?? 'More'}>
-                <Icon name={here?.icon ?? 'kebab'} />
-              </button>
-            )}>
-            {(close) => more.map((tab) => (
-              <Fragment key={tab.slug}>
-                {tab.divider && <div className="menu-divider" />}
-                <NavLink to={tab.to} className="menu-item" onClick={close}>
-                  <Icon name={tab.icon} /> {tab.label}
-                  {tab.count !== undefined && <span className="count">{tab.count}</span>}
-                </NavLink>
-              </Fragment>
-            ))}
-          </Dropdown>
-        </div>
-      } />
+      <TopBar />
 
       <div className="repo-head">
         <div className="repo-head-inner">
@@ -161,12 +117,41 @@ export function RepoLayout() {
             {data.description && <p className="repo-desc">{data.description}</p>}
           </div>
           <div className="repo-stats">
-            <span><Icon name="commit" size={14} /> {data.commit_count ?? 0} commits</span>
-            <span><Icon name="branch" size={14} /> {data.branches?.length ?? 0} branches</span>
+            <NavLink to={withRef(`${base}/commits`)}>
+              <Icon name="commit" size={14} /> {data.commit_count ?? 0} commits
+            </NavLink>
+            <NavLink to={`${base}/branches`}>
+              <Icon name="branch" size={14} /> {data.branches?.length ?? 0} branches
+            </NavLink>
             <span>{bytes(data.size_bytes)}</span>
           </div>
         </div>
 
+        <nav className="rail">
+          <NavLink to={base} end><Icon name="code" /> Code</NavLink>
+          <NavLink to={withRef(`${base}/commits`)}><Icon name="history" /> Commits</NavLink>
+          <NavLink to={`${base}/issues`}>
+            <Icon name="issue-open" /> Issues
+            <span className="count">{data.open_issues}</span>
+          </NavLink>
+          <NavLink to={`${base}/pulls`}>
+            <Icon name="pull" /> Pull requests
+            <span className="count">{data.open_pulls}</span>
+          </NavLink>
+          <NavLink to={`${base}/board`}>
+            <Icon name="board" /> Board
+            <span className="count">{data.card_count ?? 0}</span>
+          </NavLink>
+          {tabs.map((tab) => (
+            <Fragment key={tab.slug}>
+              {tab.divider && <span className="rail-divider" />}
+              <NavLink to={tab.to}>
+                <Icon name={tab.icon} /> {tab.label}
+                {tab.count !== undefined && <span className="count">{tab.count}</span>}
+              </NavLink>
+            </Fragment>
+          ))}
+        </nav>
       </div>
 
       <div className="repo-layout">
