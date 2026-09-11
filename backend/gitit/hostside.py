@@ -72,6 +72,41 @@ class _PamConv(ctypes.Structure):
     _fields_ = [("conv", _CONV), ("appdata_ptr", ctypes.c_void_p)]
 
 
+def _libc():
+    libc = ctypes.CDLL(ctypes.util.find_library("c") or "libc.so.6")
+    libc.calloc.restype = ctypes.c_void_p
+    libc.calloc.argtypes = [ctypes.c_size_t, ctypes.c_size_t]
+    libc.strdup.restype = ctypes.c_void_p
+    libc.strdup.argtypes = [ctypes.c_char_p]
+    return libc
+
+
+def _conversation(secret, libc):
+    """The callback PAM asks its questions through.
+
+    Its own function so it can be exercised without PAM: this is the part that
+    decides what PAM actually receives, and a test that replaces PAM whole never
+    runs it.
+    """
+    @_CONV
+    def conv(count, messages, responses, _data):
+        # PAM frees what we hand back, so it has to come from libc's allocator.
+        addr = libc.calloc(count, ctypes.sizeof(_PamResponse))
+        if not addr:
+            return PAM_BUF_ERR
+        # `responses` is where the array goes, not the array: the i-th answer is
+        # reply[i]. Writing through responses[i] fills nothing PAM ever reads,
+        # and every password is then refused as wrong.
+        reply = ctypes.cast(addr, ctypes.POINTER(_PamResponse))
+        responses[0] = reply
+        for i in range(count):
+            if messages[i].contents.msg_style == PAM_PROMPT_ECHO_OFF:
+                reply[i].resp = libc.strdup(secret)
+                reply[i].resp_retcode = 0
+        return PAM_SUCCESS
+    return conv
+
+
 def pam_authenticate(username, password, service):
     """True when PAM accepts the password *and* the account is usable today.
 
@@ -81,11 +116,7 @@ def pam_authenticate(username, password, service):
     answer, so the module fails rather than being fed the password twice.
     """
     libpam = ctypes.CDLL(ctypes.util.find_library("pam") or "libpam.so.0")
-    libc = ctypes.CDLL(ctypes.util.find_library("c") or "libc.so.6")
-    libc.calloc.restype = ctypes.c_void_p
-    libc.calloc.argtypes = [ctypes.c_size_t, ctypes.c_size_t]
-    libc.strdup.restype = ctypes.c_void_p
-    libc.strdup.argtypes = [ctypes.c_char_p]
+    libc = _libc()
     libpam.pam_start.restype = ctypes.c_int
     libpam.pam_start.argtypes = [ctypes.c_char_p, ctypes.c_char_p,
                                  ctypes.POINTER(_PamConv),
@@ -95,20 +126,7 @@ def pam_authenticate(username, password, service):
         fn.restype = ctypes.c_int
         fn.argtypes = [_PamHandle, ctypes.c_int]
 
-    secret = password.encode("utf-8")
-
-    @_CONV
-    def conv(count, messages, responses, _data):
-        # PAM frees what we hand back, so it has to come from libc's allocator.
-        addr = libc.calloc(count, ctypes.sizeof(_PamResponse))
-        if not addr:
-            return PAM_BUF_ERR
-        responses[0] = ctypes.cast(addr, ctypes.POINTER(_PamResponse))
-        for i in range(count):
-            if messages[i].contents.msg_style == PAM_PROMPT_ECHO_OFF:
-                responses[i].resp = libc.strdup(secret)
-                responses[i].resp_retcode = 0
-        return PAM_SUCCESS
+    conv = _conversation(password.encode("utf-8"), libc)
 
     handle = _PamHandle()
     conversation = _PamConv(conv, 0)

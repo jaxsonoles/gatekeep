@@ -306,6 +306,36 @@ def _hostside(*args, input=b"", env=None, timeout=30):
 
 
 class TestHostside:
+    def test_the_conversation_answers_the_password_prompt_it_was_asked(self):
+        """What PAM actually receives, without PAM.
+
+        Linux-PAM passes an array of message pointers and a pointer to where the
+        reply array goes. An info line first and the password prompt second, so
+        an answer written to the wrong slot — or not written at all — shows.
+        """
+        import ctypes
+        libc = hostside._libc()
+        libc.free.argtypes = [ctypes.c_void_p]
+        conv = hostside._conversation(b"s3cret pass", libc)
+
+        info = hostside._PamMessage(4, b"Last login: never")          # PAM_TEXT_INFO
+        prompt = hostside._PamMessage(hostside.PAM_PROMPT_ECHO_OFF, b"Password: ")
+        messages = (ctypes.POINTER(hostside._PamMessage) * 2)(
+            ctypes.pointer(info), ctypes.pointer(prompt))
+        reply = ctypes.POINTER(hostside._PamResponse)()
+
+        assert conv(2, messages, ctypes.byref(reply), None) == hostside.PAM_SUCCESS
+        assert bool(reply), "no reply array was handed back"
+        try:
+            assert reply[0].resp is None
+            assert ctypes.cast(reply[1].resp, ctypes.c_char_p).value == b"s3cret pass"
+            assert reply[1].resp_retcode == 0
+        finally:
+            for i in range(2):
+                if reply[i].resp:
+                    libc.free(reply[i].resp)
+            libc.free(ctypes.cast(reply, ctypes.c_void_p))
+
     def test_pam_refuses_to_check_another_accounts_password(self):
         """Before any PAM call: the op only ever vouches for its own caller."""
         proc = _hostside("pam", "login", "definitely-not-me", input=b"x")

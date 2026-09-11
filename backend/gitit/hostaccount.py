@@ -40,7 +40,8 @@ NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,38}$")
 
 HOSTSIDE_SOURCE = (Path(__file__).parent / "hostside.py").read_text(encoding="utf-8")
 
-# hostside's code for "stopped because stdin closed"; that file cannot import this one.
+# Mirrors hostside's exit codes; that file cannot import this one.
+EXIT_BAD_PASSWORD = 10
 EXIT_STOPPED = 130
 
 
@@ -248,8 +249,16 @@ def pam_check(account: HostAccount, password: str) -> bool:
     try:
         proc = run_op(account, "pam", config.PAM_SERVICE, account.name,
                       input=password.encode("utf-8"), timeout=60)
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(f"[gitit] could not check {account.name}'s password: {exc}")
         return False
+    if proc.returncode not in (0, EXIT_BAD_PASSWORD):
+        # Not a wrong password: the check itself did not run. The form has to
+        # say "invalid" either way, so this log is the only place the reason
+        # goes. stdin is never echoed, so the password is not in it.
+        err = proc.stderr.decode("utf-8", "replace").strip()[-800:]
+        print(f"[gitit] password check for {account.name} failed to run "
+              f"(exit {proc.returncode}){': ' + err if err else ''}")
     return proc.returncode == 0
 
 
