@@ -1,10 +1,13 @@
+import { useEffect, useState } from 'react'
 import { Navigate, Route, Routes } from 'react-router-dom'
+import { api, ClaudeState } from './lib/api'
 import { useSession } from './lib/session'
 import { Layout } from './components/Layout'
 import { RepoLayout } from './components/RepoLayout'
 import { Loading } from './components/ui'
 
 import { LoginPage } from './pages/Login'
+import { SetupPage } from './pages/Setup'
 import { DashboardPage } from './pages/Dashboard'
 import { NewRepoPage } from './pages/NewRepo'
 import { AgentsPage } from './pages/Agents'
@@ -38,8 +41,42 @@ import { RepoRunsPage } from './pages/repo/RepoRuns'
 import { AuditPage } from './pages/repo/Audit'
 import { RepoSettingsPage } from './pages/repo/Settings'
 
+const setupKey = (id: number) => `gitit.setup.${id}`
+
+function settled(id: number) {
+  try { return sessionStorage.getItem(setupKey(id)) === '1' } catch { return false }
+}
+
+/** Under system auth, whether to stop at "connect your agent" before the app.
+ *  Asked once per browser session: continuing or skipping is remembered until
+ *  you sign out, so the check is a welcome, not a toll on every page load. */
+function useSetupGate() {
+  const { user, auth } = useSession()
+  const [gate, setGate] = useState<{ user: number; needed: boolean } | null>(null)
+
+  useEffect(() => {
+    if (!user || auth !== 'system') return
+    if (settled(user.id)) { setGate({ user: user.id, needed: false }); return }
+    let live = true
+    api.get<ClaudeState>('/api/claude')
+      .then((s) => { if (live) setGate({ user: user.id, needed: !s.status?.ready }) })
+      .catch(() => { if (live) setGate({ user: user.id, needed: false }) })
+    return () => { live = false }
+  }, [user, auth])
+
+  const pending = !!user && auth === 'system' && gate?.user !== user.id
+  const needed = !!user && auth === 'system' && gate?.user === user.id && gate.needed
+  const finish = () => {
+    if (!user) return
+    try { sessionStorage.setItem(setupKey(user.id), '1') } catch { /* private mode */ }
+    setGate({ user: user.id, needed: false })
+  }
+  return { pending, needed, finish }
+}
+
 export function App() {
   const { user, loading } = useSession()
+  const setup = useSetupGate()
 
   if (loading) return <Loading label="Starting gitit" />
   if (!user) {
@@ -50,6 +87,9 @@ export function App() {
       </Routes>
     )
   }
+
+  if (setup.pending) return <Loading label="Checking your Claude Code" />
+  if (setup.needed) return <SetupPage onDone={setup.finish} />
 
   // A handed-over password is not yet the account's own: everything routes to
   // the change form until it is (signing out still works from the top bar).

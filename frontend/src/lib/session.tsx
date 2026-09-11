@@ -1,10 +1,13 @@
 import { createContext, ReactNode, useCallback, useContext, useEffect, useState } from 'react'
-import { api, User } from './api'
+import { api, AuthMode, User } from './api'
 
 interface SessionValue {
   user: User | null
   /** Whether this server will execute a dispatched run, or only queue it. */
   worker: boolean
+  /** system: you sign in with your account on `host`. password: gitit's own. */
+  auth: AuthMode
+  host: string
   loading: boolean
   login: (username: string, password: string) => Promise<void>
   logout: () => Promise<void>
@@ -13,16 +16,22 @@ interface SessionValue {
 
 const Ctx = createContext<SessionValue>(null!)
 
+interface MeResponse { user: User | null; worker?: boolean; auth?: AuthMode; host?: string }
+
 export function SessionProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null)
   const [worker, setWorker] = useState(false)
+  const [auth, setAuth] = useState<AuthMode>('password')
+  const [host, setHost] = useState('')
   const [loading, setLoading] = useState(true)
 
   const refresh = useCallback(async () => {
     try {
-      const data = await api.get<{ user: User | null; worker?: boolean }>('/api/me')
+      const data = await api.get<MeResponse>('/api/me')
       setUser(data.user)
       setWorker(!!data.worker)
+      setAuth(data.auth ?? 'password')
+      setHost(data.host ?? '')
     } catch {
       setUser(null)
       setWorker(false)
@@ -41,12 +50,16 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 
   const logout = useCallback(async () => {
     await api.post('/api/logout')
+    try {
+      Object.keys(sessionStorage).filter((k) => k.startsWith('gitit.setup.'))
+        .forEach((k) => sessionStorage.removeItem(k))
+    } catch { /* private mode */ }
     setUser(null)
     setWorker(false)
   }, [])
 
   return (
-    <Ctx.Provider value={{ user, worker, loading, login, logout, refresh }}>
+    <Ctx.Provider value={{ user, worker, auth, host, loading, login, logout, refresh }}>
       {children}
     </Ctx.Provider>
   )

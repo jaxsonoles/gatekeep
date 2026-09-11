@@ -6,7 +6,8 @@ import { timeAgo } from '../lib/format'
 import { Alert, Avatar, Icon, Loading, Spinner } from '../components/ui'
 
 export function PeoplePage() {
-  const { user: me } = useSession()
+  const { user: me, auth, host } = useSession()
+  const system = auth === 'system'
   const people = useAsync(() => api.get<{ users: User[] }>('/api/users'), [])
   const [creating, setCreating] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -32,12 +33,17 @@ export function PeoplePage() {
             visible to all of them — that is what makes it internal rather than
             public. Accounts are disabled, never deleted, so what someone built
             stays attributed to them.
+            {system && <> Accounts here are accounts on <b>{host}</b>: somebody
+            appears the first time they sign in, and admins are whoever the
+            server's admin groups say.</>}
           </p>
         </div>
         <span className="grow" />
-        <button className="btn primary" onClick={() => setCreating(!creating)}>
-          <Icon name="plus" size={13} /> New account
-        </button>
+        {!system && (
+          <button className="btn primary" onClick={() => setCreating(!creating)}>
+            <Icon name="plus" size={13} /> New account
+          </button>
+        )}
       </div>
 
       {creating && <NewUserForm onDone={() => { setCreating(false); people.reload() }} />}
@@ -58,6 +64,9 @@ export function PeoplePage() {
                   )}
                   <div className="row tiny faint wrap" style={{ gap: 12, marginTop: 6 }}>
                     {u.is_admin && <span className="badge violet">admin</span>}
+                    {u.os_user
+                      ? <span className="badge plain mono">{u.os_user}@{host}</span>
+                      : system && <span className="badge amber">not linked to a server account</span>}
                     {u.disabled && <span className="badge red">disabled</span>}
                     {u.must_change_password && <span className="badge amber">password handed over</span>}
                     {u.email && <span>{u.email}</span>}
@@ -66,11 +75,15 @@ export function PeoplePage() {
                 </div>
                 {u.id !== me?.id && (
                   <>
-                    <button className="btn sm" onClick={() => reset(u)}>Reset password</button>
-                    <button className="btn sm"
-                      onClick={() => void act(() => api.patch(`/api/users/${u.id}`, { is_admin: !u.is_admin }))}>
-                      {u.is_admin ? 'Remove admin' : 'Make admin'}
-                    </button>
+                    {!system && (
+                      <>
+                        <button className="btn sm" onClick={() => reset(u)}>Reset password</button>
+                        <button className="btn sm"
+                          onClick={() => void act(() => api.patch(`/api/users/${u.id}`, { is_admin: !u.is_admin }))}>
+                          {u.is_admin ? 'Remove admin' : 'Make admin'}
+                        </button>
+                      </>
+                    )}
                     {u.disabled
                       ? <button className="btn sm" onClick={() => void act(() => api.post(`/api/users/${u.id}/enable`))}>Enable</button>
                       : <button className="btn sm danger" onClick={() => {

@@ -423,6 +423,30 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .signin-note code { font-size: 12px; background: var(--neutral-muted); padding: .1em .4em; border-radius: var(--radius); }
 .signin-host { margin-top: 24px; font-size: 12px; color: var(--fg-muted); }
 
+/* ---------- connect your agent ---------- */
+.setup h1 { margin-bottom: 8px; }
+.setup-lede { width: min(560px, 100%); margin: 0 0 16px; text-align: center; color: var(--fg-muted); text-wrap: pretty; }
+.setup-lede b { color: var(--fg); font-weight: 600; }
+.setup-body { width: min(560px, 100%); }
+.setup-actions { width: min(560px, 100%); display: flex; gap: 8px; margin-top: 16px; }
+
+.claude-checks { display: flex; flex-direction: column; }
+.claude-check {
+  display: flex; align-items: center; gap: 10px; min-height: 44px;
+  border-bottom: 1px solid var(--border-muted); flex-wrap: wrap;
+}
+.claude-check:last-child { border-bottom: 0; }
+.claude-check svg { color: var(--danger); flex-shrink: 0; }
+.claude-check.ok svg { color: var(--success); }
+.claude-check b { font-weight: 600; min-width: 110px; }
+.claude-check .detail { color: var(--fg-muted); overflow-wrap: anywhere; }
+.claude-log { max-height: 220px; overflow: auto; white-space: pre-wrap; margin-top: 12px; }
+.claude-login { margin-top: 12px; padding: 12px 16px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--canvas-subtle); }
+.claude-login ol { margin: 0 0 12px; padding-left: 20px; display: flex; flex-direction: column; gap: 12px; }
+.claude-login li > span { display: block; margin-bottom: 6px; }
+.claude-manual summary { cursor: pointer; color: var(--fg-muted); font-size: 12px; }
+.claude-manual p { margin: 8px 0; }
+
 /* ---------- avatar ---------- */
 /* People are round, agents are a rounded square with an accent ring: the
    shape says which, so no colour has to be learned. */
