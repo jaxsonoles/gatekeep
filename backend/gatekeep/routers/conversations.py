@@ -17,7 +17,7 @@ from ..access import (check_read, check_write, create_pull_row, git_dir,
                       load_repo)
 from ..auth import Actor, audit, optional_actor, require_human
 from ..db import get_db, now, retry_on_conflict
-from ..pipeline import backlog_column, ensure_board, insert_card
+from ..pipeline import file_issue
 
 router = APIRouter(prefix="/api/repos/{owner}/{name}", tags=["conversations"])
 
@@ -262,16 +262,15 @@ def apply_proposal(owner: str, name: str, number: int, seq: int,
                 repo["default_branch"])
             pull_number = pull["number"]
 
-    cards = []
-    if proposal["cards"]:
-        board = ensure_board(conn, repo["id"])
-        column = backlog_column(conn, board["id"])
-        if column is not None:
-            for card in proposal["cards"]:
-                cards.append(insert_card(
-                    conn, repo_id=repo["id"], board_id=board["id"],
-                    column_id=column["id"], title=card["title"],
-                    body=card["body"], actor=actor)["number"])
+    # Each proposed task is an issue, which is what puts it in Backlog: the
+    # planner's first week and a person's "New issue" are the same object,
+    # and the Issues page is where a person reads either.
+    cards, issues = [], []
+    for card in proposal["cards"]:
+        issue, card_number = file_issue(conn, repo, actor, card["title"],
+                                        card["body"], on_board=True)
+        issues.append(issue["number"])
+        cards.append(card_number)
 
     conn.execute(
         "UPDATE conversation_messages SET proposal_state='applied' WHERE id=?",
@@ -282,6 +281,6 @@ def apply_proposal(owner: str, name: str, number: int, seq: int,
           f"{len(cards)} card(s)")
 
     return {"branch": branch, "sha": sha, "pull_number": pull_number,
-            "cards": cards, "files": sorted(proposal["files"]),
+            "cards": cards, "issues": issues, "files": sorted(proposal["files"]),
             "conversation": _convo_json(conn, _load(conn, repo, number),
                                         with_messages=True)}

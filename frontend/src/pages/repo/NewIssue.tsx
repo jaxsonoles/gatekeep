@@ -9,7 +9,6 @@ export function NewIssuePage() {
   const navigate = useNavigate()
   const [title, setTitle] = useState('')
   const [body, setBody] = useState('')
-  const [addToBoard, setAddToBoard] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
 
@@ -19,12 +18,8 @@ export function NewIssuePage() {
     setError(null)
     try {
       const issue = await api.post<Issue>(
-        `/api/repos/${repo.owner}/${repo.name}/issues`,
-        { title, body, add_to_board: addToBoard })
-      // Land on the board when that is where the work was just queued up.
-      navigate(issue.card_number
-        ? `/${repo.owner}/${repo.name}/board`
-        : `/${repo.owner}/${repo.name}/issues/${issue.number}`)
+        `/api/repos/${repo.owner}/${repo.name}/issues`, { title, body })
+      navigate(`/${repo.owner}/${repo.name}/issues/${issue.number}`)
     } catch (err: any) {
       setError(err.message ?? 'Could not open the issue')
       setBusy(false)
@@ -39,28 +34,22 @@ export function NewIssuePage() {
         <div className="field">
           <label htmlFor="t">Title</label>
           <input id="t" className="input" value={title} autoFocus
+            placeholder="An imperative: Add an export button"
             onChange={(e) => setTitle(e.target.value)} />
         </div>
         <div className="field">
           <label htmlFor="b">Description</label>
-          <textarea id="b" className="textarea" value={body} placeholder="Markdown is supported"
+          <textarea id="b" className="textarea" value={body}
+            placeholder="What done looks like, and anything the agent should know. Markdown is supported."
             onChange={(e) => setBody(e.target.value)} />
         </div>
-        {mine && (
-          <div className="checkline">
-            <input id="board" type="checkbox" checked={addToBoard}
-              onChange={(e) => setAddToBoard(e.target.checked)} />
-            <label htmlFor="board" className="body">
-              <b>Add to the board</b>
-              <span>Drops a linked card in Backlog so you can plan it without
-                retyping it. Move it to Ready to hand it to an agent.</span>
-            </label>
-          </div>
-        )}
-
-
+        <p className="hint tiny">
+          {mine
+            ? 'It lands in Backlog on the board. From its page you can send it to a spec agent, or straight to implement.'
+            : 'The owner can put it on their board and send it to an agent from there.'}
+        </p>
         <button className="btn primary" disabled={busy || !title}>
-          {busy ? <Spinner /> : addToBoard ? 'Open issue and add to board' : 'Open issue'}
+          {busy ? <Spinner /> : 'Open issue'}
         </button>
       </div>
     </form>

@@ -1,15 +1,19 @@
-"""Kanban boards — the planning surface a coding agent actually works from.
+"""Kanban boards — where you watch the pipeline, not where you configure it.
 
-A board belongs to a repo and is created on first use. Columns carry a *role*
-that drives automation; the names are yours to change:
+A board belongs to a repo and is created on first use. Columns carry a *role*;
+the names are yours to change, and gatekeep writes the column from what a run
+did:
 
     backlog -> ready -> doing -> review -> done
-               ^^^^^                ^^^^^^
-               agent pickup queue   where finished work lands
+    ^^^^^^^    ^^^^^    ^^^^^    ^^^^^^    ^^^^
+    issues     queued   running  a pull    merged
+    land here                    waits
 
-Dropping a card into the `ready` column and dispatching it opens an agent run.
-The worker picks that run up, builds a git worktree, drives the coding-agent
-CLI inside it, and moves the card on to `review` with a branch to look at.
+An issue becomes a card in Backlog. A person sends the card to a *stage* — spec,
+or straight to implement — and the run's progress moves it right. A landed
+implement run is handed to the review agent by gatekeep; an approved review
+opens the pull request. Merging the pull moves the card to Done and closes the
+issue. The board's only settings are which agent each stage runs.
 """
 from __future__ import annotations
 
@@ -20,10 +24,9 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from ..access import check_read, check_write, load_repo
-from ..pipeline import (GAP, _slug, _tail_position, _task_for, backlog_column,
-                        column_by_role, dispatch_for_column, ensure_board,
-                        insert_card, open_run, policy_for_agent,
-                        reset_auto_runs, system_actor)
+from ..pipeline import (GAP, STAGES, _slug, _tail_position, _task_for,
+                        backlog_column, column_by_role, dispatch_stage,
+                        ensure_board, insert_card, open_run, policy_for_agent)
 from ..auth import Actor, audit, current_actor, optional_actor, require_human
 from ..db import get_db, now
 
@@ -69,14 +72,15 @@ class ColumnPatch(BaseModel):
     wip_limit: int | None = Field(default=None, ge=0, le=99)
 
 
-class AutomationBody(BaseModel):
-    agent_id: int | None = None
-    auto_dispatch: bool = False
-    on_success_column_id: int | None = None
-    open_pull: bool = False
+class PipelineBody(BaseModel):
+    spec_agent_id: int | None = None
+    implement_agent_id: int | None = None
+    review_agent_id: int | None = None
 
 
 class DispatchBody(BaseModel):
+    # '' is the pre-stage dispatch: any agent, lands in Review with a branch.
+    stage: str = Field(default="", max_length=16)
     agent_id: int | None = None
     branch: str = Field(default="", max_length=200)
     task: str = Field(default="", max_length=4000)
@@ -252,23 +256,8 @@ def move_card(owner: str, name: str, number: int, body: MoveBody,
 
     conn.execute("UPDATE cards SET column_id=?, position=?, updated_at=? WHERE id=?",
                  (col["id"], pos, now(), card["id"]))
-    if actor.kind == "user":
-        # A person moving a card is a person having looked at it, so the chain
-        # starts counting again. Without this the cap would make a board
-        # permanently stuck after six automated runs.
-        reset_auto_runs(conn, card["id"])
     audit(conn, actor, "card.move", repo["id"], f"#{number} -> {col['name']}")
-
-    # Arrival is what triggers a column, not who caused the arrival. That is
-    # what makes the gate before an expensive stage just "a column with the
-    # switch off": dragging the card past it is the approval.
-    card = conn.execute("SELECT * FROM cards WHERE id=?", (card["id"],)).fetchone()
-    run = dispatch_for_column(conn, repo, card, col,
-                              system_actor(repo["owner_id"]))
-    out = card_json(_load_card(conn, board["id"], number))
-    if run is not None:
-        out["run"] = dict(run)
-    return out
+    return card_json(_load_card(conn, board["id"], number))
 
 
 @router.delete("/cards/{number}")
@@ -350,91 +339,61 @@ def delete_column(owner: str, name: str, column_id: int,
 # --------------------------------------------------------------------------- #
 
 
-@router.put("/columns/{column_id}/automation")
-def set_column_automation(owner: str, name: str, column_id: int,
-                          body: AutomationBody,
-                          actor: Actor = Depends(require_human),
-                          conn: sqlite3.Connection = Depends(get_db, scope="function")):
-    """Decide whether a card arriving in this column starts a run by itself.
+@router.put("/pipeline")
+def set_pipeline(owner: str, name: str, body: PipelineBody,
+                 actor: Actor = Depends(require_human),
+                 conn: sqlite3.Connection = Depends(get_db, scope="function")):
+    """Name the agent each stage runs.
 
-    Human-only, and deliberately not part of `ColumnPatch` — the same reasoning
-    that keeps `verify_cmd` out of the repo PATCH. `PATCH /columns/{id}` needs
-    only 'board:write', which is a scope an agent legitimately holds; if the
-    automation fields lived there, an agent could point a column at an
-    implementing agent and switch it on, granting itself an unattended loop.
+    Human-only, and deliberately not part of the board or column PATCH — the
+    same reasoning that keeps `verify_cmd` out of the repo PATCH. Those need
+    only 'board:write', a scope an agent legitimately holds; if these fields
+    lived there, an agent could name itself the reviewer of its own work, or
+    put an implementing agent behind a button.
 
-    Turning this on is standing consent for every run the column opens, so it
+    The review agent is the one that matters most: naming it is standing
+    consent for gatekeep to open a review run after every implement run, so it
     is recorded against the person who did it.
     """
     repo = load_repo(conn, owner, name)
     check_write(repo, actor)
     board = ensure_board(conn, repo["id"])
-    column = _own_column(conn, board["id"], column_id)
-
-    if body.agent_id and not conn.execute(
-            "SELECT 1 FROM agents WHERE id=? AND owner_id=?",
-            (body.agent_id, repo["owner_id"])).fetchone():
-        raise HTTPException(status_code=400, detail="unknown agent")
-    if body.on_success_column_id is not None:
-        if body.on_success_column_id == column_id:
-            raise HTTPException(status_code=400,
-                                detail="a column cannot hand a card back to itself")
-        _own_column(conn, board["id"], body.on_success_column_id)
-    if body.auto_dispatch and not body.agent_id:
-        raise HTTPException(status_code=400,
-                            detail="pick the agent this column should run")
-
+    chosen = {stage: getattr(body, f"{stage}_agent_id") or None for stage in STAGES}
+    for stage, agent_id in chosen.items():
+        if agent_id and not conn.execute(
+                "SELECT 1 FROM agents WHERE id=? AND owner_id=?",
+                (agent_id, repo["owner_id"])).fetchone():
+            raise HTTPException(status_code=400, detail=f"unknown {stage} agent")
     conn.execute(
-        """UPDATE board_columns SET agent_id=?, auto_dispatch=?,
-                  on_success_column_id=?, open_pull=? WHERE id=?""",
-        (body.agent_id, int(body.auto_dispatch), body.on_success_column_id,
-         int(body.open_pull), column_id))
-    audit(conn, actor, "column.automation", repo["id"],
-          f"{column['name']}: {'on' if body.auto_dispatch else 'off'}"
-          + (f", agent #{body.agent_id}" if body.agent_id else "")
-          + (", opens a pull" if body.open_pull else ""))
-    return dict(conn.execute("SELECT * FROM board_columns WHERE id=?",
-                             (column_id,)).fetchone())
+        """UPDATE boards SET spec_agent_id=?, implement_agent_id=?, review_agent_id=?
+           WHERE id=?""",
+        (chosen["spec"], chosen["implement"], chosen["review"], board["id"]))
+    audit(conn, actor, "board.pipeline", repo["id"],
+          ", ".join(f"{stage} #{agent_id}" if agent_id else f"{stage} off"
+                    for stage, agent_id in chosen.items()))
+    return dict(conn.execute("SELECT * FROM boards WHERE id=?",
+                             (board["id"],)).fetchone())
 
 
 @router.post("/cards/{number}/dispatch", status_code=201)
 def dispatch_card(owner: str, name: str, number: int, body: DispatchBody,
                   actor: Actor = Depends(current_actor),
                   conn: sqlite3.Connection = Depends(get_db, scope="function")):
-    """Hand a card to an agent. Creates the run the worker will execute."""
+    """Send a card to a stage. Creates the run the worker will execute and
+    queues the card in Ready; the worker moves it to In progress on claim."""
     repo = load_repo(conn, owner, name)
     check_write(repo, actor, "runs:write")
     board = ensure_board(conn, repo["id"])
     card = _load_card(conn, board["id"], number)
-
-    if card["run_id"]:
-        live = conn.execute(
-            "SELECT status FROM agent_runs WHERE id=?", (card["run_id"],)).fetchone()
-        if live and live["status"] not in ("succeeded", "failed", "denied", "cancelled"):
-            raise HTTPException(status_code=409,
-                                detail=f"card #{number} already has a run in flight")
-
-    agent_id = body.agent_id or card["agent_id"]
-    if not agent_id:
+    if body.stage and body.stage not in STAGES:
         raise HTTPException(status_code=400,
-                            detail="assign an agent to the card, or pass agent_id")
-    if not conn.execute("SELECT 1 FROM agents WHERE id=? AND owner_id=?",
-                        (agent_id, repo["owner_id"])).fetchone():
-        raise HTTPException(status_code=400, detail="unknown agent")
-
-    branch = body.branch or card["branch"] or \
-        f"agent/card-{number}-{_slug(card['title'])}"
-    policy = policy_for_agent(conn, agent_id)
-    run = open_run(conn, actor, repo, card, agent_id, branch,
-                   body.task or _task_for(conn, card, repo, branch, policy), policy)
-
-    doing = column_by_role(conn, board["id"], "doing")
-    if doing:
-        conn.execute("UPDATE cards SET column_id=?, position=?, updated_at=? WHERE id=?",
-                     (doing["id"], _tail_position(conn, doing["id"]), now(), card["id"]))
-
-    audit(conn, actor, "card.dispatch", repo["id"],
-          f"#{number} -> run #{run['id']} on {branch}")
+                            detail=f"stage must be one of {', '.join(STAGES)}")
+    try:
+        run = dispatch_stage(conn, repo, board, card, body.stage, actor,
+                             body.agent_id, body.branch, body.task)
+    except ValueError as exc:
+        code = 409 if "in flight" in str(exc) else 400
+        raise HTTPException(status_code=code, detail=str(exc)) from exc
     return {"run": dict(run), "card": card_json(_load_card(conn, board["id"], number))}
 
 

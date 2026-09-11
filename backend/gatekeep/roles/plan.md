@@ -31,8 +31,8 @@ in the Context block. Touch no other file.
 
 ## How you work
 
-Start from `docs/specs/card-<N>.md` if it exists on this branch — it does when
-a spec stage ran before you. Read it first. If it is not there, work from the
+Start from the specification if one was written — it is on the linked issue
+as a comment, inside the ticket. Read it first. If there is none, work from the
 ticket.
 
 Then read the code. Every path you name must exist, or be a new file you say is

@@ -179,6 +179,20 @@ class TestApply:
         assert "Serve one page over HTTP" in titles
         assert len(out["cards"]) == 2
 
+    def test_the_first_tasks_are_issues_and_the_cards_are_their_shadows(
+            self, user, empty_repo, planner_cli):
+        """The Issues page is where a person reads the plan back, so each task
+        is an issue first and a Backlog card because of that."""
+        opened = _plan(user, empty_repo)
+        convo = _answered(user, empty_repo, opened["number"])
+        msg = _proposed(convo)
+        out = user.post(f"/api/repos/{empty_repo['full_name']}/conversations"
+                        f"/{opened['number']}/messages/{msg['seq']}/apply").json()
+        assert len(out["issues"]) == len(out["cards"]) == 2
+        issues = user.get(f"/api/repos/{empty_repo['full_name']}/issues").json()["issues"]
+        assert "Serve one page over HTTP" in {i["title"] for i in issues}
+        assert all(i["card"]["column_role"] == "backlog" for i in issues)
+
     def test_applying_twice_is_refused(self, user, empty_repo, planner_cli):
         opened = _plan(user, empty_repo)
         convo = _answered(user, empty_repo, opened["number"])

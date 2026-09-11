@@ -110,11 +110,6 @@ PERMISSION_MODE = os.environ.get("GATEKEEP_PERMISSION_MODE", "acceptEdits")
 # not just a number on a report.
 RUN_MAX_BUDGET_USD = float(os.environ.get("GATEKEEP_RUN_MAX_BUDGET", "5.0"))
 
-# How many times automation may hand one card to an agent before it stops and
-# waits for a person. This is what makes a misconfigured board an annoyance
-# rather than an unbounded bill; a human moving the card resets it.
-MAX_AUTO_RUNS_PER_CARD = int(os.environ.get("GATEKEEP_MAX_AUTO_RUNS", "6"))
-
 # Identity stamped on commits the worker makes on an agent's behalf.
 AGENT_GIT_NAME = os.environ.get("GATEKEEP_AGENT_GIT_NAME", "gatekeep agent")
 AGENT_GIT_EMAIL = os.environ.get("GATEKEEP_AGENT_GIT_EMAIL", "agent@gatekeep.local")

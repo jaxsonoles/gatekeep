@@ -19,7 +19,7 @@ export function PlanPage() {
       kind="plan"
       heading="Plan"
       emptyTitle="Talk this project through"
-      emptyHint="Describe what you want to build. It will ask what it needs to know, tell you honestly what it thinks, and then propose a README, a decisions doc and the first cards for your board. Nothing is written until you approve it."
+      emptyHint="Describe what you want to build. It will ask what it needs to know, tell you honestly what it thinks, and then propose a README, a decisions doc and the first issues to work from. Nothing is written until you approve it."
       sideBlurb="No planning conversation yet. Describe what you want to build and it will ask from there."
       suggestions={SUGGESTIONS}
       placeholder="What do you want to build?"
@@ -97,7 +97,7 @@ function Proposal({ message, convo, reload }: {
       {proposal.cards.length > 0 && (
         <div className="proposal-group">
           <div className="proposal-label">
-            {proposal.cards.length} card{proposal.cards.length === 1 ? '' : 's'} for the backlog
+            {proposal.cards.length} issue{proposal.cards.length === 1 ? '' : 's'} to open
           </div>
           {proposal.cards.map((card, i) => (
             <div key={i} className="proposal-item">
@@ -128,8 +128,8 @@ function Proposal({ message, convo, reload }: {
               pull #{done.pull_number}</Link></>
           )}
           {done.cards.length > 0 && (
-            <> · <Link to={`${base}/board`}>
-              {done.cards.length} card{done.cards.length === 1 ? '' : 's'} on the board
+            <> · <Link to={`${base}/issues`}>
+              {done.cards.length} issue{done.cards.length === 1 ? '' : 's'} opened
             </Link></>
           )}
         </div>

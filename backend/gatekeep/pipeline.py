@@ -135,7 +135,7 @@ def _task_for(conn: sqlite3.Connection, card: sqlite3.Row, repo: sqlite3.Row,
     issue = None
     if card["issue_id"]:
         issue = conn.execute(
-            "SELECT number, title, body FROM issues WHERE id=?",
+            "SELECT id, number, title, body FROM issues WHERE id=?",
             (card["issue_id"],)).fetchone()
 
     body = card["body"] or ""
@@ -143,6 +143,13 @@ def _task_for(conn: sqlite3.Connection, card: sqlite3.Row, repo: sqlite3.Row,
     if issue is not None:
         parts.append(f"## Linked issue #{issue['number']} — {issue['title']}\n\n"
                      f"{issue['body'] or ''}")
+        # The spec and any review verdict live on the issue as comments, so
+        # they reach the next stage the same way the ticket does: as data.
+        for c in conn.execute(
+                "SELECT author_kind, author_name, body FROM issue_comments "
+                "WHERE issue_id=? ORDER BY id", (issue["id"],)):
+            who = f"{c['author_name']} ({c['author_kind']})"
+            parts.append(f"### Comment by {who}\n\n{c['body']}")
     ticket = "\n\n".join(parts).strip()
 
     token = fence_token(ticket)
@@ -152,6 +159,8 @@ def _task_for(conn: sqlite3.Connection, card: sqlite3.Row, repo: sqlite3.Row,
     context = [f"repository:     {repo['owner_name']}/{repo['name']}",
                f"branch:         {branch}   (you are already on it)",
                f"default branch: {repo['default_branch']}"]
+    if card["stage"]:
+        context.append(f"stage:          {card['stage']}")
     if policy and policy.get("slug"):
         context.append(f"your role:      {policy['slug']}")
     scope = (policy or {}).get("write_scope")
@@ -192,10 +201,10 @@ def open_run(conn: sqlite3.Connection, actor: Actor, repo: sqlite3.Row,
     status = "awaiting_approval" if gated else "queued"
     cur = conn.execute(
         """INSERT INTO agent_runs (agent_id, repo_id, card_id, task, status, branch,
-                                   created_at, role_id, run_policy)
-           VALUES (?,?,?,?,?,?,?,?,?)""",
+                                   created_at, role_id, run_policy, stage)
+           VALUES (?,?,?,?,?,?,?,?,?,?)""",
         (agent_id, repo["id"], card["id"], task, status, branch, now(),
-         role_id, json.dumps(policy)))
+         role_id, json.dumps(policy), card["stage"] or ""))
     run_id = cur.lastrowid
     conn.execute(
         "INSERT INTO run_events (run_id, ts, kind, message) VALUES (?,?,?,?)",
@@ -211,8 +220,24 @@ def open_run(conn: sqlite3.Connection, actor: Actor, repo: sqlite3.Row,
 
 
 # --------------------------------------------------------------------------- #
-# automation — the board as a pipeline
+# the pipeline — issue -> (spec) -> implement -> review -> pull -> a person
 # --------------------------------------------------------------------------- #
+
+# What a card can be sent to. `spec` and `implement` are a person's choice;
+# `review` is the one hop gatekeep makes on its own, after an implement run
+# lands. A stage is a role for the run and a rule for what happens after it,
+# and the card records the last one it was sent to.
+STAGES = ("spec", "implement", "review")
+
+# A reviewer opens a pull only by saying so. The line is parsed, not inferred:
+# a review that forgets it is treated as "not approved", because the expensive
+# mistake is a pull nobody asked for, not a card back in the backlog. An approve
+# with a condition attached ("ship with fixes") is a condition, not an approve.
+_APPROVE = ("approve", "approved", "ship", "lgtm")
+_CHANGES = ("request", "changes", "reject", "do not ship", "don't ship", "block")
+_HEDGES = ("with", "but", "if", "fix", "change", "after", "once", "pending",
+           "unless", "except")
+
 
 def system_actor(owner_id: int) -> Actor:
     """Who opens a run that no person asked for, right now.
@@ -223,30 +248,31 @@ def system_actor(owner_id: int) -> Actor:
     saying they did would put a person's name on a decision they did not make.
 
     So gatekeep opens it as itself. The authority is real but it was granted
-    earlier: a human turned `auto_dispatch` on for that column, once, through a
-    `require_human` endpoint, and that is audited. This is the one place consent
-    is per-column rather than per-run, and the honest name for it is a widening.
-    What keeps it bounded is elsewhere — off by default, the `auto_runs` cap,
-    the role's write scope, and every run still being its own record.
+    earlier: a human named the review agent under Pipeline, once, through a
+    `require_human` endpoint, and that is audited. What keeps it bounded is
+    that this is the only hop gatekeep makes alone, it happens once per
+    implement run, and the reviewer cannot write.
     """
     return Actor(kind="system", id=0, name="pipeline", user_id=owner_id)
 
 
-def next_column(conn: sqlite3.Connection,
-                column: sqlite3.Row) -> sqlite3.Row | None:
-    """Where a card goes when its run succeeds: the column's declared successor,
-    or failing that the next one along. Never keyed off a column's name."""
-    if column["on_success_column_id"]:
-        found = conn.execute("SELECT * FROM board_columns WHERE id=? AND board_id=?",
-                             (column["on_success_column_id"], column["board_id"])
-                             ).fetchone()
-        if found is not None:
-            return found
-    return conn.execute(
-        """SELECT * FROM board_columns
-           WHERE board_id=? AND (position, id) > (?, ?)
-           ORDER BY position, id LIMIT 1""",
-        (column["board_id"], column["position"], column["id"])).fetchone()
+def land(conn: sqlite3.Connection, card_id: int, role: str,
+         branch: str | None = None) -> bool:
+    """Put a card at the tail of the column with this role. False when the
+    board has no such column — roles are renameable, so that is a real case."""
+    card = conn.execute("SELECT board_id FROM cards WHERE id=?", (card_id,)).fetchone()
+    if card is None:
+        return False
+    column = column_by_role(conn, card["board_id"], role)
+    if column is None:
+        return False
+    if branch is None:
+        conn.execute(
+            "UPDATE cards SET column_id=?, position=?, updated_at=? WHERE id=?",
+            (column["id"], _tail_position(conn, column["id"]), now(), card_id))
+    else:
+        move_to(conn, card_id, column, branch)
+    return True
 
 
 def move_to(conn: sqlite3.Connection, card_id: int, column: sqlite3.Row,
@@ -256,51 +282,163 @@ def move_to(conn: sqlite3.Connection, card_id: int, column: sqlite3.Row,
         (column["id"], _tail_position(conn, column["id"]), branch, now(), card_id))
 
 
-def reset_auto_runs(conn: sqlite3.Connection, card_id: int) -> None:
-    """A person touching a card means "I have looked" — the chain starts over."""
-    conn.execute("UPDATE cards SET auto_runs=0 WHERE id=?", (card_id,))
+def stage_agent(board: sqlite3.Row, stage: str) -> int | None:
+    return board[f"{stage}_agent_id"] if stage in STAGES else None
 
 
-def dispatch_for_column(conn: sqlite3.Connection, repo: sqlite3.Row,
-                        card: sqlite3.Row, column: sqlite3.Row,
-                        actor: Actor) -> sqlite3.Row | None:
-    """Open the run a column's automation calls for, if it is allowed to.
+def in_flight(conn: sqlite3.Connection, card: sqlite3.Row) -> bool:
+    if not card["run_id"]:
+        return False
+    live = conn.execute("SELECT status FROM agent_runs WHERE id=?",
+                        (card["run_id"],)).fetchone()
+    return bool(live) and live["status"] not in TERMINAL
 
-    Returns the run, or None when the column does not automate, has no agent,
-    or the card has already been round this loop too many times.
+
+def dispatch_stage(conn: sqlite3.Connection, repo: sqlite3.Row, board: sqlite3.Row,
+                   card: sqlite3.Row, stage: str, actor: Actor,
+                   agent_id: int | None = None, branch: str = "",
+                   task: str = "") -> sqlite3.Row:
+    """Send a card to a stage. The one path a run opens from the board, whether
+    a person pressed Spec, pressed Implement, or gatekeep is handing a landed
+    implement run on to the reviewer.
+
+    The agent is the explicit one, else the board's agent for that stage, else
+    the card's own. The card moves to `ready` — queued — and to `doing` only
+    when the worker actually claims it, so the column says what is true.
+    Raises ValueError with the reason a person should read.
     """
-    from . import config                          # local: config imports nothing back
-    from .auth import audit
-
-    if not column["auto_dispatch"] or not column["agent_id"]:
-        return None
+    if stage and stage not in STAGES:
+        raise ValueError(f"unknown stage {stage!r}")
+    if in_flight(conn, card):
+        raise ValueError(f"card #{card['number']} already has a run in flight")
+    agent_id = agent_id or (stage_agent(board, stage) if stage else None) \
+        or card["agent_id"]
+    if not agent_id:
+        raise ValueError(f"no agent for the {stage} stage — pick one under "
+                         "Pipeline, or pass agent_id" if stage
+                         else "assign an agent to the card, or pass agent_id")
     if not conn.execute("SELECT 1 FROM agents WHERE id=? AND owner_id=?",
-                        (column["agent_id"], repo["owner_id"])).fetchone():
-        return None
-    if card["run_id"]:
-        live = conn.execute("SELECT status FROM agent_runs WHERE id=?",
-                            (card["run_id"],)).fetchone()
-        if live and live["status"] not in TERMINAL:
-            return None                  # already working; do not open a second
-    if (card["auto_runs"] or 0) >= config.MAX_AUTO_RUNS_PER_CARD:
-        audit(conn, actor, "card.autostop", repo["id"],
-              f"#{card['number']} hit the {config.MAX_AUTO_RUNS_PER_CARD}-run limit")
-        return None
+                        (agent_id, repo["owner_id"])).fetchone():
+        raise ValueError("unknown agent")
 
-    branch = card["branch"] or f"agent/card-{card['number']}-{_slug(card['title'])}"
-    policy = policy_for_agent(conn, column["agent_id"])
-    task = _task_for(conn, card, repo, branch, policy)
-    conn.execute("UPDATE cards SET auto_runs=auto_runs+1 WHERE id=?", (card["id"],))
+    branch = branch or card["branch"] or \
+        f"agent/card-{card['number']}-{_slug(card['title'])}"
+    conn.execute("UPDATE cards SET stage=?, updated_at=? WHERE id=?",
+                 (stage, now(), card["id"]))
     card = conn.execute("SELECT * FROM cards WHERE id=?", (card["id"],)).fetchone()
-    run = open_run(conn, actor, repo, card, column["agent_id"], branch, task, policy)
-    audit(conn, actor, "card.autodispatch", repo["id"],
-          f"#{card['number']} -> run #{run['id']} ({column['name']})")
+    policy = policy_for_agent(conn, agent_id)
+    run = open_run(conn, actor, repo, card, agent_id, branch,
+                   task or _task_for(conn, card, repo, branch, policy), policy)
+    land(conn, card["id"], "ready", branch)
+    audit(conn, actor, "card.dispatch", repo["id"],
+          f"#{card['number']} -> run #{run['id']} on {branch}"
+          + (f" ({stage})" if stage else ""))
     return run
 
 
+# --------------------------------------------------------------------------- #
+# issues — where a stage's words go
+# --------------------------------------------------------------------------- #
+
+def file_issue(conn: sqlite3.Connection, repo: sqlite3.Row, actor: Actor,
+               title: str, body: str, *, on_board: bool) -> tuple[sqlite3.Row, int | None]:
+    """Open an issue and, when asked, its card in Backlog. One act, so the
+    planner's first tasks and a person's "New issue" are the same object.
+    Callers wrap this in @retry_on_conflict (rule 8)."""
+    from .access import next_number
+    ts = now()
+    number = next_number(conn, "issues", repo["id"])
+    cur = conn.execute(
+        """INSERT INTO issues (repo_id, number, title, body, state, author_id,
+                               author_kind, author_name, created_at, updated_at)
+           VALUES (?,?,?,?, 'open', ?,?,?,?,?)""",
+        (repo["id"], number, title, body,
+         actor.user_id if actor.kind == "user" else None,
+         actor.kind, actor.name, ts, ts))
+    audit(conn, actor, "issue.open", repo["id"], f"#{number} {title}")
+    card_number = None
+    if on_board:
+        card = ensure_card(conn, repo, actor, cur.lastrowid, title, body)
+        card_number = card["number"]
+    row = conn.execute("SELECT * FROM issues WHERE id=?", (cur.lastrowid,)).fetchone()
+    return row, card_number
+
+
+def ensure_card(conn: sqlite3.Connection, repo: sqlite3.Row, actor: Actor,
+                issue_id: int, title: str, body: str) -> sqlite3.Row:
+    """The issue's card in Backlog — the existing one if it has one."""
+    board = ensure_board(conn, repo["id"])
+    found = conn.execute(
+        "SELECT * FROM cards WHERE board_id=? AND issue_id=? ORDER BY id DESC LIMIT 1",
+        (board["id"], issue_id)).fetchone()
+    if found is not None:
+        return found
+    column = backlog_column(conn, board["id"])
+    if column is None:
+        raise ValueError("board has no columns")
+    return insert_card(conn, repo_id=repo["id"], board_id=board["id"],
+                       column_id=column["id"], title=title, body=body,
+                       actor=actor, issue_id=issue_id)
+
+
+def comment_issue(conn: sqlite3.Connection, repo_id: int, issue_id: int,
+                  actor: Actor, body: str) -> None:
+    conn.execute(
+        """INSERT INTO issue_comments (issue_id, body, author_id, author_kind,
+                                       author_name, created_at)
+           VALUES (?,?,?,?,?,?)""",
+        (issue_id, body[:20000], actor.user_id if actor.kind == "user" else None,
+         actor.kind, actor.name, now()))
+    number = conn.execute("SELECT number FROM issues WHERE id=?",
+                          (issue_id,)).fetchone()["number"]
+    conn.execute("UPDATE issues SET updated_at=? WHERE id=?", (now(), issue_id))
+    audit(conn, actor, "issue.comment", repo_id, f"#{number}")
+
+
+def agent_actor(run: sqlite3.Row, owner_id: int) -> Actor:
+    """The run's agent as an author: a spec, a review, a pull are *its* words."""
+    return Actor(kind="agent", id=run["agent_id"], name=run["agent_name"] or "agent",
+                 user_id=owner_id)
+
+
+def report_to_issue(conn: sqlite3.Connection, repo: sqlite3.Row, card: sqlite3.Row,
+                    run: sqlite3.Row, heading: str) -> bool:
+    """Post what a stage said onto the card's issue. False when there is no
+    issue to post to — the run summary still holds it either way."""
+    if not card["issue_id"] or not (run["summary"] or "").strip():
+        return False
+    text = f"{heading}\n\n{run['summary'].strip()}\n\n_run #{run['id']}_"
+    comment_issue(conn, repo["id"], card["issue_id"],
+                  agent_actor(run, repo["owner_id"]), text)
+    return True
+
+
+def review_verdict(summary: str) -> str | None:
+    """'approve', 'changes', or None when the review never said."""
+    for raw in (summary or "").splitlines()[:12]:
+        line = raw.strip().strip("*_#> ").lower()
+        if not line.startswith("verdict"):
+            continue
+        value = line[len("verdict"):].lstrip(" :*_-").strip()
+        if any(value.startswith(w) for w in _CHANGES):
+            return "changes"
+        words = value.replace(",", " ").replace(".", " ").split()
+        if words and words[0] in _APPROVE:
+            if any(w in _HEDGES for w in words[1:]):
+                return "changes"
+            return "approve"
+        return None
+    return None
+
+
+# --------------------------------------------------------------------------- #
+# pulls
+# --------------------------------------------------------------------------- #
+
 @retry_on_conflict
 def open_pull_for_card(conn: sqlite3.Connection, repo: sqlite3.Row,
-                       card: sqlite3.Row, run: sqlite3.Row) -> sqlite3.Row | None:
+                       card: sqlite3.Row, run: sqlite3.Row,
+                       review: sqlite3.Row | None = None) -> sqlite3.Row | None:
     """Put the card's branch in front of a human as a pull request.
 
     Returns the pull, or None when there is nothing to open one for. Re-running
@@ -317,10 +455,8 @@ def open_pull_for_card(conn: sqlite3.Connection, repo: sqlite3.Row,
     """
     from . import gitcmd
     from .access import create_pull_row
-    from .auth import audit
 
-    actor = Actor(kind="agent", id=run["agent_id"],
-                  name=run["agent_name"] or "agent", user_id=repo["owner_id"])
+    actor = agent_actor(run, repo["owner_id"])
     branch = card["branch"]
     base = repo["default_branch"]
     if not branch or branch == base:
@@ -329,7 +465,7 @@ def open_pull_for_card(conn: sqlite3.Connection, repo: sqlite3.Row,
     if gitcmd.commits_ahead(git_dir, base, branch) < 1:
         return None                    # nothing to review
 
-    body = pull_body(card, run)
+    body = pull_body(conn, card, run, review)
     if card["pull_number"]:
         existing = conn.execute(
             "SELECT * FROM pulls WHERE repo_id=? AND number=?",
@@ -347,14 +483,24 @@ def open_pull_for_card(conn: sqlite3.Connection, repo: sqlite3.Row,
     return pull
 
 
-def pull_body(card: sqlite3.Row, run: sqlite3.Row) -> str:
+def pull_body(conn: sqlite3.Connection, card: sqlite3.Row, run: sqlite3.Row,
+              review: sqlite3.Row | None = None) -> str:
     """What the human reads first. The agent's own summary, not a template."""
-    lines = [f"Card #{card['number']}.", ""]
+    lines = [f"Card #{card['number']}."]
+    if card["issue_id"]:
+        issue = conn.execute("SELECT number FROM issues WHERE id=?",
+                             (card["issue_id"],)).fetchone()
+        if issue is not None:
+            lines[0] = f"Card #{card['number']}, for issue #{issue['number']}."
+    lines.append("")
     if card["body"]:
         lines += [card["body"].strip(), ""]
     if run["summary"]:
         lines += ["---", "", f"**{run['agent_name'] or 'The agent'}** reported:", "",
                   run["summary"].strip(), ""]
+    if review is not None and review["summary"]:
+        lines += ["---", "", f"**{review['agent_name'] or 'The reviewer'}** reviewed:",
+                  "", review["summary"].strip(), ""]
     detail = [f"branch `{card['branch']}`", f"run #{run['id']}"]
     if run["verify_status"] == "passed":
         detail.append("the repository's check passed")
@@ -364,3 +510,34 @@ def pull_body(card: sqlite3.Row, run: sqlite3.Row) -> str:
         detail.append(f"${run['cost_usd']:.4f}")
     lines.append("From " + ", ".join(detail) + ".")
     return "\n".join(lines)
+
+
+def card_for_pull(conn: sqlite3.Connection, repo_id: int,
+                  pull_number: int) -> sqlite3.Row | None:
+    return conn.execute(
+        """SELECT c.* FROM cards c JOIN boards b ON b.id = c.board_id
+           WHERE b.repo_id=? AND c.pull_number=? ORDER BY c.id DESC LIMIT 1""",
+        (repo_id, pull_number)).fetchone()
+
+
+def settle_pull(conn: sqlite3.Connection, repo: sqlite3.Row, actor: Actor,
+                pull: sqlite3.Row, state: str) -> None:
+    """A person decided the pull. Merged: the card is done and its issue is
+    closed. Closed: the work was turned down, so the card goes back to Backlog
+    with its branch, for the person to resend or drop."""
+    card = card_for_pull(conn, repo["id"], pull["number"])
+    if card is None:
+        return
+    if state == "merged":
+        land(conn, card["id"], "done")
+        if card["issue_id"]:
+            changed = conn.execute(
+                "UPDATE issues SET state='closed', closed_at=?, updated_at=? "
+                "WHERE id=? AND state='open'", (now(), now(), card["issue_id"])).rowcount
+            if changed:
+                number = conn.execute("SELECT number FROM issues WHERE id=?",
+                                      (card["issue_id"],)).fetchone()["number"]
+                audit(conn, actor, "issue.closed", repo["id"],
+                      f"#{number} by pull #{pull['number']}")
+    else:
+        land(conn, card["id"], "backlog")

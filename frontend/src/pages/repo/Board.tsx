@@ -4,28 +4,29 @@ import { api, Agent, BoardColumn, BoardData, Card } from '../../lib/api'
 import { useAsync } from '../../lib/useAsync'
 import { timeAgo } from '../../lib/format'
 import { useRepo } from '../../components/RepoLayout'
-import { Alert, Avatar, Icon, Loading, RunBadge, Spinner, VerifyBadge } from '../../components/ui'
+import { LIVE, PipelineBadges, PipelineSettings, StageButtons } from '../../components/Pipeline'
+import { Alert, Avatar, Icon, Loading, Spinner } from '../../components/ui'
 
-const LIVE = ['queued', 'running', 'awaiting_approval']
-// Statuses that mean the worker actually got as far as creating the branch.
-const LANDED = ['succeeded', 'failed']
-
-/** Columns whose role says something about automation get a hint in the header. */
+/** What each lane means. The role decides; the name is yours. */
 const ROLE_HINT: Partial<Record<string, string>> = {
-  ready: 'Agents pick work up from here',
-  doing: 'A run is in flight',
-  review: 'Finished — a branch is waiting for you',
+  backlog: 'Issues land here. Send one to spec, or straight to implement.',
+  ready: 'Queued — the worker picks these up in order',
+  doing: 'An agent is working',
+  review: 'A pull request is waiting for you',
+  done: 'Merged',
 }
 
 export function BoardPage() {
-  const { repo } = useRepo()
-  const base = `/api/repos/${repo.owner}/${repo.name}/board`
+  const { repo, mine } = useRepo()
+  const full = `${repo.owner}/${repo.name}`
+  const base = `/api/repos/${full}/board`
   const board = useAsync(() => api.get<BoardData>(base), [repo.id])
   const agents = useAsync(() => api.get<{ agents: Agent[] }>('/api/agents'), [])
   const [error, setError] = useState<string | null>(null)
   const [dragging, setDragging] = useState<Card | null>(null)
   const [over, setOver] = useState<number | null>(null)
   const [editing, setEditing] = useState<number | null>(null)
+  const [settings, setSettings] = useState(false)
 
   const data = board.data
   const live = useMemo(
@@ -62,6 +63,8 @@ export function BoardPage() {
 
   const byColumn = (id: number) =>
     data.cards.filter((c) => c.column_id === id).sort((a, b) => a.position - b.position)
+  const agentList = agents.data?.agents ?? []
+  const unset = !data.board.implement_agent_id
 
   return (
     <div>
@@ -69,23 +72,33 @@ export function BoardPage() {
         <div>
           <h2 className="h2" style={{ margin: 0 }}>{data.board.name}</h2>
           <p className="muted tiny" style={{ margin: '4px 0 0', maxWidth: 620 }}>
-            Plan work as cards, then hand one to an agent. Dispatching a card opens a
-            run: gatekeep builds a throwaway worktree, drives your coding CLI inside it,
-            and brings the card back here with a branch to review.
+            Every issue is a card here. Send one to an agent and watch it move:
+            queued, in progress, then a pull request for you to merge. You only
+            ever need the Issues and Pull requests tabs — this is the view of
+            what the agents are doing.
           </p>
         </div>
         <span className="grow" />
         {live && <span className="badge cyan"><Spinner /> run in flight</span>}
+        {mine && (
+          <button className={`btn sm${unset ? ' primary' : ''}`}
+            onClick={() => setSettings(!settings)}>
+            <Icon name="agent" size={13} /> Pipeline
+          </button>
+        )}
       </div>
 
-      <PipelineSummary columns={data.columns} agents={agents.data?.agents ?? []} />
+      {mine && (settings || unset) && (
+        <PipelineSettings repo={full} board={data.board} agents={agentList}
+          onDone={() => { setSettings(false); board.reload() }} />
+      )}
 
       {error && <Alert>{error}</Alert>}
 
       <div className="board">
         {data.columns.map((col) => {
           const cards = byColumn(col.id)
-          const full = col.wip_limit > 0 && cards.length >= col.wip_limit
+          const atLimit = col.wip_limit > 0 && cards.length >= col.wip_limit
           return (
             <section
               key={col.id}
@@ -99,16 +112,8 @@ export function BoardPage() {
                 <b>{col.name}</b>
                 <span className="count">{cards.length}</span>
                 {col.wip_limit > 0 && (
-                  <span className={`wip${full ? ' full' : ''}`} title="WIP limit">
+                  <span className={`wip${atLimit ? ' full' : ''}`} title="WIP limit">
                     / {col.wip_limit}
-                  </span>
-                )}
-                {!!col.auto_dispatch && (
-                  <span className="badge cyan tiny" title="Automated">auto</span>
-                )}
-                {!!col.open_pull && (
-                  <span className="badge violet tiny" title="Opens a pull request">
-                    <Icon name="pull" size={10} />
                   </span>
                 )}
                 <span className="grow" />
@@ -119,30 +124,25 @@ export function BoardPage() {
               </header>
               {editing === col.id && (
                 <ColumnSettings
-                  column={col} columns={data.columns} base={base}
-                  agents={agents.data?.agents ?? []} cardCount={cards.length}
+                  column={col} base={base} cardCount={cards.length}
                   onDone={() => { setEditing(null); board.reload() }} />
               )}
-              {!col.auto_dispatch && ROLE_HINT[col.role] && (
+              {ROLE_HINT[col.role] && (
                 <div className="board-col-hint">{ROLE_HINT[col.role]}</div>
-              )}
-              {!!col.auto_dispatch && (
-                <div className="board-col-hint auto">
-                  Runs {agents.data?.agents.find((a) => a.id === col.agent_id)?.name
-                        ?? 'an agent'} on arrival
-                </div>
               )}
 
               <div className="board-col-body">
                 {cards.map((card) => (
                   <CardTile
-                    key={card.id} card={card} repo={`${repo.owner}/${repo.name}`}
-                    agents={agents.data?.agents ?? []}
+                    key={card.id} card={card} repo={full} data={data}
+                    agents={agentList}
                     onDragStart={() => setDragging(card)}
                     onChange={act} base={base}
                   />
                 ))}
-                <Composer base={base} columnId={col.id} onDone={board.reload} />
+                {col.role === 'backlog' && (
+                  <Composer repo={full} onDone={board.reload} />
+                )}
               </div>
             </section>
           )
@@ -154,59 +154,19 @@ export function BoardPage() {
 }
 
 
-/** The board's automation in one line. This is the whole feature's story, and
- *  it is the fastest way to see that a gate is where you meant it to be. */
-function PipelineSummary({ columns, agents }: {
-  columns: BoardColumn[]; agents: Agent[]
-}) {
-  const automated = columns.filter((c) => c.auto_dispatch).length
-  if (!automated) return null
-  const name = (id: number | null) => agents.find((a) => a.id === id)?.name
-  return (
-    <div className="pipeline-summary">
-      {columns.map((c, i) => (
-        <span key={c.id}>
-          {i > 0 && <span className="faint"> → </span>}
-          <span className={c.auto_dispatch ? 'auto' : 'manual'}
-            title={c.auto_dispatch ? `runs ${name(c.agent_id) ?? 'an agent'}`
-                                   : 'waits for you'}>
-            {c.name}
-          </span>
-        </span>
-      ))}
-      <span className="faint"> · {automated} automated</span>
-    </div>
-  )
-}
-
-
-function ColumnSettings({ column, columns, agents, base, cardCount, onDone }: {
-  column: BoardColumn; columns: BoardColumn[]; agents: Agent[]
-  base: string; cardCount: number; onDone: () => void
+function ColumnSettings({ column, base, cardCount, onDone }: {
+  column: BoardColumn; base: string; cardCount: number; onDone: () => void
 }) {
   const [name, setName] = useState(column.name)
   const [role, setRole] = useState(column.role)
   const [wip, setWip] = useState(column.wip_limit)
-  const [agentId, setAgentId] = useState(column.agent_id ?? 0)
-  const [auto, setAuto] = useState(!!column.auto_dispatch)
-  const [then, setThen] = useState(column.on_success_column_id ?? 0)
-  const [pull, setPull] = useState(!!column.open_pull)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
   async function save() {
     setBusy(true); setError(null)
     try {
-      await api.patch(`${base}/columns/${column.id}`,
-        { name, role, wip_limit: wip })
-      // Automation is a separate, human-only endpoint on purpose: the general
-      // column PATCH only needs 'board:write', which agent tokens hold.
-      await api.put(`${base}/columns/${column.id}/automation`, {
-        agent_id: agentId || null,
-        auto_dispatch: auto,
-        on_success_column_id: then || null,
-        open_pull: pull,
-      })
+      await api.patch(`${base}/columns/${column.id}`, { name, role, wip_limit: wip })
       onDone()
     } catch (e: any) { setError(e.message ?? 'Could not save'); setBusy(false) }
   }
@@ -238,45 +198,11 @@ function ColumnSettings({ column, columns, agents, base, cardCount, onDone }: {
             onChange={(e) => setWip(Number(e.target.value))} />
         </label>
       </div>
-
-      <div className="col-settings-auto">
-        <label className="checkline tiny">
-          <input type="checkbox" checked={auto} onChange={(e) => setAuto(e.target.checked)} />
-          <span><b>Run an agent when a card arrives here</b></span>
-        </label>
-        <label className="tiny">Agent
-          <select className="input sm" value={agentId}
-            onChange={(e) => setAgentId(Number(e.target.value))}>
-            <option value={0}>none</option>
-            {agents.map((a) => (
-              <option key={a.id} value={a.id}>
-                {a.name}{a.role_name ? ` (${a.role_name})` : ''}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="tiny">Then move to
-          <select className="input sm" value={then}
-            onChange={(e) => setThen(Number(e.target.value))}>
-            <option value={0}>the next column</option>
-            {columns.filter((c) => c.id !== column.id).map((c) => (
-              <option key={c.id} value={c.id}>{c.name}</option>
-            ))}
-          </select>
-        </label>
-        <p className="hint tiny">
-          Whoever moves the card — you or the previous stage. A column with this
-          off is where the chain waits for you.
-        </p>
-        <label className="checkline tiny">
-          <input type="checkbox" checked={pull} onChange={(e) => setPull(e.target.checked)} />
-          <span><b>Open a pull request on arrival</b> — <span className="muted">
-            usually the column where the chain stops, so what waits for you is a
-            diff rather than a branch name.
-          </span></span>
-        </label>
-      </div>
-
+      <p className="hint tiny">
+        The role is what gatekeep moves cards by — issues land in <i>backlog</i>,
+        a queued run sits in <i>ready</i>, a pull waits in <i>review</i>. The
+        name is only a label.
+      </p>
       <div className="row" style={{ gap: 8 }}>
         <button className="btn primary sm" disabled={busy} onClick={save}>
           {busy ? <Spinner /> : 'Save'}
@@ -312,7 +238,7 @@ function NewColumn({ base, onDone }: { base: string; onDone: () => void }) {
   }
   return (
     <form className="board-col" onSubmit={add}>
-      <input className="input sm" autoFocus value={name} placeholder="Spec"
+      <input className="input sm" autoFocus value={name} placeholder="Blocked"
         onChange={(e) => setName(e.target.value)} />
       <div className="row" style={{ gap: 8, marginTop: 8 }}>
         <button className="btn primary sm" disabled={busy || !name}>Add</button>
@@ -322,8 +248,8 @@ function NewColumn({ base, onDone }: { base: string; onDone: () => void }) {
   )
 }
 
-function CardTile({ card, repo, agents, base, onDragStart, onChange }: {
-  card: Card; repo: string; agents: Agent[]; base: string
+function CardTile({ card, repo, data, agents, base, onDragStart, onChange }: {
+  card: Card; repo: string; data: BoardData; agents: Agent[]; base: string
   onDragStart: () => void
   onChange: (fn: () => Promise<unknown>) => Promise<void>
 }) {
@@ -334,11 +260,16 @@ function CardTile({ card, repo, agents, base, onDragStart, onChange }: {
     <article className={`board-card${inFlight ? ' live' : ''}`}
       draggable onDragStart={onDragStart}>
       <div className="row" style={{ gap: 6, alignItems: 'flex-start' }}>
-        <span className="card-num mono">#{card.number}</span>
+        {card.issue_number ? (
+          <Link className="card-num mono" to={`/${repo}/issues/${card.issue_number}`}
+            title={`Issue #${card.issue_number}`}>#{card.issue_number}</Link>
+        ) : (
+          <span className="card-num mono" title="A card with no issue">·{card.number}</span>
+        )}
         <span className="grow card-title" onClick={() => setOpen(!open)}>{card.title}</span>
       </div>
 
-      {(card.agent_name || card.run_status || card.branch || card.auto_runs > 0) && (
+      {(card.agent_name || card.run_status || card.pull_number || card.stage) && (
         <div className="row wrap card-meta">
           {card.agent_name && (
             <span className="row" style={{ gap: 5 }}>
@@ -346,87 +277,43 @@ function CardTile({ card, repo, agents, base, onDragStart, onChange }: {
               <span className="mono tiny">{card.agent_name}</span>
             </span>
           )}
-          {card.run_status && <RunBadge status={card.run_status} />}
-          <VerifyBadge status={card.verify_status} />
-          {card.auto_runs > 0 && (
-            <span className="tiny card-autoruns"
-              title="Runs the pipeline has handed this card. Move it yourself to reset.">
-              ↻ {card.auto_runs}
-            </span>
-          )}
+          <PipelineBadges card={card} repo={repo} />
         </div>
       )}
 
-      {/* Failed as well as succeeded: a branch that failed its check is exactly
-          the one you want to open. Not denied or cancelled though — card.branch
-          is stamped at dispatch, before the branch exists, so those would link
-          to a ref that was never created. */}
-      {card.pull_number ? (
-        <Link className="card-branch mono tiny" to={`/${repo}/pulls/${card.pull_number}`}>
-          <Icon name="pull" size={11} /> #{card.pull_number}
-          {card.pull_state && card.pull_state !== 'open' && ` · ${card.pull_state}`}
-        </Link>
-      ) : card.branch && LANDED.includes(card.run_status ?? '') && (
-        <Link className="card-branch mono tiny"
-          to={`/${repo}/commits?ref=${encodeURIComponent(card.branch)}`}>
-          <Icon name="branch" size={11} /> {card.branch}
-        </Link>
-      )}
-
       {open && (
-        <CardDetail card={card} agents={agents} base={base}
+        <CardDetail card={card} repo={repo} data={data} agents={agents} base={base}
           onChange={onChange} onClose={() => setOpen(false)} />
       )}
     </article>
   )
 }
 
-function CardDetail({ card, agents, base, onChange, onClose }: {
-  card: Card; agents: Agent[]; base: string
+function CardDetail({ card, repo, data, agents, base, onChange, onClose }: {
+  card: Card; repo: string; data: BoardData; agents: Agent[]; base: string
   onChange: (fn: () => Promise<unknown>) => Promise<void>
   onClose: () => void
 }) {
-  const [agentId, setAgentId] = useState(card.agent_id ?? 0)
-  const [busy, setBusy] = useState(false)
-  const canDispatch = !!agentId &&
-    (!card.run_status || !LIVE.includes(card.run_status))
-
-  async function dispatch() {
-    setBusy(true)
-    await onChange(() => api.post(`${base}/cards/${card.number}/dispatch`,
-      { agent_id: agentId }))
-    setBusy(false)
-  }
-
+  const [error, setError] = useState<string | null>(null)
   return (
     <div className="card-detail">
       {card.body && <p className="tiny muted card-body">{card.body}</p>}
+      {error && <Alert>{error}</Alert>}
 
-      <div className="field" style={{ marginBottom: 8 }}>
-        <label className="tiny">Agent</label>
-        <select className="input sm" value={agentId}
-          onChange={(e) => {
-            const id = Number(e.target.value)
-            setAgentId(id)
-            onChange(() => api.patch(`${base}/cards/${card.number}`,
-              { agent_id: id || null }))
-          }}>
-          <option value={0}>Unassigned</option>
-          {agents.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
-        </select>
-      </div>
+      <StageButtons repo={repo} board={data.board} agents={agents} card={card}
+        onDone={() => onChange(async () => undefined)} onError={setError} />
 
-      <div className="row" style={{ gap: 6 }}>
-        <button className="btn sm primary" disabled={!canDispatch || busy}
-          onClick={dispatch}
-          title={canDispatch ? 'Open a run for this card' : 'Assign an agent first'}>
-          {busy ? <Spinner /> : <><Icon name="run" size={12} /> Dispatch</>}
-        </button>
+      <div className="row wrap" style={{ gap: 6, marginTop: 8 }}>
+        {card.issue_number && (
+          <Link className="btn sm" to={`/${repo}/issues/${card.issue_number}`}>
+            <Icon name="issue-open" size={12} /> Issue #{card.issue_number}
+          </Link>
+        )}
         {card.run_id && (
           <Link className="btn sm" to={`/runs/${card.run_id}`}>Run #{card.run_id}</Link>
         )}
         <span className="grow" />
-        <button className="btn sm danger"
+        <button className="btn sm danger" title="Remove from the board"
           onClick={() => onChange(() => api.del(`${base}/cards/${card.number}`))}>
           <Icon name="x" size={12} />
         </button>
@@ -439,9 +326,9 @@ function CardDetail({ card, agents, base, onChange, onClose }: {
   )
 }
 
-function Composer({ base, columnId, onDone }: {
-  base: string; columnId: number; onDone: () => void
-}) {
+/** Adding to Backlog files an issue: the card is the issue's shadow, and the
+ *  Issues page is where a person reads it back. */
+function Composer({ repo, onDone }: { repo: string; onDone: () => void }) {
   const [open, setOpen] = useState(false)
   const [title, setTitle] = useState('')
   const [body, setBody] = useState('')
@@ -452,7 +339,7 @@ function Composer({ base, columnId, onDone }: {
     if (!title.trim()) return
     setBusy(true)
     try {
-      await api.post(`${base}/cards`, { title, body, column_id: columnId })
+      await api.post(`/api/repos/${repo}/issues`, { title, body })
       setTitle(''); setBody(''); setOpen(false); onDone()
     } finally { setBusy(false) }
   }
@@ -460,7 +347,7 @@ function Composer({ base, columnId, onDone }: {
   if (!open) {
     return (
       <button className="board-add" onClick={() => setOpen(true)}>
-        <Icon name="plus" size={12} /> Add card
+        <Icon name="plus" size={12} /> New issue
       </button>
     )
   }
@@ -474,7 +361,7 @@ function Composer({ base, columnId, onDone }: {
         value={body} onChange={(e) => setBody(e.target.value)} />
       <div className="row" style={{ gap: 6 }}>
         <button className="btn sm primary" disabled={busy || !title.trim()}>
-          {busy ? <Spinner /> : 'Add'}
+          {busy ? <Spinner /> : 'Open issue'}
         </button>
         <button type="button" className="btn sm" onClick={() => setOpen(false)}>Cancel</button>
       </div>

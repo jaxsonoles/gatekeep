@@ -53,6 +53,10 @@ def decide(conn: sqlite3.Connection, actor: Actor, run_id: int, decision: str,
             raise RunState("run is already finished")
         conn.execute("UPDATE agent_runs SET status='denied', finished_at=? WHERE id=?",
                      (now(), run_id))
+        if run["card_id"]:
+            # Queued no more, so not in Ready: back to where a person decides.
+            from .pipeline import land
+            land(conn, run["card_id"], "backlog")
         verb = "denied"
     else:
         raise ValueError(decision)
