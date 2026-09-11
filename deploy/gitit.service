@@ -33,9 +33,11 @@ Environment=GITIT_WORKER=0
 # strips it anyway.
 Environment=HOME=%h
 
-# Only takes effect on a database with no user yet — see "Accounts" in the
-# README for changing it later.
-# Environment=GITIT_PASSWORD=change-me
+# You sign in with your account on this server, and runs use that account's own
+# Claude Code. This unit runs as you, so you need nothing more; for anyone else
+# see deploy/sudoers.gitit and "Server accounts" in the README.
+Environment=GITIT_AUTH=system
+# Environment=GITIT_ALLOWED_GROUP=gitit
 
 [Install]
 WantedBy=default.target
