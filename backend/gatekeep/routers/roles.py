@@ -151,7 +151,7 @@ def _catalog(conn: sqlite3.Connection, actor: Actor, q: str,
 
 @router.get("")
 def list_roles(actor: Actor = Depends(current_actor),
-               conn: sqlite3.Connection = Depends(get_db),
+               conn: sqlite3.Connection = Depends(get_db, scope="function"),
                scope: str = Query(default="mine"), q: str = Query(default=""),
                topic: str = Query(default="")):
     if scope not in SCOPES:
@@ -178,7 +178,7 @@ def list_importable(actor: Actor = Depends(require_human)):
 
 @router.post("/import", status_code=201)
 def import_role(body: ImportBody, actor: Actor = Depends(require_human),
-                conn: sqlite3.Connection = Depends(get_db)):
+                conn: sqlite3.Connection = Depends(get_db, scope="function")):
     """Turn a Claude Code subagent definition into a role.
 
     The body carries the file's *text*, never a path. An endpoint that opened a
@@ -213,7 +213,7 @@ def import_role(body: ImportBody, actor: Actor = Depends(require_human),
 
 @router.get("/{role_id}")
 def get_role(role_id: int, actor: Actor = Depends(current_actor),
-             conn: sqlite3.Connection = Depends(get_db)):
+             conn: sqlite3.Connection = Depends(get_db, scope="function")):
     row = _readable(conn, role_id, actor)
     return role_json(row, mine=row["owner_id"] == actor.user_id)
 
@@ -221,7 +221,7 @@ def get_role(role_id: int, actor: Actor = Depends(current_actor),
 @router.put("/{role_id}/publish")
 def publish_role(role_id: int, body: community.PublishBody,
                  actor: Actor = Depends(require_human),
-                 conn: sqlite3.Connection = Depends(get_db)):
+                 conn: sqlite3.Connection = Depends(get_db, scope="function")):
     """List (or delist) this role under Community Tools.
 
     Its own human-only endpoint rather than a field on the PATCH, the same shape
@@ -250,7 +250,7 @@ def publish_role(role_id: int, body: community.PublishBody,
 
 @router.post("/{role_id}/adopt", status_code=201)
 def adopt_role(role_id: int, actor: Actor = Depends(require_human),
-               conn: sqlite3.Connection = Depends(get_db)):
+               conn: sqlite3.Connection = Depends(get_db, scope="function")):
     """Copy a published role into your own library.
 
     Human-only because the result is a role, and writing a role is deciding what
@@ -270,7 +270,7 @@ def adopt_role(role_id: int, actor: Actor = Depends(require_human),
 
 @router.post("", status_code=201)
 def create_role(body: RoleBody, actor: Actor = Depends(require_human),
-                conn: sqlite3.Connection = Depends(get_db)):
+                conn: sqlite3.Connection = Depends(get_db, scope="function")):
     _check_scope(body.write_scope)
     slug = rolelib.slugify(body.slug)
     if conn.execute("SELECT 1 FROM agent_roles WHERE owner_id=? AND slug=?",
@@ -295,7 +295,7 @@ def create_role(body: RoleBody, actor: Actor = Depends(require_human),
 
 @router.patch("/{role_id}")
 def update_role(role_id: int, body: RolePatch, actor: Actor = Depends(require_human),
-                conn: sqlite3.Connection = Depends(get_db)):
+                conn: sqlite3.Connection = Depends(get_db, scope="function")):
     role = _load(conn, role_id, actor)
     fields, values = [], []
     for key, value in body.model_dump(exclude_unset=True).items():
@@ -321,7 +321,7 @@ def update_role(role_id: int, body: RolePatch, actor: Actor = Depends(require_hu
 
 @router.delete("/{role_id}", status_code=204)
 def delete_role(role_id: int, actor: Actor = Depends(require_human),
-                conn: sqlite3.Connection = Depends(get_db)):
+                conn: sqlite3.Connection = Depends(get_db, scope="function")):
     role = _load(conn, role_id, actor)
     if role["builtin"]:
         # Deleting one would only mean it reappears on the next boot, so refuse

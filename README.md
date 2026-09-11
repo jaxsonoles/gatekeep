@@ -219,8 +219,17 @@ turned the column on — and that is in the audit log with their name on it.
 
 ## The worker
 
-**Off by default.** Set `GATEKEEP_WORKER=1` to turn it on. A fresh checkout should
-never start driving an AI agent over your repos just because you ran the server.
+**Off by default.** A fresh checkout should never start driving an AI agent
+over your repos just because you ran the server. An admin turns it on in the
+app — the initials button, **Server settings**, **Worker** — and it asks for
+their [PIN](#the-pin), because this is the switch that starts spending. It
+takes effect within a poll, needs no restart, and holds across restarts; the
+header's `worker on` lamp shows what it is set to. Turning it off never
+interrupts a run already going: nothing new is claimed, and the queue waits.
+
+`GATEKEEP_WORKER=1` in the environment is only the *default*, for a server that
+has never had the switch flipped. Once an admin has touched it in the app, the
+app's setting wins.
 
 When on, it polls for queued runs and, one at a time:
 
@@ -262,6 +271,40 @@ speaks `-p` plus stream-json on stdout will work.
 
 ---
 
+## The PIN
+
+Being signed in is a cookie on a machine. For the few things that spend money
+or hand out authority, gatekeep asks for one more thing: a 4-to-8-digit PIN,
+yours, entered at the moment you act. It is asked for when you:
+
+- **approve a run** — that starts an agent and the spend with it;
+- **mint a token** — that hands an agent authority;
+- **delete a repository**;
+- **turn the worker on or off** (admins);
+- **approve from your phone** over Telegram — the same PIN.
+
+Denying, reading, and everything an agent token does never ask. Nothing an
+agent holds can set, check or clear a PIN: it is the person's, not a scope.
+
+**Setting it.** Your account page (the initials button, **Your account**) has a
+**PIN** box; the first one needs nothing but your session. If you have none and
+do something that asks, you are sent to that page and back again once it is
+set. **Changing or removing** it needs the current PIN — or, if you have
+forgotten it, your password: the account's own under password mode, your
+server account's under system auth. Nobody who finds a page left open can swap
+the PIN for one they know.
+
+**Wrong guesses.** Five wrong — on the web, from the phone, or mixed — lock it.
+A locked PIN opens nothing and is no proof of anything; only your password can
+set a new one, from the same page. The lock is noted in the audit log. A wrong
+password there is throttled like the sign-in form.
+
+The count of guesses left rides along with your session (`/api/me`), so a page
+can tell you before you act; the PIN itself is stored as a hash like a password
+and never comes back out of the API.
+
+---
+
 ## Phone notifications
 
 A run that needs you should not need you to be looking at the board. gatekeep can
@@ -275,7 +318,7 @@ message your phone over Telegram when:
 
 Each message says which repository, which card, which agent, what happened and
 what it cost, with an **Open in gatekeep** button. An approval request also carries
-**Deny** and, once you have set a PIN, **Approve**.
+**Deny** and, once you have a [PIN](#the-pin), **Approve**.
 
 ### Setting it up
 
@@ -308,8 +351,9 @@ starts here:
    Telegram account is now yours here: no other one can press your buttons.
 2. Press **Send a test message** to prove it.
 3. Pick which of the three events you want. All are on to begin with.
-4. Set an **Approve PIN** if you want to approve from the phone. Deny never needs
-   one.
+4. Have a [PIN](#the-pin) if you want to approve from the phone — it is the same
+   one the web asks for, set from the **PIN** box on your account page. Deny
+   never needs one.
 
 **Unlink** ends it. Messages go to whoever *owns the agent* that ran, so link the
 phone on the account you dispatch cards from. Nothing is announced after the
@@ -319,18 +363,19 @@ fact: a run that finished before the phone was linked stays quiet.
 
 **Deny** is one tap. **Approve** starts a run, which spends money, so the bot
 asks you to reply with your PIN; your reply is deleted from the chat as soon as
-it is read. Five wrong PINs lock phone approvals until you set a new PIN on the
-web. Either way the message is rewritten with the decision and loses its
-buttons — on every device that saw it — and the audit log records the decision
-as you, with a note that it came from Telegram.
+it is read. It is the same PIN and the same count of wrong guesses as the web:
+five wrong, from either side, lock it until you reset it with your password.
+Either way the message is rewritten with the decision and loses its buttons —
+on every device that saw it — and the audit log records the decision as you,
+with a note that it came from Telegram.
 
 A link tapped in a message asks you to sign in first if you are not already,
 then opens the run it pointed at.
 
 ### What keeps this safe
 
-- **Nothing here is a scope.** Linking a phone, setting a PIN and configuring
-  the bot are human-only; an agent token cannot reach any of it. The bot is an
+- **Nothing here is a scope.** Linking a phone and configuring the bot are
+  human-only; an agent token cannot reach any of it, nor the PIN. The bot is an
   admin's to set, like an account.
 - **A button is one tap, once, for one person.** It carries a random token that
   expires after a day, works a single time, and is honoured only from the
@@ -803,7 +848,8 @@ a systemd unit, or a container.
 | `GATEKEEP_REQUIRE_LOGIN` | `1` | `0` allows anonymous reads of non-private repos (loopback only) |
 
 
-| `GATEKEEP_WORKER` | off | `1` enables run execution |
+| `GATEKEEP_WORKER` | off | `1` executes runs *by default*; the switch under Server settings wins once an admin has flipped it |
+| `GATEKEEP_PIN_MAX_FAILURES` | `5` | wrong PIN guesses, web and phone together, before it locks (the old `GATEKEEP_NOTIFY_PIN_FAILURES` is still read) |
 | `GATEKEEP_WORKER_POLL` | `3` | seconds between queue checks |
 | `GATEKEEP_AGENT_CLI` | `claude` | the coding-agent binary |
 | `GATEKEEP_PERMISSION_MODE` | `acceptEdits` | passed to the CLI |
@@ -831,7 +877,7 @@ a systemd unit, or a container.
 | `GATEKEEP_NOTIFY` | `1` | `0` sends no phone messages and never polls the bot |
 | `GATEKEEP_NOTIFY_RETRY` | `3600` | seconds a message keeps being retried |
 | `GATEKEEP_NOTIFY_ACTION_TTL` | `86400` | seconds a phone button keeps working |
-| `GATEKEEP_NOTIFY_PIN_TTL` / `GATEKEEP_NOTIFY_PIN_FAILURES` | `300` / `5` | how long a tapped Approve waits for its PIN, and wrong PINs before it locks |
+| `GATEKEEP_NOTIFY_PIN_TTL` | `300` | how long a tapped Approve waits for its PIN |
 | `GATEKEEP_TELEGRAM_API` | `https://api.telegram.org` | the Bot API; tests point it at a fake |
 
 The Telegram bot token and the address messages link to are not environment
@@ -849,10 +895,11 @@ systemctl --user enable --now gatekeep
 loginctl enable-linger "$USER"      # so it survives logout and reboot
 ```
 
-Edit the unit first — it carries the `GATEKEEP_WORKER` setting, and the worker is
-off in the shipped copy. It runs as your account, which is the account that
-signs in without any further setup; see [Server accounts](#server-accounts) for
-everyone else.
+The worker is off in the shipped copy; turn it on from **Server settings** in
+the app once it is running (`GATEKEEP_WORKER=1` in the unit is only the
+default, see [The worker](#the-worker)). It runs as your account, which is the
+account that signs in without any further setup; see
+[Server accounts](#server-accounts) for everyone else.
 
 Once installed it starts on boot, restarts itself after a crash, and keeps the
 worker, the preview reaper and the phone notifier running whether or not anyone
@@ -932,7 +979,7 @@ old run scratch and can be deleted.
 cd backend && .venv/bin/python -m pytest
 ```
 
-500 tests, ~250 seconds, no network and no tokens spent — the coding-agent
+521 tests, ~265 seconds, no network and no tokens spent — the coding-agent
 CLI is replaced by a stub that speaks the same stream-json protocol, so the whole
 worker pipeline (worktree, streaming, commit, card movement, cleanup) is covered
 without calling a model, and Telegram is a fake on loopback

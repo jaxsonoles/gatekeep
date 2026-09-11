@@ -1,4 +1,5 @@
-import { FormEvent, useEffect, useState } from 'react'
+import { useEffect, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { api, NotifyEvent, NotifyState } from '../lib/api'
 import { useAsync } from '../lib/useAsync'
 import { timeAgo } from '../lib/format'
@@ -15,7 +16,8 @@ const EVENTS: { id: NotifyEvent; label: string; hint: string }[] = [
 
 /** Your phone. One bot per instance, one phone per account: Connect hands you
  *  a one-time link, the bot redeems it, and from then on only that Telegram
- *  account is you. Approve from the phone asks for the PIN set here. */
+ *  account is you. Approve from the phone asks for your account PIN — the same
+ *  one the web asks for, managed on its own page. */
 export function PhoneNotify() {
   const state = useAsync(() => api.get<NotifyState>('/api/notify'), [])
   const [error, setError] = useState<string | null>(null)
@@ -112,26 +114,21 @@ export function PhoneNotify() {
                     void act('unlink', () => api.del('/api/notify/telegram'))
                 }}>Unlink</button>
               } />
-              <Row ok={data.pin_set && !data.pin_locked} label="Approve PIN"
+              <Row ok={data.pin_set && !data.pin_locked} label="PIN"
                 detail={data.pin_locked
-                  ? <span style={{ color: 'var(--danger)' }}>Locked after too many wrong PINs — set a new one to unlock.</span>
-                  : data.pin_set ? 'Set. Approve from the phone asks for it.'
-                  : 'Not set — messages offer Deny only. Approving spends money, so it needs a PIN.'}
-                action={data.pin_set && !data.pin_locked && (
-                  <button className="btn sm" disabled={!!busy}
-                    onClick={() => void act('pin-clear', () => api.del('/api/notify/pin'), 'PIN removed.')}>
-                    Remove
-                  </button>
-                )} />
+                  ? <span style={{ color: 'var(--danger)' }}>Locked after too many wrong guesses — reset it with your password.</span>
+                  : data.pin_set ? 'Your account PIN. Approve from the phone asks for it.'
+                  : 'Not set — messages offer Deny only. Approving spends money, so it asks for your PIN.'}
+                action={
+                  <Link className="btn sm" to="/account/pin">
+                    {data.pin_locked ? 'Reset' : data.pin_set ? 'Manage' : 'Set a PIN'}
+                  </Link>
+                } />
               <Row ok={data.has_link} label="Open in gatekeep"
                 detail={data.has_link
                   ? 'Messages link to the run.'
                   : 'No link — an admin has not set this server’s address under Server.'} />
             </div>
-
-            <PinForm locked={data.pin_locked} set={data.pin_set} busy={!!busy}
-              onSave={(pin) => act('pin', () => api.put('/api/notify/pin', { pin }),
-                data.pin_locked ? 'New PIN set — phone approvals are unlocked.' : 'PIN set.')} />
 
             <div className="field" style={{ marginTop: 16 }}>
               <label>Send me a message when</label>
@@ -171,55 +168,3 @@ function Row({ ok, label, detail, action }: {
   )
 }
 
-function PinForm({ locked, set, busy, onSave }: {
-  locked: boolean; set: boolean; busy: boolean; onSave: (pin: string) => Promise<unknown>
-}) {
-  const [open, setOpen] = useState(locked || !set)
-  const [pin, setPin] = useState('')
-  const [again, setAgain] = useState('')
-  const [mismatch, setMismatch] = useState(false)
-  useEffect(() => { if (locked || !set) setOpen(true) }, [locked, set])
-
-  if (!open) {
-    return (
-      <div className="row" style={{ marginTop: 12 }}>
-        <button className="btn sm" disabled={busy} onClick={() => setOpen(true)}>Change PIN</button>
-      </div>
-    )
-  }
-
-  async function submit(e: FormEvent) {
-    e.preventDefault()
-    if (pin !== again) { setMismatch(true); return }
-    setMismatch(false)
-    await onSave(pin)
-    setPin(''); setAgain('')
-    setOpen(false)
-  }
-
-  return (
-    <form onSubmit={submit} style={{ marginTop: 12 }}>
-      {mismatch && <Alert>The two PINs do not match.</Alert>}
-      <div className="row wrap" style={{ alignItems: 'flex-end', gap: 12 }}>
-        <div className="field grow" style={{ marginBottom: 0 }}>
-          <label htmlFor="pin">{set ? 'New PIN' : 'Approve PIN'}</label>
-          <input id="pin" className="input mono" type="password" inputMode="numeric" value={pin}
-            autoComplete="off" placeholder="4 to 8 digits" pattern="[0-9]{4,8}"
-            onChange={(e) => setPin(e.target.value.replace(/\D/g, '').slice(0, 8))} />
-        </div>
-        <div className="field grow" style={{ marginBottom: 0 }}>
-          <label htmlFor="pin2">Repeat it</label>
-          <input id="pin2" className="input mono" type="password" inputMode="numeric" value={again}
-            autoComplete="off" onChange={(e) => setAgain(e.target.value.replace(/\D/g, '').slice(0, 8))} />
-        </div>
-        <button className="btn sm primary" disabled={busy || pin.length < 4}>
-          {busy ? <Spinner /> : 'Save PIN'}
-        </button>
-        {set && !locked && (
-          <button type="button" className="btn sm" disabled={busy} onClick={() => setOpen(false)}>Cancel</button>
-        )}
-      </div>
-      <span className="hint">Digits only. Five wrong PINs on the phone lock approvals until you set a new one here.</span>
-    </form>
-  )
-}

@@ -11,6 +11,7 @@ from .. import community, gitcmd
 from ..access import check_read, check_write, git_dir, load_repo, repo_json
 from ..auth import Actor, audit, current_actor, optional_actor, require_human
 from ..db import get_db, now
+from ..pin import PinHeader, demand as demand_pin
 
 router = APIRouter(prefix="/api/repos", tags=["repos"])
 
@@ -114,7 +115,7 @@ def _summary(conn: sqlite3.Connection, repo: sqlite3.Row,
 
 @router.get("")
 def list_repos(actor: Actor | None = Depends(optional_actor),
-               conn: sqlite3.Connection = Depends(get_db),
+               conn: sqlite3.Connection = Depends(get_db, scope="function"),
                q: str = Query(default=""), scope: str = Query(default="all"),
                topic: str = Query(default="")):
     if scope not in SCOPES:
@@ -140,7 +141,7 @@ def list_repos(actor: Actor | None = Depends(optional_actor),
 
 @router.post("", status_code=201)
 def create_repo(body: CreateRepoBody, actor: Actor = Depends(require_human),
-                conn: sqlite3.Connection = Depends(get_db)):
+                conn: sqlite3.Connection = Depends(get_db, scope="function")):
     owner = conn.execute("SELECT * FROM users WHERE id=?", (actor.user_id,)).fetchone()
     exists = conn.execute("SELECT 1 FROM repos WHERE owner_id=? AND name=?",
                           (actor.user_id, body.name)).fetchone()
@@ -180,7 +181,7 @@ def create_repo(body: CreateRepoBody, actor: Actor = Depends(require_human),
 
 @router.get("/{owner}/{name}")
 def get_repo(owner: str, name: str, actor: Actor | None = Depends(optional_actor),
-             conn: sqlite3.Connection = Depends(get_db)):
+             conn: sqlite3.Connection = Depends(get_db, scope="function")):
     repo = load_repo(conn, owner, name)
     check_read(repo, actor)
     gd = git_dir(repo)
@@ -202,7 +203,7 @@ def get_repo(owner: str, name: str, actor: Actor | None = Depends(optional_actor
 @router.patch("/{owner}/{name}")
 def update_repo(owner: str, name: str, body: UpdateRepoBody,
                 actor: Actor = Depends(current_actor),
-                conn: sqlite3.Connection = Depends(get_db)):
+                conn: sqlite3.Connection = Depends(get_db, scope="function")):
     repo = load_repo(conn, owner, name)
     check_write(repo, actor)
     fields, values = [], []
@@ -237,7 +238,7 @@ def update_repo(owner: str, name: str, body: UpdateRepoBody,
 @router.put("/{owner}/{name}/publish")
 def publish(owner: str, name: str, body: community.PublishBody,
             actor: Actor = Depends(require_human),
-            conn: sqlite3.Connection = Depends(get_db)):
+            conn: sqlite3.Connection = Depends(get_db, scope="function")):
     """List (or delist) this repo under Community Tools.
 
     Its own human-only endpoint rather than a field on the PATCH, like
@@ -262,7 +263,7 @@ def publish(owner: str, name: str, body: community.PublishBody,
 @router.put("/{owner}/{name}/verify-cmd")
 def set_verify_cmd(owner: str, name: str, body: VerifyCmdBody,
                    actor: Actor = Depends(require_human),
-                   conn: sqlite3.Connection = Depends(get_db)):
+                   conn: sqlite3.Connection = Depends(get_db, scope="function")):
     """Set the command that gates this repo's agent runs.
 
     Human-only, and deliberately not part of `UpdateRepoBody`. This is arbitrary
@@ -286,10 +287,13 @@ def set_verify_cmd(owner: str, name: str, body: VerifyCmdBody,
 
 @router.delete("/{owner}/{name}")
 def delete_repo(owner: str, name: str, actor: Actor = Depends(require_human),
-                conn: sqlite3.Connection = Depends(get_db)):
+                conn: sqlite3.Connection = Depends(get_db, scope="function"), offered: str | None = PinHeader):
     repo = load_repo(conn, owner, name)
     if actor.user_id != repo["owner_id"]:
         raise HTTPException(status_code=403, detail="not your repository")
+    # Destructive and unrecoverable, so the PIN as well as the session — asked
+    # only once the repository is known to be this person's to delete.
+    demand_pin(conn, actor, offered)
     gd = git_dir(repo)
     if gd.exists():
         gitcmd.delete_repo(gd)
@@ -300,7 +304,7 @@ def delete_repo(owner: str, name: str, actor: Actor = Depends(require_human),
 
 @router.put("/{owner}/{name}/star")
 def star(owner: str, name: str, actor: Actor = Depends(require_human),
-         conn: sqlite3.Connection = Depends(get_db)):
+         conn: sqlite3.Connection = Depends(get_db, scope="function")):
     repo = load_repo(conn, owner, name)
     check_read(repo, actor)
     conn.execute("INSERT OR IGNORE INTO stars (user_id, repo_id, created_at) VALUES (?,?,?)",
@@ -310,7 +314,7 @@ def star(owner: str, name: str, actor: Actor = Depends(require_human),
 
 @router.delete("/{owner}/{name}/star")
 def unstar(owner: str, name: str, actor: Actor = Depends(require_human),
-           conn: sqlite3.Connection = Depends(get_db)):
+           conn: sqlite3.Connection = Depends(get_db, scope="function")):
     repo = load_repo(conn, owner, name)
     conn.execute("DELETE FROM stars WHERE user_id=? AND repo_id=?",
                  (actor.user_id, repo["id"]))
@@ -332,7 +336,7 @@ def _open(conn: sqlite3.Connection, owner: str, name: str, actor: Actor | None):
 
 @router.get("/{owner}/{name}/branches")
 def list_branches(owner: str, name: str, actor: Actor | None = Depends(optional_actor),
-                  conn: sqlite3.Connection = Depends(get_db)):
+                  conn: sqlite3.Connection = Depends(get_db, scope="function")):
     _, gd = _open(conn, owner, name, actor)
     return {"branches": gitcmd.branches(gd), "tags": gitcmd.tags(gd)}
 
@@ -340,7 +344,7 @@ def list_branches(owner: str, name: str, actor: Actor | None = Depends(optional_
 @router.get("/{owner}/{name}/tree")
 def tree(owner: str, name: str, ref: str = "", path: str = "",
          actor: Actor | None = Depends(optional_actor),
-         conn: sqlite3.Connection = Depends(get_db)):
+         conn: sqlite3.Connection = Depends(get_db, scope="function")):
     repo, gd = _open(conn, owner, name, actor)
     ref = ref or repo["default_branch"]
     if gitcmd.is_empty(gd):
@@ -355,7 +359,7 @@ def tree(owner: str, name: str, ref: str = "", path: str = "",
 @router.get("/{owner}/{name}/tree-meta")
 def tree_meta(owner: str, name: str, ref: str = "", path: str = "",
               actor: Actor | None = Depends(optional_actor),
-              conn: sqlite3.Connection = Depends(get_db)):
+              conn: sqlite3.Connection = Depends(get_db, scope="function")):
     """Latest commit per entry. Split from /tree so the browser paints first."""
     repo, gd = _open(conn, owner, name, actor)
     ref = ref or repo["default_branch"]
@@ -368,7 +372,7 @@ def tree_meta(owner: str, name: str, ref: str = "", path: str = "",
 @router.get("/{owner}/{name}/blob")
 def blob(owner: str, name: str, path: str, ref: str = "",
          actor: Actor | None = Depends(optional_actor),
-         conn: sqlite3.Connection = Depends(get_db)):
+         conn: sqlite3.Connection = Depends(get_db, scope="function")):
     repo, gd = _open(conn, owner, name, actor)
     ref = ref or repo["default_branch"]
     try:
@@ -386,7 +390,7 @@ def blob(owner: str, name: str, path: str, ref: str = "",
 @router.get("/{owner}/{name}/raw")
 def raw(owner: str, name: str, path: str, ref: str = "",
         actor: Actor | None = Depends(optional_actor),
-        conn: sqlite3.Connection = Depends(get_db)):
+        conn: sqlite3.Connection = Depends(get_db, scope="function")):
     repo, gd = _open(conn, owner, name, actor)
     ref = ref or repo["default_branch"]
     try:
@@ -403,7 +407,7 @@ def raw(owner: str, name: str, path: str, ref: str = "",
 @router.get("/{owner}/{name}/readme")
 def readme(owner: str, name: str, ref: str = "",
            actor: Actor | None = Depends(optional_actor),
-           conn: sqlite3.Connection = Depends(get_db)):
+           conn: sqlite3.Connection = Depends(get_db, scope="function")):
     repo, gd = _open(conn, owner, name, actor)
     ref = ref or repo["default_branch"]
     if gitcmd.is_empty(gd):
@@ -423,7 +427,7 @@ def readme(owner: str, name: str, ref: str = "",
 def commits(owner: str, name: str, ref: str = "", path: str = "",
             page: int = Query(default=1, ge=1), per_page: int = Query(default=30, le=100),
             actor: Actor | None = Depends(optional_actor),
-            conn: sqlite3.Connection = Depends(get_db)):
+            conn: sqlite3.Connection = Depends(get_db, scope="function")):
     repo, gd = _open(conn, owner, name, actor)
     ref = ref or repo["default_branch"]
     try:
@@ -437,7 +441,7 @@ def commits(owner: str, name: str, ref: str = "", path: str = "",
 @router.get("/{owner}/{name}/commits/{sha}")
 def commit_detail(owner: str, name: str, sha: str,
                   actor: Actor | None = Depends(optional_actor),
-                  conn: sqlite3.Connection = Depends(get_db)):
+                  conn: sqlite3.Connection = Depends(get_db, scope="function")):
     _, gd = _open(conn, owner, name, actor)
     try:
         return gitcmd.commit(gd, sha)
@@ -448,7 +452,7 @@ def commit_detail(owner: str, name: str, sha: str,
 @router.get("/{owner}/{name}/compare")
 def compare(owner: str, name: str, base: str, head: str,
             actor: Actor | None = Depends(optional_actor),
-            conn: sqlite3.Connection = Depends(get_db)):
+            conn: sqlite3.Connection = Depends(get_db, scope="function")):
     _, gd = _open(conn, owner, name, actor)
     try:
         return gitcmd.diff_refs(gd, base, head)
@@ -459,7 +463,7 @@ def compare(owner: str, name: str, base: str, head: str,
 @router.get("/{owner}/{name}/activity")
 def activity(owner: str, name: str, limit: int = Query(default=50, le=200),
              actor: Actor | None = Depends(optional_actor),
-             conn: sqlite3.Connection = Depends(get_db)):
+             conn: sqlite3.Connection = Depends(get_db, scope="function")):
     repo = load_repo(conn, owner, name)
     check_read(repo, actor)
     rows = conn.execute(

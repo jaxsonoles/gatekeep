@@ -54,7 +54,7 @@ def _row(r: sqlite3.Row) -> dict:
 @router.get("/issues")
 def list_issues(owner: str, name: str, state: str = Query(default="open"),
                 actor: Actor | None = Depends(optional_actor),
-                conn: sqlite3.Connection = Depends(get_db)):
+                conn: sqlite3.Connection = Depends(get_db, scope="function")):
     repo = load_repo(conn, owner, name)
     check_read(repo, actor)
     sql = "SELECT * FROM issues WHERE repo_id = ?"
@@ -75,7 +75,7 @@ def list_issues(owner: str, name: str, state: str = Query(default="open"),
 @retry_on_conflict
 def create_issue(owner: str, name: str, body: IssueBody,
                  actor: Actor = Depends(current_actor),
-                 conn: sqlite3.Connection = Depends(get_db)):
+                 conn: sqlite3.Connection = Depends(get_db, scope="function")):
     repo = load_repo(conn, owner, name)
     if check_participate(repo, actor):
         check_write(repo, actor, "issues:write")
@@ -119,7 +119,7 @@ def create_issue(owner: str, name: str, body: IssueBody,
 @router.get("/issues/{number}")
 def get_issue(owner: str, name: str, number: int,
               actor: Actor | None = Depends(optional_actor),
-              conn: sqlite3.Connection = Depends(get_db)):
+              conn: sqlite3.Connection = Depends(get_db, scope="function")):
     repo = load_repo(conn, owner, name)
     check_read(repo, actor)
     row = conn.execute("SELECT * FROM issues WHERE repo_id=? AND number=?",
@@ -135,7 +135,7 @@ def get_issue(owner: str, name: str, number: int,
 @router.patch("/issues/{number}")
 def patch_issue(owner: str, name: str, number: int, body: IssuePatch,
                 actor: Actor = Depends(current_actor),
-                conn: sqlite3.Connection = Depends(get_db)):
+                conn: sqlite3.Connection = Depends(get_db, scope="function")):
     repo = load_repo(conn, owner, name)
     check_write(repo, actor, "issues:write")
     row = conn.execute("SELECT * FROM issues WHERE repo_id=? AND number=?",
@@ -164,7 +164,7 @@ def patch_issue(owner: str, name: str, number: int, body: IssuePatch,
 @router.post("/issues/{number}/comments", status_code=201)
 def comment(owner: str, name: str, number: int, body: CommentBody,
             actor: Actor = Depends(current_actor),
-            conn: sqlite3.Connection = Depends(get_db)):
+            conn: sqlite3.Connection = Depends(get_db, scope="function")):
     repo = load_repo(conn, owner, name)
     if check_participate(repo, actor):
         check_write(repo, actor, "issues:write")
@@ -193,7 +193,7 @@ def comment(owner: str, name: str, number: int, body: CommentBody,
 @router.get("/pulls")
 def list_pulls(owner: str, name: str, state: str = Query(default="open"),
                actor: Actor | None = Depends(optional_actor),
-               conn: sqlite3.Connection = Depends(get_db)):
+               conn: sqlite3.Connection = Depends(get_db, scope="function")):
     repo = load_repo(conn, owner, name)
     check_read(repo, actor)
     sql = "SELECT * FROM pulls WHERE repo_id = ?"
@@ -216,7 +216,7 @@ def list_pulls(owner: str, name: str, state: str = Query(default="open"),
 @retry_on_conflict
 def create_pull(owner: str, name: str, body: PullBody,
                 actor: Actor = Depends(current_actor),
-                conn: sqlite3.Connection = Depends(get_db)):
+                conn: sqlite3.Connection = Depends(get_db, scope="function")):
     repo = load_repo(conn, owner, name)
     check_write(repo, actor, "pulls:write")
     gd = git_dir(repo)
@@ -236,7 +236,7 @@ def create_pull(owner: str, name: str, body: PullBody,
 @router.get("/pulls/{number}")
 def get_pull(owner: str, name: str, number: int,
              actor: Actor | None = Depends(optional_actor),
-             conn: sqlite3.Connection = Depends(get_db)):
+             conn: sqlite3.Connection = Depends(get_db, scope="function")):
     repo = load_repo(conn, owner, name)
     check_read(repo, actor)
     row = conn.execute("SELECT * FROM pulls WHERE repo_id=? AND number=?",
@@ -255,7 +255,7 @@ def get_pull(owner: str, name: str, number: int,
 @router.post("/pulls/{number}/merge")
 def merge_pull(owner: str, name: str, number: int,
                actor: Actor = Depends(current_actor),
-               conn: sqlite3.Connection = Depends(get_db)):
+               conn: sqlite3.Connection = Depends(get_db, scope="function")):
     repo = load_repo(conn, owner, name)
     check_write(repo, actor)
     row = conn.execute("SELECT * FROM pulls WHERE repo_id=? AND number=?",
@@ -289,7 +289,7 @@ def merge_pull(owner: str, name: str, number: int,
 @router.patch("/pulls/{number}")
 def close_pull(owner: str, name: str, number: int, body: IssuePatch,
                actor: Actor = Depends(current_actor),
-               conn: sqlite3.Connection = Depends(get_db)):
+               conn: sqlite3.Connection = Depends(get_db, scope="function")):
     repo = load_repo(conn, owner, name)
     check_write(repo, actor)
     row = conn.execute("SELECT * FROM pulls WHERE repo_id=? AND number=?",

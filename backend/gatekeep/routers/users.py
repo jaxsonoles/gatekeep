@@ -77,14 +77,14 @@ def _other_admins(conn: sqlite3.Connection, user_id: int) -> int:
 
 @router.get("")
 def list_users(actor: Actor = Depends(require_admin),
-               conn: sqlite3.Connection = Depends(get_db)):
+               conn: sqlite3.Connection = Depends(get_db, scope="function")):
     rows = conn.execute("SELECT * FROM users ORDER BY created_at, id").fetchall()
     return {"users": [_user_json(r) for r in rows]}
 
 
 @router.post("", status_code=201)
 def create_user(body: CreateUserBody, actor: Actor = Depends(require_admin),
-                conn: sqlite3.Connection = Depends(get_db)):
+                conn: sqlite3.Connection = Depends(get_db, scope="function")):
     _not_in_system_auth("creating an account")
     if body.password == config.DEFAULT_PASSWORD:
         raise HTTPException(status_code=400, detail="that is the shipped default password")
@@ -103,14 +103,14 @@ def create_user(body: CreateUserBody, actor: Actor = Depends(require_admin),
 
 @router.get("/{user_id}")
 def get_user(user_id: int, actor: Actor = Depends(require_admin),
-             conn: sqlite3.Connection = Depends(get_db)):
+             conn: sqlite3.Connection = Depends(get_db, scope="function")):
     return _user_json(_load(conn, user_id))
 
 
 @router.patch("/{user_id}")
 def update_user(user_id: int, body: UpdateUserBody,
                 actor: Actor = Depends(require_admin),
-                conn: sqlite3.Connection = Depends(get_db)):
+                conn: sqlite3.Connection = Depends(get_db, scope="function")):
     row = _load(conn, user_id)
     if body.is_admin is not None and body.is_admin != bool(row["is_admin"]):
         _not_in_system_auth("who is an admin")
@@ -137,7 +137,7 @@ def update_user(user_id: int, body: UpdateUserBody,
 @router.post("/{user_id}/password")
 def reset_password(user_id: int, body: ResetPasswordBody,
                    actor: Actor = Depends(require_admin),
-                   conn: sqlite3.Connection = Depends(get_db)):
+                   conn: sqlite3.Connection = Depends(get_db, scope="function")):
     row = _load(conn, user_id)
     _not_in_system_auth("a password")
     if body.password == config.DEFAULT_PASSWORD:
@@ -154,7 +154,7 @@ def reset_password(user_id: int, body: ResetPasswordBody,
 
 @router.post("/{user_id}/disable")
 def disable_user(user_id: int, actor: Actor = Depends(require_admin),
-                 conn: sqlite3.Connection = Depends(get_db)):
+                 conn: sqlite3.Connection = Depends(get_db, scope="function")):
     row = _load(conn, user_id)
     if user_id == actor.user_id:
         raise HTTPException(status_code=400, detail="you cannot disable yourself")
@@ -168,7 +168,7 @@ def disable_user(user_id: int, actor: Actor = Depends(require_admin),
 
 @router.post("/{user_id}/enable")
 def enable_user(user_id: int, actor: Actor = Depends(require_admin),
-                conn: sqlite3.Connection = Depends(get_db)):
+                conn: sqlite3.Connection = Depends(get_db, scope="function")):
     row = _load(conn, user_id)
     conn.execute("UPDATE users SET disabled = 0 WHERE id = ?", (user_id,))
     audit(conn, actor, "user.enable", detail=row["username"])

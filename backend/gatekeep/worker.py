@@ -39,10 +39,49 @@ from typing import Any
 
 from . import (claudecode, config, gitcmd, homecopy, hostaccount, notify, pipeline,
                roles)
-from .db import cursor, now
+from .auth import Actor, audit
+from .db import cursor, now, set_setting, setting
 from .hostaccount import AccountError, HostAccount
 
 TERMINAL = ("succeeded", "failed", "denied", "cancelled")
+
+# The switch under Server. Once an admin has touched it, it wins; until then
+# GATEKEEP_WORKER decides, so a fresh install still boots with the worker off.
+SETTING_ENABLED = "worker.enabled"
+
+
+def enabled(conn: sqlite3.Connection | None = None) -> bool:
+    """Whether a queued run gets executed. Read on every poll, so a flip in the
+    app takes effect within one poll interval and needs no restart."""
+    if conn is None:
+        with cursor() as c:
+            return enabled(c)
+    value = setting(conn, SETTING_ENABLED)
+    if value == "":
+        return config.WORKER_ENABLED
+    return value == "1"
+
+
+def set_enabled(conn: sqlite3.Connection, actor: Actor, on: bool) -> None:
+    set_setting(conn, SETTING_ENABLED, "1" if on else "0")
+    audit(conn, actor, "server.worker", detail="on" if on else "off")
+
+
+def state(conn: sqlite3.Connection) -> dict[str, Any]:
+    """What the Server page shows. Turning the worker off never interrupts a
+    run: the one in flight finishes, and the queue simply waits."""
+    value = setting(conn, SETTING_ENABLED)
+    running = conn.execute(
+        "SELECT id FROM agent_runs WHERE status='running' ORDER BY id LIMIT 1").fetchone()
+    queued = conn.execute(
+        "SELECT COUNT(*) AS n FROM agent_runs WHERE status='queued'").fetchone()["n"]
+    return {
+        "enabled": enabled(conn),
+        "source": "setting" if value else "env",
+        "env_default": config.WORKER_ENABLED,
+        "running_run_id": running["id"] if running else None,
+        "queued": queued,
+    }
 
 # Stripped before the CLI starts: these would switch it off subscription auth.
 BANNED_ENV = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL",
@@ -1059,10 +1098,15 @@ class Worker:
         self._stop.set()
 
     def _loop(self) -> None:
-        print(f"[gatekeep] worker up — {config.AGENT_CLI}, "
+        print(f"[gatekeep] worker thread up — {config.AGENT_CLI}, "
               f"permission-mode {config.PERMISSION_MODE}")
         while not self._stop.is_set():
             try:
+                # Off means: claim nothing. A run already executing is not
+                # interrupted by the switch; only new claims stop.
+                if not enabled():
+                    self._stop.wait(config.WORKER_POLL_SECONDS)
+                    continue
                 run = claim_next()
                 if run is None:
                     self._stop.wait(config.WORKER_POLL_SECONDS)

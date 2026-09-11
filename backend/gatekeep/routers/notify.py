@@ -28,10 +28,6 @@ class EventsBody(BaseModel):
     events: dict[str, bool]
 
 
-class PinBody(BaseModel):
-    pin: str = Field(min_length=4, max_length=8)
-
-
 def _bad(exc: notify.NotifyError) -> HTTPException:
     return HTTPException(status_code=400, detail=str(exc))
 
@@ -42,13 +38,13 @@ def _bad(exc: notify.NotifyError) -> HTTPException:
 
 @router.get("/server/notify")
 def server_notify(actor: Actor = Depends(require_admin),
-                  conn: sqlite3.Connection = Depends(get_db)):
+                  conn: sqlite3.Connection = Depends(get_db, scope="function")):
     return notify.server_json(conn)
 
 
 @router.put("/server/notify")
 def set_server_notify(body: ServerNotifyBody, actor: Actor = Depends(require_admin),
-                      conn: sqlite3.Connection = Depends(get_db)):
+                      conn: sqlite3.Connection = Depends(get_db, scope="function")):
     try:
         if body.bot_token is not None:
             notify.configure_telegram(conn, actor, body.bot_token)
@@ -65,13 +61,13 @@ def set_server_notify(body: ServerNotifyBody, actor: Actor = Depends(require_adm
 
 @router.get("/notify")
 def my_notify(actor: Actor = Depends(require_human),
-              conn: sqlite3.Connection = Depends(get_db)):
+              conn: sqlite3.Connection = Depends(get_db, scope="function")):
     return notify.user_json(conn, actor.user_id)
 
 
 @router.post("/notify/telegram/link")
 def link_telegram(actor: Actor = Depends(require_human),
-                  conn: sqlite3.Connection = Depends(get_db)):
+                  conn: sqlite3.Connection = Depends(get_db, scope="function")):
     try:
         return notify.start_link(conn, actor)
     except notify.NotifyError as exc:
@@ -80,14 +76,14 @@ def link_telegram(actor: Actor = Depends(require_human),
 
 @router.delete("/notify/telegram")
 def unlink_telegram(actor: Actor = Depends(require_human),
-                    conn: sqlite3.Connection = Depends(get_db)):
+                    conn: sqlite3.Connection = Depends(get_db, scope="function")):
     notify.unlink(conn, actor)
     return notify.user_json(conn, actor.user_id)
 
 
 @router.patch("/notify")
 def set_events(body: EventsBody, actor: Actor = Depends(require_human),
-               conn: sqlite3.Connection = Depends(get_db)):
+               conn: sqlite3.Connection = Depends(get_db, scope="function")):
     try:
         notify.set_events(conn, actor, body.events)
     except notify.NotifyError as exc:
@@ -95,26 +91,9 @@ def set_events(body: EventsBody, actor: Actor = Depends(require_human),
     return notify.user_json(conn, actor.user_id)
 
 
-@router.put("/notify/pin")
-def set_pin(body: PinBody, actor: Actor = Depends(require_human),
-            conn: sqlite3.Connection = Depends(get_db)):
-    try:
-        notify.set_pin(conn, actor, body.pin)
-    except notify.NotifyError as exc:
-        raise _bad(exc)
-    return notify.user_json(conn, actor.user_id)
-
-
-@router.delete("/notify/pin")
-def clear_pin(actor: Actor = Depends(require_human),
-              conn: sqlite3.Connection = Depends(get_db)):
-    notify.clear_pin(conn, actor)
-    return notify.user_json(conn, actor.user_id)
-
-
 @router.post("/notify/test", status_code=201)
 def send_test(actor: Actor = Depends(require_human),
-              conn: sqlite3.Connection = Depends(get_db)):
+              conn: sqlite3.Connection = Depends(get_db, scope="function")):
     try:
         return {"id": notify.emit_test(conn, actor)}
     except notify.NotifyError as exc:

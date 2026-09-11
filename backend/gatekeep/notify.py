@@ -29,9 +29,9 @@ import threading
 import time
 from typing import Any
 
-from . import config, telegram
-from .auth import Actor, audit, hash_password, verify_password
-from .db import cursor, now
+from . import config, pin, telegram
+from .auth import Actor, audit
+from .db import cursor, now, set_setting, setting
 
 # What a person may subscribe to. Approval is the one that stops work until
 # somebody acts; the other two are things that have already happened.
@@ -60,19 +60,6 @@ class NotifyError(Exception):
 # --------------------------------------------------------------------------- #
 # instance settings
 # --------------------------------------------------------------------------- #
-
-def setting(conn: sqlite3.Connection, key: str, default: str = "") -> str:
-    row = conn.execute("SELECT value FROM server_settings WHERE key=?", (key,)).fetchone()
-    return row["value"] if row else default
-
-
-def set_setting(conn: sqlite3.Connection, key: str, value: str) -> None:
-    conn.execute(
-        """INSERT INTO server_settings (key, value, updated_at) VALUES (?,?,?)
-           ON CONFLICT(key) DO UPDATE SET value=excluded.value,
-                                         updated_at=excluded.updated_at""",
-        (key, value, now()))
-
 
 def bot_token(conn: sqlite3.Connection) -> str:
     return setting(conn, SETTING_TOKEN)
@@ -207,27 +194,13 @@ def set_events(conn: sqlite3.Connection, actor: Actor, wanted: dict[str, bool]) 
     audit(conn, actor, "notify.events", detail=joined or "none")
 
 
-def set_pin(conn: sqlite3.Connection, actor: Actor, pin: str) -> None:
-    """Setting a PIN also unlocks: the lock exists to make somebody come back to
-    the web, and this is them coming back."""
-    if not (pin.isdigit() and 4 <= len(pin) <= 8):
-        raise NotifyError("a PIN is 4 to 8 digits")
-    channel(conn, actor.user_id)
-    conn.execute(
-        """UPDATE user_notify SET pin_hash=?, pin_failures=0, pin_locked=0, updated_at=?
-           WHERE user_id=?""", (hash_password(pin), now(), actor.user_id))
-    audit(conn, actor, "notify.pin_set")
-
-
-def clear_pin(conn: sqlite3.Connection, actor: Actor) -> None:
-    channel(conn, actor.user_id)
-    conn.execute(
-        """UPDATE user_notify SET pin_hash='', pin_failures=0, pin_locked=0, updated_at=?
-           WHERE user_id=?""", (now(), actor.user_id))
+def retire_approvals(conn: sqlite3.Connection, user_id: int) -> None:
+    """Every Approve button this account has outstanding stops working. Called
+    by pin.py when the PIN is cleared or locks: a button that would only ask
+    for a PIN that no longer opens anything is better gone."""
     conn.execute(
         """UPDATE notify_actions SET used_at=? WHERE user_id=? AND action='approve'
-           AND used_at IS NULL""", (now(), actor.user_id))
-    audit(conn, actor, "notify.pin_clear")
+           AND used_at IS NULL""", (now(), user_id))
 
 
 def user_json(conn: sqlite3.Connection, user_id: int) -> dict[str, Any]:
@@ -243,8 +216,10 @@ def user_json(conn: sqlite3.Connection, user_id: int) -> dict[str, Any]:
         "linked_at": row["linked_at"],
         "link_url": f"https://t.me/{bot}?start={row['link_code']}" if linking and bot else None,
         "events": {e: e in events_of(row) for e in EVENTS},
-        "pin_set": bool(row["pin_hash"]),
-        "pin_locked": bool(row["pin_locked"]),
+        # The account's PIN, not the phone's: the page says whether Approve
+        # will be offered, and points at the PIN page rather than editing it.
+        "pin_set": pin.status(conn, user_id)["set"],
+        "pin_locked": pin.status(conn, user_id)["locked"],
         "has_link": bool(setting(conn, SETTING_BASE_URL)),
     }
 
@@ -362,7 +337,7 @@ def emit(conn: sqlite3.Connection, event: str, run_id: int, note: str = "") -> i
     if event == "approval":
         expires = _in(config.NOTIFY_ACTION_SECONDS)
         actions = ["deny"]
-        if ch["pin_hash"] and not ch["pin_locked"]:
+        if pin.is_usable(conn, run["owner_id"]):
             actions.insert(0, "approve")
         for action in actions:
             conn.execute(
@@ -602,7 +577,7 @@ def _handle_callback(cq: dict[str, Any]) -> None:
             return
         kind, _, tok = data.partition(":")
         action = conn.execute(
-            """SELECT n.*, u.telegram_user_id, u.pin_hash, u.pin_locked
+            """SELECT n.*, u.telegram_user_id
                FROM notify_actions n JOIN user_notify u ON u.user_id = n.user_id
                WHERE n.token=? AND n.used_at IS NULL AND n.expires_at > ?""",
             (tok, now())).fetchone() if tok else None
@@ -631,7 +606,7 @@ def _handle_callback(cq: dict[str, Any]) -> None:
             _answer(token, callback_id, "Denied.")
             return
         # approve: park the action and ask for the PIN
-        if not action["pin_hash"] or action["pin_locked"]:
+        if not pin.is_usable(conn, action["user_id"]):
             _answer(token, callback_id, "Set a PIN in gatekeep first.")
             return
         if not isinstance(chat_id, int):
@@ -677,26 +652,20 @@ def _handle_text(chat: dict[str, Any], sender: dict[str, Any], msg: dict[str, An
         actor = _actor_for(conn, ch["user_id"])
         if actor is None:
             return
-        if ch["pin_locked"] or not verify_password(text, ch["pin_hash"]):
-            failures = ch["pin_failures"] + 1
-            locked = ch["pin_locked"] or failures >= config.NOTIFY_PIN_MAX_FAILURES
-            conn.execute(
-                "UPDATE user_notify SET pin_failures=?, pin_locked=?, updated_at=? WHERE user_id=?",
-                (failures, int(locked), now(), ch["user_id"]))
-            if locked:
-                conn.execute(
-                    """UPDATE notify_actions SET used_at=? WHERE user_id=? AND action='approve'
-                       AND used_at IS NULL""", (now(), ch["user_id"]))
-                audit(conn, actor, "notify.pin_locked", detail="telegram")
-                _delete(token, chat["id"], pending["prompt_message_id"])
-                _reply(token, chat["id"],
-                       "Wrong PIN. Phone approvals are locked until you set a new PIN in gatekeep.")
-            else:
-                _reply(token, chat["id"],
-                       f"Wrong PIN ({failures} of {config.NOTIFY_PIN_MAX_FAILURES}). Reply again.")
+        # The same guess counter as the web: a wrong PIN here is a wrong PIN
+        # there, and the lock that follows holds on both.
+        try:
+            pin.check(conn, actor, text, via="telegram")
+        except pin.Wrong as exc:
+            used = config.PIN_MAX_FAILURES - exc.failures_left
+            _reply(token, chat["id"],
+                   f"Wrong PIN ({used} of {config.PIN_MAX_FAILURES}). Reply again.")
             return
-        conn.execute("UPDATE user_notify SET pin_failures=0, updated_at=? WHERE user_id=?",
-                     (now(), ch["user_id"]))
+        except (pin.Locked, pin.Unset):
+            _delete(token, chat["id"], pending["prompt_message_id"])
+            _reply(token, chat["id"],
+                   "Wrong PIN. Your PIN is locked until you reset it with your password in gatekeep.")
+            return
         from . import runs
         try:
             runs.decide(conn, actor, pending["run_id"], "approve", via="telegram")

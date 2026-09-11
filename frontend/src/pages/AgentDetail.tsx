@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { api, Agent, AgentRole, AgentToken, Repo, Run } from '../lib/api'
+import { usePinGate } from '../lib/pin'
 import { useAsync } from '../lib/useAsync'
 import { fullDate, timeAgo } from '../lib/format'
 import { Alert, Avatar, CopyField, Empty, Icon, Loading, RunBadge, Spinner } from '../components/ui'
@@ -130,13 +131,17 @@ function TokenSection({ agentId, tokens, repos, onMinted, onRevoked }: {
   const [repoId, setRepoId] = useState<string>('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const { withPin } = usePinGate()
 
   async function mint() {
     setBusy(true); setError(null)
     try {
-      const res = await api.post<{ token: string }>(`/api/agents/${agentId}/tokens`, {
-        name, scopes, repo_id: repoId ? Number(repoId) : null,
-      })
+      // A token is authority handed out, so it asks for the PIN as well.
+      const res = await withPin(`Mint a token for this agent with ${scopes.join(', ')}.`, (pin) =>
+        api.post<{ token: string }>(`/api/agents/${agentId}/tokens`, {
+          name, scopes, repo_id: repoId ? Number(repoId) : null,
+        }, { pin }))
+      if (!res) return
       onMinted({ token: res.token, scopes })
       setOpen(false); setName(''); setScopes(['repo:read']); setRepoId('')
     } catch (e: any) {

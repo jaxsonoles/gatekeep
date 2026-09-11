@@ -6,7 +6,7 @@ import sqlite3
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
-from .. import config, hostaccount, roles as rolelib
+from .. import config, hostaccount, pin, roles as rolelib, worker
 from ..auth import (SESSION_COOKIE, Actor, LinkConflict, anonymous_ok_actor,
                     audit, create_session, destroy_session, hash_password,
                     require_human, user_for_account, verify_password)
@@ -90,7 +90,7 @@ def _system_login(conn: sqlite3.Connection, body: LoginBody) -> sqlite3.Row:
 
 @router.post("/login")
 def login(body: LoginBody, response: Response,
-          conn: sqlite3.Connection = Depends(get_db)):
+          conn: sqlite3.Connection = Depends(get_db, scope="function")):
     row = (_system_login if config.system_auth() else _password_login)(conn, body)
     token = create_session(conn, row["id"])
 
@@ -103,7 +103,7 @@ def login(body: LoginBody, response: Response,
 
 @router.post("/logout")
 def logout(request: Request, response: Response,
-           conn: sqlite3.Connection = Depends(get_db)):
+           conn: sqlite3.Connection = Depends(get_db, scope="function")):
     token = request.cookies.get(SESSION_COOKIE)
     if token:
         destroy_session(conn, token)
@@ -113,7 +113,7 @@ def logout(request: Request, response: Response,
 
 @router.post("/password")
 def change_password(body: PasswordBody, actor: Actor = Depends(require_human),
-                    conn: sqlite3.Connection = Depends(get_db)):
+                    conn: sqlite3.Connection = Depends(get_db, scope="function")):
     """Your own password. The current one is required even though you are
     signed in — a session left open on a shared screen must not be enough."""
     if config.system_auth():
@@ -133,7 +133,7 @@ def change_password(body: PasswordBody, actor: Actor = Depends(require_human),
 
 @router.get("/me")
 def me(actor: Actor | None = Depends(anonymous_ok_actor),
-       conn: sqlite3.Connection = Depends(get_db)):
+       conn: sqlite3.Connection = Depends(get_db, scope="function")):
 
     # Before sign-in too: the form has to know whose password it is asking for.
     server = {"auth": config.AUTH_MODE, "host": socket.gethostname()}
@@ -142,5 +142,9 @@ def me(actor: Actor | None = Depends(anonymous_ok_actor),
     row = conn.execute("SELECT * FROM users WHERE id = ?", (actor.user_id,)).fetchone()
     # The header says whether a dispatched run will actually be picked up, so
     # the answer rides along with the session rather than on public /health.
+    # The PIN's state rides along too: a page decides from it whether to ask
+    # for the PIN or send the person to set one, before it makes the request.
     return {"user": _user_json(row) if row else None, "actor": actor.as_json(),
-            "worker": config.WORKER_ENABLED, **server}
+            "worker": worker.enabled(conn),
+            "pin": pin.status(conn, actor.user_id) if actor.kind == "user" else None,
+            **server}

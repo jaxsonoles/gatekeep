@@ -88,12 +88,47 @@ def agent(user):
     return res.json()
 
 
+PIN = "246810"
+PIN_HEADER = {"X-Gatekeep-Pin": PIN}
+
+
+def ensure_pin(client, password: str = "hunter2") -> dict[str, str]:
+    """Leave this account's PIN at PIN and return the header that presents it.
+
+    The database outlives one test, so an earlier test may have changed or
+    locked it: prove the current PIN if it is ours, else fall back to the
+    password, which is what a person would do.
+    """
+    res = client.put("/api/pin", json={"pin": PIN, "current_pin": PIN})
+    if res.status_code != 200:
+        res = client.put("/api/pin", json={"pin": PIN, "password": password})
+    assert res.status_code == 200, res.text
+    return PIN_HEADER
+
+
+def mint(client, agent_id: int, scopes: list[str], repo_id: int | None = None,
+         password: str = "hunter2") -> dict:
+    """Mint a token as this client the way a person does: PIN in hand."""
+    res = client.post(f"/api/agents/{agent_id}/tokens",
+                      json={"scopes": scopes, "repo_id": repo_id},
+                      headers=ensure_pin(client, password))
+    assert res.status_code == 201, res.text
+    return res.json()
+
+
 @pytest.fixture()
-def agent_token(user, agent, repo):
+def pin(user):
+    """The tester's PIN, set, and the header that presents it. Approving a run,
+    minting a token and deleting a repo all ask for it now."""
+    return ensure_pin(user)
+
+
+@pytest.fixture()
+def agent_token(user, agent, repo, pin):
     """Factory: mint a token for the fixture agent with the given scopes."""
     def mint(scopes: list[str], repo_id: int | None = None) -> str:
         res = user.post(f"/api/agents/{agent['id']}/tokens",
-                        json={"scopes": scopes, "repo_id": repo_id})
+                        json={"scopes": scopes, "repo_id": repo_id}, headers=pin)
         assert res.status_code == 201, res.text
         return res.json()["token"]
     return mint

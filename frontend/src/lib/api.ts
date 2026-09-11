@@ -1,27 +1,46 @@
 /** Tiny fetch wrapper. Cookies carry the session, so every call is credentialed. */
 
+/** Why a request that needed the PIN did not go through. The server says which;
+ *  the page decides what to do: send you to set one, ask for it, show how many
+ *  guesses are left, or send you to reset it with your password. */
+export type PinProblem = 'unset' | 'required' | 'wrong' | 'locked'
+
 export class ApiError extends Error {
   status: number
-  constructor(status: number, message: string) {
+  pin?: PinProblem
+  failuresLeft?: number
+  constructor(status: number, message: string, pin?: PinProblem, failuresLeft?: number) {
     super(message)
     this.status = status
+    this.pin = pin
+    this.failuresLeft = failuresLeft
   }
 }
 
-async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const res = await fetch(path, {
-    credentials: 'include',
-    headers: init.body ? { 'content-type': 'application/json' } : undefined,
-    ...init,
-  })
+/** Per-call extras. `pin` rides in a header so the URL and the body stay what
+ *  they were; the server reads it only on the endpoints that ask. */
+export interface ReqOpts { pin?: string }
+
+async function request<T>(path: string, init: RequestInit = {}, opts: ReqOpts = {}): Promise<T> {
+  const headers: Record<string, string> = {}
+  if (init.body) headers['content-type'] = 'application/json'
+  if (opts.pin) headers['X-Gatekeep-Pin'] = opts.pin
+  const res = await fetch(path, { credentials: 'include', ...init, headers })
   if (!res.ok) {
     let detail = res.statusText
+    let pin: PinProblem | undefined
+    let failuresLeft: number | undefined
     try {
       const data = await res.json()
       if (typeof data.detail === 'string') detail = data.detail
       else if (Array.isArray(data.detail)) detail = data.detail.map((d: any) => d.msg).join(', ')
+      else if (data.detail && typeof data.detail === 'object') {
+        detail = data.detail.message ?? detail
+        pin = data.detail.pin
+        failuresLeft = data.detail.failures_left
+      }
     } catch { /* non-JSON error body */ }
-    throw new ApiError(res.status, detail)
+    throw new ApiError(res.status, detail, pin, failuresLeft)
   }
   if (res.status === 204) return undefined as T
   return res.json() as Promise<T>
@@ -29,13 +48,33 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 
 export const api = {
   get: <T>(p: string) => request<T>(p),
-  post: <T>(p: string, body?: unknown) =>
-    request<T>(p, { method: 'POST', body: body === undefined ? undefined : JSON.stringify(body) }),
+  post: <T>(p: string, body?: unknown, opts?: ReqOpts) =>
+    request<T>(p, { method: 'POST', body: body === undefined ? undefined : JSON.stringify(body) }, opts),
   patch: <T>(p: string, body: unknown) =>
     request<T>(p, { method: 'PATCH', body: JSON.stringify(body) }),
-  put: <T>(p: string, body?: unknown) =>
-    request<T>(p, { method: 'PUT', body: body === undefined ? undefined : JSON.stringify(body) }),
-  del: <T>(p: string) => request<T>(p, { method: 'DELETE' }),
+  put: <T>(p: string, body?: unknown, opts?: ReqOpts) =>
+    request<T>(p, { method: 'PUT', body: body === undefined ? undefined : JSON.stringify(body) }, opts),
+  del: <T>(p: string, opts?: ReqOpts) => request<T>(p, { method: 'DELETE' }, opts),
+}
+
+/* ---------- the PIN and the worker switch ---------- */
+
+export interface PinStatus {
+  set: boolean
+  /** Too many wrong guesses, on the web or the phone; only the password resets it. */
+  locked: boolean
+  failures_left: number
+  /** Wrong guesses allowed before it locks (the server's setting). */
+  max: number
+}
+
+export interface WorkerState {
+  enabled: boolean
+  /** 'setting' once an admin has flipped it in the app; 'env' while GATEKEEP_WORKER still decides. */
+  source: 'setting' | 'env'
+  env_default: boolean
+  running_run_id: number | null
+  queued: number
 }
 
 export const qs = (params: Record<string, string | number | undefined>) => {

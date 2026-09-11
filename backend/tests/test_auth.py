@@ -7,6 +7,8 @@ import json
 
 import pytest
 
+from conftest import PIN_HEADER, mint
+
 from gatekeep import config
 from gatekeep.auth import ALL_SCOPES, hash_password, mint_token, verify_password
 from gatekeep.db import cursor
@@ -133,7 +135,11 @@ class TestHumanOnlyControls:
         h = as_agent(agent_token(list(ALL_SCOPES)))
         assert user.get("/api/notify", headers=h).status_code == 403
         assert user.post("/api/notify/telegram/link", headers=h).status_code == 403
-        assert user.put("/api/notify/pin", json={"pin": "1234"}, headers=h).status_code == 403
+        assert user.put("/api/pin", json={"pin": "1234"}, headers=h).status_code == 403
+        assert user.post("/api/pin/clear", json={}, headers=h).status_code == 403
+        assert user.get("/api/pin", headers=h).status_code == 403
+        assert user.put("/api/server/worker", json={"enabled": True},
+                        headers=h).status_code == 403
         assert user.patch("/api/notify", json={"events": {}}, headers=h).status_code == 403
         assert user.get("/api/server/notify", headers=h).status_code == 403
         assert user.put("/api/server/notify", json={"bot_token": "x"},
@@ -284,9 +290,23 @@ class TestVerifyCommandIsOwnerOnlyOnTheWayOut:
         run = user.post("/api/runs", json={
             "agent_id": agent["id"], "repo_id": repo["id"], "task": "x"},
             headers=as_agent(token)).json()
-        approved = user.post(f"/api/runs/{run['id']}/approve").json()
+        approved = user.post(f"/api/runs/{run['id']}/approve", headers=PIN_HEADER).json()
         assert approved["status"] == "queued"
         assert approved["approved_by"] is not None
+
+    def test_approval_asks_for_the_pin(self, user, repo, agent, agent_token, as_agent):
+        """A session alone is not enough to start spending: without the PIN
+        the run stays parked, with a wrong one it stays parked and counts."""
+        token = agent_token(list(ALL_SCOPES))
+        run = user.post("/api/runs", json={
+            "agent_id": agent["id"], "repo_id": repo["id"], "task": "x"},
+            headers=as_agent(token)).json()
+        res = user.post(f"/api/runs/{run['id']}/approve")
+        assert res.status_code == 428 and res.json()["detail"]["pin"] == "required"
+        res = user.post(f"/api/runs/{run['id']}/approve", headers={"X-Gatekeep-Pin": "000000"})
+        assert res.status_code == 403 and res.json()["detail"]["pin"] == "wrong"
+        assert user.get(f"/api/runs/{run['id']}").json()["run"]["status"] == "awaiting_approval"
+        assert user.get("/api/pin").json()["failures_left"] == config.PIN_MAX_FAILURES - 1
 
 
 class TestExposureGuard:
@@ -441,8 +461,7 @@ class TestAccounts:
     def test_disabling_ends_the_session_and_the_tokens(self, user, second_user):
         me = second_user.get("/api/me").json()["user"]
         agent = second_user.post("/api/agents", json={"name": "theirs"}).json()
-        token = second_user.post(f"/api/agents/{agent['id']}/tokens",
-                                 json={"scopes": ["repo:read"]}).json()["token"]
+        token = mint(second_user, agent["id"], ["repo:read"], password="correct horse")["token"]
         assert user.post(f"/api/users/{me['id']}/disable").status_code == 200
 
         assert second_user.get("/api/me").json()["user"] is None

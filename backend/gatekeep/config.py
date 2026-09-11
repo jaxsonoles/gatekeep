@@ -227,8 +227,15 @@ NOTIFY_RETRY_SECONDS = int(os.environ.get("GATEKEEP_NOTIFY_RETRY", "3600"))
 NOTIFY_ACTION_SECONDS = int(os.environ.get("GATEKEEP_NOTIFY_ACTION_TTL", str(24 * 3600)))
 # How long a tapped Approve waits for its PIN.
 NOTIFY_PIN_SECONDS = int(os.environ.get("GATEKEEP_NOTIFY_PIN_TTL", "300"))
-# Wrong PINs before phone approvals lock until a new PIN is set on the web.
-NOTIFY_PIN_MAX_FAILURES = int(os.environ.get("GATEKEEP_NOTIFY_PIN_FAILURES", "5"))
+
+# --------------------------------------------------------------------------- #
+# the PIN
+# --------------------------------------------------------------------------- #
+# Wrong PINs, on the web and the phone together, before the PIN locks and only
+# the account password can set a new one. The old name is still read: it was
+# the phone's setting before the PIN became the account's.
+PIN_MAX_FAILURES = int(os.environ.get(
+    "GATEKEEP_PIN_MAX_FAILURES", os.environ.get("GATEKEEP_NOTIFY_PIN_FAILURES", "5")))
 
 
 def host_is_loopback(host: str | None = None) -> bool:
