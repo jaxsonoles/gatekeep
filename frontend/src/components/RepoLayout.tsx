@@ -40,15 +40,11 @@ export function RepoLayout() {
   const { data, error, loading, reload } =
     useAsync(() => api.get<Repo>(`/api/repos/${owner}/${name}`), [owner, name])
 
-  // Before the repo loads there are no tabs to draw, so the bar says which repo
-  // is on its way instead.
-  const crumb = <><span>{owner}</span><span className="sep">/</span><b>{name}</b></>
-
-  if (loading) return <><TopBar context={crumb} /><Loading /></>
+  if (loading) return <><TopBar /><Loading /></>
   if (error || !data) {
     return (
       <>
-        <TopBar context={crumb} />
+        <TopBar />
         <div className="page page-narrow"><Alert>{error ?? 'Repository not found'}</Alert></div>
       </>
     )
@@ -68,10 +64,10 @@ export function RepoLayout() {
   const withRef = (path: string) =>
     ref === data.default_branch ? path : `${path}?ref=${encodeURIComponent(ref)}`
 
-  // The rail is capped by the width of the bar, so the tabs a visitor reads —
-  // the repo's own contents — stay in it and the rest lives one click away.
-  // The trigger wears the active section's own icon while you are inside it,
-  // which is how a page behind the menu still says where you are.
+  // The tabs a visitor reads — the repo's own contents — stay in the rail and
+  // the rest lives one click away. The trigger wears the active section's own
+  // icon while you are inside it, which is how a page behind the menu still
+  // says where you are.
   const more: MoreTab[] = [
     { slug: 'branches', icon: 'branch', label: 'Branches', to: `${base}/branches`,
       count: data.branches?.length ?? 0 },
@@ -98,9 +94,41 @@ export function RepoLayout() {
 
   return (
     <div className="shell">
-      <TopBar tabs={
+      <TopBar />
+
+      <div className="repo-head">
+        <div className="repo-head-inner">
+          <div className="grow" style={{ minWidth: 0 }}>
+            <div className="row wrap">
+              <h1 className="repo-title">
+                <Icon name={data.is_private ? 'lock' : 'repo'} />
+                <span className="owner">{data.owner}</span>
+                <span className="slash">/</span>
+                <NavLink to={base}>{data.name}</NavLink>
+              </h1>
+              <span className="badge plain">{data.is_private ? 'Private' : 'Internal'}</span>
+              {data.agent_approval && (
+                <span className="badge amber" title="Agent runs against this repo wait for your approval">
+                  <Icon name="shield" /> approval gate
+                </span>
+              )}
+              {!data.agent_write && (
+                <span className="badge plain" title="Agent tokens cannot push here">
+                  agent writes off
+                </span>
+              )}
+            </div>
+            {data.description && <p className="repo-desc">{data.description}</p>}
+          </div>
+          <div className="repo-stats">
+            <span><Icon name="commit" size={14} /> {data.commit_count ?? 0} commits</span>
+            <span><Icon name="branch" size={14} /> {data.branches?.length ?? 0} branches</span>
+            <span>{bytes(data.size_bytes)}</span>
+          </div>
+        </div>
+
         <div className="rail-wrap">
-          <nav className="rail inbar">
+          <nav className="rail">
             <NavLink to={base} end><Icon name="code" /> Code</NavLink>
             <NavLink to={withRef(`${base}/commits`)}><Icon name="history" /> Commits</NavLink>
             <NavLink to={`${base}/issues`}>
@@ -134,39 +162,6 @@ export function RepoLayout() {
             ))}
           </Dropdown>
         </div>
-      } />
-
-      <div className="repo-head">
-        <div className="repo-head-inner">
-          <div className="grow" style={{ minWidth: 0 }}>
-            <div className="row wrap">
-              <h1 className="repo-title">
-                <Icon name={data.is_private ? 'lock' : 'repo'} />
-                <span className="owner">{data.owner}</span>
-                <span className="slash">/</span>
-                <NavLink to={base}>{data.name}</NavLink>
-              </h1>
-              <span className="badge plain">{data.is_private ? 'Private' : 'Internal'}</span>
-              {data.agent_approval && (
-                <span className="badge amber" title="Agent runs against this repo wait for your approval">
-                  <Icon name="shield" /> approval gate
-                </span>
-              )}
-              {!data.agent_write && (
-                <span className="badge plain" title="Agent tokens cannot push here">
-                  agent writes off
-                </span>
-              )}
-            </div>
-            {data.description && <p className="repo-desc">{data.description}</p>}
-          </div>
-          <div className="repo-stats">
-            <span><Icon name="commit" size={14} /> {data.commit_count ?? 0} commits</span>
-            <span><Icon name="branch" size={14} /> {data.branches?.length ?? 0} branches</span>
-            <span>{bytes(data.size_bytes)}</span>
-          </div>
-        </div>
-
       </div>
 
       <div className="repo-layout">

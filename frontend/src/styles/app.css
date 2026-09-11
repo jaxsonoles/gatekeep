@@ -286,12 +286,6 @@ button, input, select, textarea { font: inherit; color: inherit; }
 }
 .wordmark .mark svg { width: 100%; height: 100%; }
 
-/* owner / repo beside the mark, on repo pages. */
-.topbar .context { display: flex; align-items: center; gap: 6px; font-size: 16px; min-width: 0; margin-left: -6px; }
-.topbar .context a { color: var(--fg); white-space: nowrap; }
-.topbar .context a:hover { text-decoration: underline; }
-.topbar .context .sep { color: var(--fg-muted); }
-.topbar .context b { font-weight: 600; }
 .topbar .spacer { flex: 1; }
 
 .searchbox {
@@ -353,19 +347,17 @@ button, input, select, textarea { font: inherit; color: inherit; }
 }
 @media (max-width: 1180px) {
   .topbar .worker-state { display: none; }
-  /* Only on a repo page — the sibling combinator matches nothing without the
-     repo rail — where the tabs are worth more than a box that searches
-     something else. */
-  .topbar .rail-wrap ~ .searchbox { display: none; }
 }
-/* The overflow menu sits beside the rail rather than in it: the rail is a
-   scroll container, and a scroll container clips the panel that drops out of
-   it. The trigger still wears the tab's clothes — same height, same active
-   mark — so a section hiding behind it reads as the section you are in. */
+/* The repo's tab row, under its head. The overflow menu sits beside the rail
+   rather than in it: the rail is a scroll container, and a scroll container
+   clips the panel that drops out of it. The trigger still wears the tab's
+   clothes — same height, same active mark — so a section hiding behind it
+   reads as the section you are in. */
 .rail-wrap {
-  display: flex; align-items: stretch; gap: 4px;
-  flex: 0 1 auto; min-width: 0; align-self: stretch;
+  display: flex; align-items: stretch; gap: 8px;
+  width: 100%; max-width: 1280px; margin: 0 auto; padding: 0 24px;
 }
+.rail-wrap .rail { width: auto; max-width: none; margin: 0; padding: 0; flex: 0 1 auto; min-width: 0; }
 .rail-wrap .more {
   display: flex; align-items: center; gap: 8px; height: 100%;
   padding: 0 8px; background: none; border: 0;
@@ -410,7 +402,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 /* ---------- repo header ---------- */
 .repo-head { background: var(--canvas-inset); border-bottom: 1px solid var(--border); }
 .repo-head-inner {
-  width: 100%; max-width: 1280px; margin: 0 auto; padding: 16px 32px;
+  width: 100%; max-width: 1280px; margin: 0 auto; padding: 16px 32px 8px;
   display: flex; align-items: flex-start; gap: 16px; flex-wrap: wrap;
 }
 .repo-title { display: flex; align-items: center; gap: 8px; font-size: 20px; font-weight: 400; margin: 0; line-height: 1.25; }
@@ -934,14 +926,12 @@ pre.codeblock {
 @media (max-width: 900px) {
   .grid-2, .review-grid { grid-template-columns: 1fr; }
   .topbar, .repo-head-inner, .repo-layout, .page { padding-left: 16px; padding-right: 16px; }
-  .rail { padding-left: 8px; padding-right: 8px; }
+  .rail, .rail-wrap { padding-left: 8px; padding-right: 8px; }
+  .rail-wrap .rail { padding: 0; }
   .searchbox { min-width: 0; }
-  /* Same trade as the search box one breakpoint up: on a repo page the tab row
-     is what the bar is for, so the control that is about some other repo goes. */
-  .topbar .rail-wrap ~ .btn { display: none; }
 }
 @media (max-width: 760px) {
-  .searchbox, .worker-state, .topbar .context { display: none; }
+  .searchbox, .worker-state { display: none; }
 }
 
 /* ---------- highlight.js ---------- */
