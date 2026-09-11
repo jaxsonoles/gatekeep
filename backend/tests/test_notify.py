@@ -8,16 +8,20 @@ import pytest
 from gatekeep import config, notify, worker
 from gatekeep.db import cursor
 
+from conftest import PIN, PIN_HEADER
 from faketelegram import (BOT_USERNAME, GOOD_TOKEN, FakeTelegram, callback,
                           private_message)
 
 
 @pytest.fixture(autouse=True)
 def fresh_instance(client):
-    """The database outlives one test. The bot, every link and every queued
-    message are instance state, so each test starts with none of them."""
+    """The database outlives one test. The bot, every link, every queued
+    message and the PIN are instance state, so each test starts with none of
+    them — the `pin` fixture (via agent_token) sets the PIN back where a test
+    needs one."""
     with cursor() as conn:
-        for table in ("notify_actions", "notifications", "user_notify", "server_settings"):
+        for table in ("notify_actions", "notifications", "user_notify", "user_pin",
+                      "server_settings"):
             conn.execute(f"DELETE FROM {table}")
     yield
 
@@ -223,23 +227,29 @@ class TestWhatIsSent:
         assert "Add dark mode toggle" in sent["text"]
         assert "budget $" in sent["text"]
         assert sent["parse_mode"] == "HTML"
-        assert _buttons(sent) == ["Deny", "Open in gatekeep"]
+        assert _buttons(sent) == ["Approve", "Deny", "Open in gatekeep"]
         assert sent["reply_markup"]["inline_keyboard"][-1][0]["url"] == \
             f"https://forge.example.ts.net/runs/{run['id']}"
 
     def test_approve_appears_only_once_a_pin_is_set(
             self, linked, bot, repo, agent, agent_token, as_agent):
-        assert linked.put("/api/notify/pin", json={"pin": "246810"}).json()["pin_set"]
-        _gated_run(linked, repo, agent, agent_token, as_agent)
+        """Minting the token needs the PIN, so it is minted first and the PIN
+        cleared before the run is opened: no PIN, no Approve."""
+        token = agent_token(["repo:read", "runs:write"])
+        assert linked.post("/api/pin/clear", json={"current_pin": PIN}).json()["set"] is False
+        res = linked.post("/api/runs", json={"agent_id": agent["id"], "repo_id": repo["id"],
+                                             "task": "Add dark mode toggle"},
+                          headers=as_agent(token))
+        assert res.status_code == 201, res.text
         notify.deliver()
-        assert _buttons(bot.last()) == ["Approve", "Deny", "Open in gatekeep"]
+        assert _buttons(bot.last()) == ["Deny", "Open in gatekeep"]
 
     def test_no_link_address_means_no_link(
             self, linked, bot, repo, agent, agent_token, as_agent):
         linked.put("/api/server/notify", json={"base_url": ""})
         _gated_run(linked, repo, agent, agent_token, as_agent)
         notify.deliver()
-        assert _buttons(bot.last()) == ["Deny"]
+        assert _buttons(bot.last()) == ["Approve", "Deny"]
 
     def test_an_event_switched_off_sends_nothing(
             self, linked, bot, repo, agent, agent_token, as_agent):
@@ -366,7 +376,7 @@ class TestDenyFromThePhone:
     def test_a_decision_on_the_web_retires_the_buttons(
             self, linked, bot, repo, agent, agent_token, as_agent):
         run, sent = self._request(linked, bot, repo, agent, agent_token, as_agent)
-        assert linked.post(f"/api/runs/{run['id']}/approve").status_code == 200
+        assert linked.post(f"/api/runs/{run['id']}/approve", headers=PIN_HEADER).status_code == 200
         notify.deliver()
         edit = bot.last("editMessageText")
         assert "Approved by tester" in edit["text"]
@@ -390,8 +400,8 @@ class TestDenyFromThePhone:
 class TestApproveNeedsThePin:
     @pytest.fixture()
     def request_(self, linked, bot, repo, agent, agent_token, as_agent):
-        assert linked.put("/api/notify/pin", json={"pin": "246810"}).status_code == 200
         run = _gated_run(linked, repo, agent, agent_token, as_agent)
+        assert linked.get("/api/pin").json()["set"], "agent_token set the PIN"
         notify.deliver()
         sent = bot.last()
         bot.push(callback(_tap(bot, sent, "Approve")))
@@ -431,7 +441,7 @@ class TestApproveNeedsThePin:
         assert linked.get(f"/api/runs/{request_['id']}").json()["run"]["status"] == "awaiting_approval"
 
     def test_five_wrong_pins_lock_phone_approvals(self, request_, linked, bot, monkeypatch):
-        for _ in range(config.NOTIFY_PIN_MAX_FAILURES):
+        for _ in range(config.PIN_MAX_FAILURES):
             bot.push(private_message("000000"))
             notify.poll_once()
         assert "locked" in bot.last()["text"]
@@ -442,12 +452,18 @@ class TestApproveNeedsThePin:
         notify.poll_once()
         assert linked.get(f"/api/runs/{request_['id']}").json()["run"]["status"] == "awaiting_approval"
         audit = linked.get("/api/audit").json()["events"]
-        assert any(e["action"] == "notify.pin_locked" for e in audit)
+        assert any(e["action"] == "pin.locked" and e["detail"] == "telegram" for e in audit)
+        # And the web is locked by the same count: the lock is the account's.
+        res = linked.post(f"/api/runs/{request_['id']}/approve", headers=PIN_HEADER)
+        assert res.status_code == 423
 
     def test_a_new_pin_on_the_web_unlocks(self, request_, linked, bot):
+        """Locked means the PIN is no proof of anything; only the password is."""
         with cursor() as conn:
-            conn.execute("UPDATE user_notify SET pin_locked=1, pin_failures=5")
-        assert linked.put("/api/notify/pin", json={"pin": "1357"}).json()["pin_locked"] is False
+            conn.execute("UPDATE user_pin SET locked=1, failures=5")
+        assert linked.put("/api/pin", json={"pin": "1357", "current_pin": PIN}).status_code == 403
+        assert linked.put("/api/pin", json={"pin": "1357", "password": "hunter2"}).json()["locked"] is False
+        assert linked.get("/api/notify").json()["pin_locked"] is False
 
     def test_the_pin_prompt_expires(self, request_, linked, bot):
         with cursor() as conn:
@@ -457,19 +473,16 @@ class TestApproveNeedsThePin:
         assert "Nothing is waiting" in bot.last()["text"]
         assert linked.get(f"/api/runs/{request_['id']}").json()["run"]["status"] == "awaiting_approval"
 
-    def test_a_pin_is_digits(self, linked):
-        assert linked.put("/api/notify/pin", json={"pin": "abcd"}).status_code == 400
-        assert linked.put("/api/notify/pin", json={"pin": "12345678"}).status_code == 200
-
-    def test_the_pin_never_comes_back_out(self, linked):
-        linked.put("/api/notify/pin", json={"pin": "246810"})
-        for path in ("/api/notify", "/api/audit", "/api/me"):
-            assert "246810" not in linked.get(path).text
+    def test_the_pin_never_comes_back_out(self, linked, pin):
+        for path in ("/api/notify", "/api/audit", "/api/me", "/api/pin"):
+            assert PIN not in linked.get(path).text
 
     def test_removing_the_pin_removes_approve(self, linked, bot, repo, agent, agent_token, as_agent):
-        linked.put("/api/notify/pin", json={"pin": "246810"})
-        assert linked.delete("/api/notify/pin").json()["pin_set"] is False
-        _gated_run(linked, repo, agent, agent_token, as_agent)
+        token = agent_token(["repo:read", "runs:write"])
+        assert linked.post("/api/pin/clear", json={"current_pin": PIN}).json()["set"] is False
+        res = linked.post("/api/runs", json={"agent_id": agent["id"], "repo_id": repo["id"],
+                                             "task": "x"}, headers=as_agent(token))
+        assert res.status_code == 201, res.text
         notify.deliver()
         assert "Approve" not in _buttons(bot.last())
 
@@ -477,7 +490,7 @@ class TestApproveNeedsThePin:
             self, request_, linked, bot):
         """The web decision settles every button, the PIN challenge included:
         the phone sees the decision on the message and the PIN goes nowhere."""
-        linked.post(f"/api/runs/{request_['id']}/approve")
+        linked.post(f"/api/runs/{request_['id']}/approve", headers=PIN_HEADER)
         notify.deliver()
         assert "Approved by tester" in bot.last("editMessageText")["text"]
         bot.push(private_message("246810"))

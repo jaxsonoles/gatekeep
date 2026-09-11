@@ -56,7 +56,7 @@ def _jobs(account: HostAccount) -> dict:
 
 @router.get("")
 def get_status(fresh: bool = False, actor: Actor = Depends(require_human),
-               conn: sqlite3.Connection = Depends(get_db)):
+               conn: sqlite3.Connection = Depends(get_db, scope="function")):
     account = _account(actor, conn)
     if account is None:
         return {"auth": config.AUTH_MODE, "account": None, "can_act": False,
@@ -72,7 +72,7 @@ def get_status(fresh: bool = False, actor: Actor = Depends(require_human),
 
 @router.post("/install")
 def install(actor: Actor = Depends(require_human),
-            conn: sqlite3.Connection = Depends(get_db)):
+            conn: sqlite3.Connection = Depends(get_db, scope="function")):
     account = _changeable(actor, conn)
     started = claudecode.start_install(account)
     audit(conn, actor, "claude.install", detail=f"as {account.name}")
@@ -81,7 +81,7 @@ def install(actor: Actor = Depends(require_human),
 
 @router.post("/login")
 def login(actor: Actor = Depends(require_human),
-          conn: sqlite3.Connection = Depends(get_db)):
+          conn: sqlite3.Connection = Depends(get_db, scope="function")):
     account = _changeable(actor, conn)
     started = claudecode.start_login(account)
     audit(conn, actor, "claude.login_start", detail=f"as {account.name}")
@@ -90,7 +90,7 @@ def login(actor: Actor = Depends(require_human),
 
 @router.post("/login/code")
 def login_code(body: CodeBody, actor: Actor = Depends(require_human),
-               conn: sqlite3.Connection = Depends(get_db)):
+               conn: sqlite3.Connection = Depends(get_db, scope="function")):
     account = _changeable(actor, conn)
     code = body.code.strip()
     if not claudecode.CODE_RE.match(code):
@@ -105,7 +105,7 @@ def login_code(body: CodeBody, actor: Actor = Depends(require_human),
 
 @router.post("/{kind}/cancel")
 def cancel(kind: str, actor: Actor = Depends(require_human),
-           conn: sqlite3.Connection = Depends(get_db)):
+           conn: sqlite3.Connection = Depends(get_db, scope="function")):
     if kind not in ("install", "login"):
         raise HTTPException(status_code=404, detail="no such job")
     account = _changeable(actor, conn)

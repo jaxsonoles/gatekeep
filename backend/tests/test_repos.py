@@ -3,6 +3,8 @@ import base64
 
 import pytest
 
+from conftest import mint
+
 
 class TestRepoBasics:
     def test_create_seeds_a_readme(self, user, repo):
@@ -70,9 +72,7 @@ class TestVisibility:
 
     def test_token_without_repo_read_cannot_read_a_private_repo(
             self, user, private_repo, agent, as_agent):
-        res = user.post(f"/api/agents/{agent['id']}/tokens",
-                        json={"scopes": ["runs:write"]})
-        token = res.json()["token"]
+        token = mint(user, agent["id"], ["runs:write"])["token"]
         user.post("/api/logout")
         got = user.get(f"/api/repos/{private_repo['full_name']}",
                        headers=as_agent(token))
@@ -131,8 +131,7 @@ class TestGitHttp:
 
     def test_agent_token_works_as_the_password(self, client, user, repo,
                                                agent, as_agent):
-        token = user.post(f"/api/agents/{agent['id']}/tokens",
-                          json={"scopes": ["repo:read", "repo:write"]}).json()["token"]
+        token = mint(user, agent["id"], ["repo:read", "repo:write"])["token"]
         user.post("/api/logout")
         res = client.get(f"/git/{repo['full_name']}/info/refs",
                          params={"service": "git-receive-pack"},
@@ -140,8 +139,7 @@ class TestGitHttp:
         assert res.status_code == 200
 
     def test_token_without_repo_write_cannot_push(self, client, user, repo, agent):
-        token = user.post(f"/api/agents/{agent['id']}/tokens",
-                          json={"scopes": ["repo:read"]}).json()["token"]
+        token = mint(user, agent["id"], ["repo:read"])["token"]
         user.post("/api/logout")
         res = client.get(f"/git/{repo['full_name']}/info/refs",
                          params={"service": "git-receive-pack"},
@@ -151,8 +149,7 @@ class TestGitHttp:
     def test_agent_writes_disabled_on_the_repo_blocks_the_push(
             self, client, user, repo, agent):
         user.patch(f"/api/repos/{repo['full_name']}", json={"agent_write": False})
-        token = user.post(f"/api/agents/{agent['id']}/tokens",
-                          json={"scopes": ["repo:read", "repo:write"]}).json()["token"]
+        token = mint(user, agent["id"], ["repo:read", "repo:write"])["token"]
         user.post("/api/logout")
         res = client.get(f"/git/{repo['full_name']}/info/refs",
                          params={"service": "git-receive-pack"},
@@ -238,8 +235,7 @@ class TestInternalRepos:
         """A token minted before a neighbour's repo existed must not have
         grown to cover it (rules 1 and 3)."""
         agent = second_user.post("/api/agents", json={"name": "theirs"}).json()
-        token = second_user.post(f"/api/agents/{agent['id']}/tokens",
-                                 json={"scopes": ["repo:read"]}).json()["token"]
+        token = mint(second_user, agent["id"], ["repo:read"], password="correct horse")["token"]
         h = {"Authorization": f"Bearer {token}"}
         assert user.get(f"/api/repos/{repo['full_name']}", headers=h).status_code == 404
         assert user.post(f"/api/repos/{repo['full_name']}/issues", headers=h,
@@ -258,8 +254,7 @@ class TestInternalRepos:
     def test_another_accounts_agent_cannot_clone_an_internal_repo(
             self, client, user, second_user, repo):
         agent = second_user.post("/api/agents", json={"name": "cloner"}).json()
-        token = second_user.post(f"/api/agents/{agent['id']}/tokens",
-                                 json={"scopes": ["repo:read"]}).json()["token"]
+        token = mint(second_user, agent["id"], ["repo:read"], password="correct horse")["token"]
         user.post("/api/logout")
         raw = base64.b64encode(f"x:{token}".encode()).decode()
         res = client.get(f"/git/{repo['full_name']}/info/refs",

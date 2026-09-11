@@ -138,7 +138,7 @@ def _ref_snapshot(gd: Path) -> dict[str, str]:
 
 @router.get("/{owner}/{name}/info/refs")
 def info_refs(owner: str, name: str, request: Request, service: str = "",
-              conn: sqlite3.Connection = Depends(get_db)):
+              conn: sqlite3.Connection = Depends(get_db, scope="function")):
     if service not in SERVICES:
         raise HTTPException(status_code=400,
                             detail="only the smart protocol is supported")
@@ -212,11 +212,11 @@ async def _rpc(service: str, owner: str, name: str, request: Request,
 
 @router.post("/{owner}/{name}/git-upload-pack")
 async def upload_pack(owner: str, name: str, request: Request,
-                      conn: sqlite3.Connection = Depends(get_db)):
+                      conn: sqlite3.Connection = Depends(get_db, scope="function")):
     return await _rpc("git-upload-pack", owner, name, request, conn)
 
 
 @router.post("/{owner}/{name}/git-receive-pack")
 async def receive_pack(owner: str, name: str, request: Request,
-                       conn: sqlite3.Connection = Depends(get_db)):
+                       conn: sqlite3.Connection = Depends(get_db, scope="function")):
     return await _rpc("git-receive-pack", owner, name, request, conn)

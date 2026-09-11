@@ -1,11 +1,42 @@
 import { FormEvent, useState } from 'react'
-import { useLocation, useNavigate } from 'react-router-dom'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { api } from '../lib/api'
 import { useSession } from '../lib/session'
 import { safeNext } from '../lib/next'
-import { Alert, Avatar, Spinner } from '../components/ui'
+import { Alert, Avatar, Icon, Spinner } from '../components/ui'
 import { ClaudeConnect } from '../components/ClaudeConnect'
 import { PhoneNotify } from '../components/PhoneNotify'
+
+/** The PIN's standing, and the way to the page that manages it. The page is
+ *  its own route because an action that finds no PIN sends you there and back. */
+function PinPanel() {
+  const { pin } = useSession()
+  return (
+    <div className="panel">
+      <div className="panel-head">
+        <Icon name="lock" /> <b>PIN</b>
+        <span className="grow" />
+        {pin.set
+          ? pin.locked
+            ? <span className="badge red">Locked</span>
+            : <span className="badge green"><Icon name="check" /> Set</span>
+          : <span className="badge amber">Not set</span>}
+      </div>
+      <div className="panel-body">
+        <p style={{ margin: '0 0 12px' }}>
+          {pin.locked
+            ? 'Locked after too many wrong guesses. Nothing that asks for the PIN can go ahead until you reset it with your password.'
+            : pin.set
+              ? 'Asked for on top of your session when you approve a run, mint a token, delete a repository, or approve from your phone.'
+              : 'Approving a run, minting a token and deleting a repository ask for a PIN as well as your session. Set one now, or you will be sent here the first time you need it.'}
+        </p>
+        <Link className={`btn sm${pin.set && !pin.locked ? '' : ' primary'}`} to="/account/pin">
+          {pin.locked ? 'Reset PIN' : pin.set ? 'Change or remove PIN' : 'Set a PIN'}
+        </Link>
+      </div>
+    </div>
+  )
+}
 
 export function AccountPage() {
   const { user, refresh, auth, host } = useSession()
@@ -96,6 +127,8 @@ export function AccountPage() {
       </form>
       )}
 
+      <div style={{ height: 16 }} />
+      <PinPanel />
       <div style={{ height: 16 }} />
       <ClaudeConnect />
       <div style={{ height: 16 }} />

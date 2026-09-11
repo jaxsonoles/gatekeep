@@ -121,7 +121,7 @@ def _own_column(conn: sqlite3.Connection, board_id: int, column_id: int) -> sqli
 
 @router.get("")
 def get_board(owner: str, name: str, actor: Actor | None = Depends(optional_actor),
-              conn: sqlite3.Connection = Depends(get_db)):
+              conn: sqlite3.Connection = Depends(get_db, scope="function")):
     repo = load_repo(conn, owner, name)
     check_read(repo, actor)
     board = ensure_board(conn, repo["id"])
@@ -155,7 +155,7 @@ def get_board(owner: str, name: str, actor: Actor | None = Depends(optional_acto
 @router.post("/cards", status_code=201)
 def create_card(owner: str, name: str, body: CardBody,
                 actor: Actor = Depends(current_actor),
-                conn: sqlite3.Connection = Depends(get_db)):
+                conn: sqlite3.Connection = Depends(get_db, scope="function")):
     repo = load_repo(conn, owner, name)
     check_write(repo, actor, "board:write")
     board = ensure_board(conn, repo["id"])
@@ -188,7 +188,7 @@ def create_card(owner: str, name: str, body: CardBody,
 @router.patch("/cards/{number}")
 def patch_card(owner: str, name: str, number: int, body: CardPatch,
                actor: Actor = Depends(current_actor),
-               conn: sqlite3.Connection = Depends(get_db)):
+               conn: sqlite3.Connection = Depends(get_db, scope="function")):
     repo = load_repo(conn, owner, name)
     check_write(repo, actor, "board:write")
     board = ensure_board(conn, repo["id"])
@@ -218,7 +218,7 @@ def patch_card(owner: str, name: str, number: int, body: CardPatch,
 @router.post("/cards/{number}/move")
 def move_card(owner: str, name: str, number: int, body: MoveBody,
               actor: Actor = Depends(current_actor),
-              conn: sqlite3.Connection = Depends(get_db)):
+              conn: sqlite3.Connection = Depends(get_db, scope="function")):
     repo = load_repo(conn, owner, name)
     check_write(repo, actor, "board:write")
     board = ensure_board(conn, repo["id"])
@@ -274,7 +274,7 @@ def move_card(owner: str, name: str, number: int, body: MoveBody,
 @router.delete("/cards/{number}")
 def delete_card(owner: str, name: str, number: int,
                 actor: Actor = Depends(current_actor),
-                conn: sqlite3.Connection = Depends(get_db)):
+                conn: sqlite3.Connection = Depends(get_db, scope="function")):
     repo = load_repo(conn, owner, name)
     check_write(repo, actor, "board:write")
     board = ensure_board(conn, repo["id"])
@@ -291,7 +291,7 @@ def delete_card(owner: str, name: str, number: int,
 @router.post("/columns", status_code=201)
 def create_column(owner: str, name: str, body: ColumnBody,
                   actor: Actor = Depends(current_actor),
-                  conn: sqlite3.Connection = Depends(get_db)):
+                  conn: sqlite3.Connection = Depends(get_db, scope="function")):
     repo = load_repo(conn, owner, name)
     check_write(repo, actor, "board:write")
     board = ensure_board(conn, repo["id"])
@@ -308,7 +308,7 @@ def create_column(owner: str, name: str, body: ColumnBody,
 @router.patch("/columns/{column_id}")
 def patch_column(owner: str, name: str, column_id: int, body: ColumnPatch,
                  actor: Actor = Depends(current_actor),
-                 conn: sqlite3.Connection = Depends(get_db)):
+                 conn: sqlite3.Connection = Depends(get_db, scope="function")):
     repo = load_repo(conn, owner, name)
     check_write(repo, actor, "board:write")
     board = ensure_board(conn, repo["id"])
@@ -331,7 +331,7 @@ def patch_column(owner: str, name: str, column_id: int, body: ColumnPatch,
 @router.delete("/columns/{column_id}")
 def delete_column(owner: str, name: str, column_id: int,
                   actor: Actor = Depends(current_actor),
-                  conn: sqlite3.Connection = Depends(get_db)):
+                  conn: sqlite3.Connection = Depends(get_db, scope="function")):
     repo = load_repo(conn, owner, name)
     check_write(repo, actor, "board:write")
     board = ensure_board(conn, repo["id"])
@@ -354,7 +354,7 @@ def delete_column(owner: str, name: str, column_id: int,
 def set_column_automation(owner: str, name: str, column_id: int,
                           body: AutomationBody,
                           actor: Actor = Depends(require_human),
-                          conn: sqlite3.Connection = Depends(get_db)):
+                          conn: sqlite3.Connection = Depends(get_db, scope="function")):
     """Decide whether a card arriving in this column starts a run by itself.
 
     Human-only, and deliberately not part of `ColumnPatch` — the same reasoning
@@ -400,7 +400,7 @@ def set_column_automation(owner: str, name: str, column_id: int,
 @router.post("/cards/{number}/dispatch", status_code=201)
 def dispatch_card(owner: str, name: str, number: int, body: DispatchBody,
                   actor: Actor = Depends(current_actor),
-                  conn: sqlite3.Connection = Depends(get_db)):
+                  conn: sqlite3.Connection = Depends(get_db, scope="function")):
     """Hand a card to an agent. Creates the run the worker will execute."""
     repo = load_repo(conn, owner, name)
     check_write(repo, actor, "runs:write")
@@ -441,7 +441,7 @@ def dispatch_card(owner: str, name: str, number: int, body: DispatchBody,
 @router.post("/claim")
 def claim_card(owner: str, name: str,
                actor: Actor = Depends(current_actor),
-               conn: sqlite3.Connection = Depends(get_db),
+               conn: sqlite3.Connection = Depends(get_db, scope="function"),
                agent_id: int | None = Query(default=None)):
     """Pull the next Ready card and open a run for it.
 

@@ -1,13 +1,96 @@
 import { FormEvent, useEffect, useState } from 'react'
-import { api, ServerNotify } from '../lib/api'
+import { Link } from 'react-router-dom'
+import { api, ServerNotify, WorkerState } from '../lib/api'
+import { usePinGate } from '../lib/pin'
 import { useAsync } from '../lib/useAsync'
 import { useSession } from '../lib/session'
 import { timeAgo } from '../lib/format'
 import { Alert, Icon, Loading, Spinner } from '../components/ui'
 
-/** Instance settings an admin sets in the app. Today that is the one bot every
- *  account's phone links to, and the address messages link back to. The token
- *  is written here and never read back. */
+/** The switch that executes runs. It is the one control here that starts
+ *  spending — every queued run on the box, as its owner — so it asks for the
+ *  PIN, and it never interrupts a run already going: off means nothing new
+ *  is claimed. Once flipped here it wins over GATEKEEP_WORKER for good. */
+function WorkerPanel() {
+  const { refresh } = useSession()
+  const { withPin } = usePinGate()
+  const state = useAsync(() => api.get<WorkerState>('/api/server/worker'), [])
+  const [error, setError] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const data = state.data
+
+  // Queue and running-run counts move on their own; keep them honest.
+  useEffect(() => {
+    const t = setInterval(() => {
+      api.get<WorkerState>('/api/server/worker').then(state.setData).catch(() => {})
+    }, 5000)
+    return () => clearInterval(t)
+  }, [state.setData])
+
+  async function flip() {
+    if (!data) return
+    const on = !data.enabled
+    setBusy(true); setError(null)
+    try {
+      const next = await withPin(
+        on ? 'Turn the worker on. Every queued run on this server starts executing, as its owner.'
+           : 'Turn the worker off. Nothing new starts; a run already going finishes.',
+        (pin) => api.put<WorkerState>('/api/server/worker', { enabled: on }, { pin }))
+      if (next) { state.setData(next); await refresh() }
+    } catch (e: any) {
+      setError(e.message ?? String(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className={`panel${data?.enabled ? '' : ' flagged'}`}>
+      <div className="panel-head">
+        <Icon name="run" /> <b>Worker</b>
+        <span className="grow" />
+        {data && (data.enabled
+          ? <span className="badge green"><span className="dot-ind" /> On</span>
+          : <span className="badge plain">Off</span>)}
+      </div>
+      <div className="panel-body">
+        {error && <Alert>{error}</Alert>}
+        {state.error && <Alert>{state.error}</Alert>}
+        {!data ? <Loading label="Checking the worker" /> : (
+          <>
+            <p style={{ margin: '0 0 12px' }}>
+              {data.enabled
+                ? 'Dispatched cards are picked up within a few seconds and executed with each owner\'s own Claude Code.'
+                : 'Dispatched cards queue and wait. Nothing executes until this is on.'}
+              {' '}
+              {data.source === 'setting'
+                ? 'Set here; it holds across restarts.'
+                : <>Following <code>GATEKEEP_WORKER</code> from the environment until you flip it here.</>}
+            </p>
+            <div className="row tiny faint wrap" style={{ gap: 12, marginBottom: 12 }}>
+              <span>{data.queued} queued</span>
+              <span>
+                {data.running_run_id
+                  ? <>running <Link to={`/runs/${data.running_run_id}`}>#{data.running_run_id}</Link></>
+                  : 'nothing running'}
+              </span>
+            </div>
+            <div className="row">
+              <button className={`btn ${data.enabled ? 'danger' : 'primary'}`} disabled={busy} onClick={() => void flip()}>
+                {busy ? <Spinner /> : data.enabled ? 'Turn the worker off' : 'Turn the worker on'}
+              </button>
+              <span className="hint" style={{ margin: 0 }}>Asks for your PIN.</span>
+            </div>
+          </>
+        )}
+      </div>
+    </div>
+  )
+}
+
+/** Instance settings an admin sets in the app: the worker switch, the one bot
+ *  every account's phone links to, and the address messages link back to. The
+ *  bot token is written here and never read back. */
 export function ServerPage() {
   const { host } = useSession()
   const state = useAsync(() => api.get<ServerNotify>('/api/server/notify'), [])
@@ -55,6 +138,9 @@ export function ServerPage() {
           </p>
         </div>
       </div>
+
+      <WorkerPanel />
+      <div style={{ height: 16 }} />
 
       {error && <Alert>{error}</Alert>}
       {note && <Alert kind="ok">{note}</Alert>}

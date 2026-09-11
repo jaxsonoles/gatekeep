@@ -96,7 +96,7 @@ def _own_row(repo: sqlite3.Row, row: sqlite3.Row | None, actor: Actor) -> sqlite
 @router.put("/api/repos/{owner}/{name}/preview-cmd")
 def set_preview_cmd(owner: str, name: str, body: PreviewCmdBody,
                     actor: Actor = Depends(require_human),
-                    conn: sqlite3.Connection = Depends(get_db)):
+                    conn: sqlite3.Connection = Depends(get_db, scope="function")):
     """Set how this repository starts itself.
 
     Its own endpoint rather than a field on the repo PATCH, for the same reason
@@ -122,7 +122,7 @@ def set_preview_cmd(owner: str, name: str, body: PreviewCmdBody,
 @router.get("/api/repos/{owner}/{name}/preview-suggestions")
 def preview_suggestions(owner: str, name: str, ref: str = "",
                         actor: Actor = Depends(require_human),
-                        conn: sqlite3.Connection = Depends(get_db)):
+                        conn: sqlite3.Connection = Depends(get_db, scope="function")):
     """Start commands gatekeep would try for this ref, and the port one would get.
 
     Human-only for the same reason the command itself is: this reads a ref's
@@ -148,7 +148,7 @@ def preview_suggestions(owner: str, name: str, ref: str = "",
 
 @router.get("/api/repos/{owner}/{name}/previews")
 def list_previews(owner: str, name: str, actor: Actor = Depends(require_human),
-                  conn: sqlite3.Connection = Depends(get_db)):
+                  conn: sqlite3.Connection = Depends(get_db, scope="function")):
     repo, sandboxed = _startable(conn, owner, name, actor)
     rows = preview.recent_for_repo(conn, repo["id"])
     mine = actor.user_id == repo["owner_id"]
@@ -168,7 +168,7 @@ def list_previews(owner: str, name: str, actor: Actor = Depends(require_human),
 @router.post("/api/repos/{owner}/{name}/previews", status_code=201)
 async def start_preview(owner: str, name: str, body: StartBody,
                         actor: Actor = Depends(require_human),
-                        conn: sqlite3.Connection = Depends(get_db)):
+                        conn: sqlite3.Connection = Depends(get_db, scope="function")):
     """Start the repository's command against one ref.
 
     Returns as soon as the process exists; the row says 'starting' until it
@@ -191,7 +191,7 @@ async def start_preview(owner: str, name: str, body: StartBody,
 @router.delete("/api/repos/{owner}/{name}/previews/{preview_id}")
 async def stop_preview(owner: str, name: str, preview_id: int,
                        actor: Actor = Depends(require_human),
-                       conn: sqlite3.Connection = Depends(get_db)):
+                       conn: sqlite3.Connection = Depends(get_db, scope="function")):
     repo, _ = _startable(conn, owner, name, actor)
     row = _own_row(repo, preview.get(conn, preview_id), actor)
     stopped = await run_in_threadpool(preview.stop, preview_id, "stopped by hand")
@@ -203,7 +203,7 @@ async def stop_preview(owner: str, name: str, preview_id: int,
 def preview_log(owner: str, name: str, preview_id: int,
                 max_bytes: int = Query(default=16000, ge=200, le=200_000),
                 actor: Actor = Depends(require_human),
-                conn: sqlite3.Connection = Depends(get_db)):
+                conn: sqlite3.Connection = Depends(get_db, scope="function")):
     """The tail of the start command's own output.
 
     The starter's, like the process that produced it: an unsandboxed start
@@ -234,7 +234,7 @@ PROXY_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]
                   include_in_schema=False)
 async def proxy(preview_id: int, request: Request, path: str = "",
                 actor: Actor | None = Depends(optional_actor),
-                conn: sqlite3.Connection = Depends(get_db)):
+                conn: sqlite3.Connection = Depends(get_db, scope="function")):
     row = preview.get(conn, preview_id)
     if row is None:
         raise HTTPException(status_code=404, detail="preview not found")

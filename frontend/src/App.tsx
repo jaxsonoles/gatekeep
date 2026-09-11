@@ -22,6 +22,7 @@ import { ServerPage } from './pages/Server'
 import { CommunityPage } from './pages/Community'
 
 import { AccountPage } from './pages/Account'
+import { PinPage } from './pages/Pin'
 
 import { AskPage } from './pages/repo/Ask'
 import { PlanPage } from './pages/repo/Plan'
@@ -116,6 +117,7 @@ export function App() {
       <Route element={<Layout />}>
         <Route index element={<DashboardPage />} />
         <Route path="account" element={<AccountPage />} />
+        <Route path="account/pin" element={<PinPage />} />
         <Route path="community" element={<CommunityPage />} />
 
         {user.is_admin && <Route path="people" element={<PeoplePage />} />}

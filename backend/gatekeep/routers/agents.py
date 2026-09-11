@@ -17,6 +17,7 @@ from .. import roles as rolelib
 from ..auth import (ALL_SCOPES, Actor, audit, current_actor, mint_token,
                     require_human)
 from ..db import get_db, now
+from ..pin import PinHeader, demand as demand_pin
 
 router = APIRouter(prefix="/api", tags=["agents"])
 
@@ -160,7 +161,7 @@ def _catalog(conn: sqlite3.Connection, actor: Actor, q: str,
 
 @router.get("/agents")
 def list_agents(actor: Actor = Depends(current_actor),
-                conn: sqlite3.Connection = Depends(get_db),
+                conn: sqlite3.Connection = Depends(get_db, scope="function"),
                 scope: str = Query(default="mine"), q: str = Query(default=""),
                 topic: str = Query(default="")):
     if scope not in SCOPES:
@@ -201,7 +202,7 @@ def _own_role(conn: sqlite3.Connection, actor: Actor, role_id: int | None) -> in
 
 @router.post("/agents", status_code=201)
 def create_agent(body: AgentBody, actor: Actor = Depends(require_human),
-                 conn: sqlite3.Connection = Depends(get_db)):
+                 conn: sqlite3.Connection = Depends(get_db, scope="function")):
     dup = conn.execute("SELECT 1 FROM agents WHERE owner_id=? AND name=?",
                        (actor.user_id, body.name)).fetchone()
     if dup:
@@ -221,7 +222,7 @@ def create_agent(body: AgentBody, actor: Actor = Depends(require_human),
 
 @router.get("/agents/{agent_id}")
 def get_agent(agent_id: int, actor: Actor = Depends(current_actor),
-              conn: sqlite3.Connection = Depends(get_db)):
+              conn: sqlite3.Connection = Depends(get_db, scope="function")):
     agent = _own_agent(conn, actor, agent_id)
     tokens = conn.execute(
         """SELECT t.id, t.name, t.prefix, t.scopes, t.repo_id, t.created_at,
@@ -239,7 +240,7 @@ def get_agent(agent_id: int, actor: Actor = Depends(current_actor),
 @router.patch("/agents/{agent_id}")
 def patch_agent(agent_id: int, body: AgentPatch,
                 actor: Actor = Depends(require_human),
-                conn: sqlite3.Connection = Depends(get_db)):
+                conn: sqlite3.Connection = Depends(get_db, scope="function")):
     agent = _own_agent(conn, actor, agent_id)
     fields, values = [], []
     for key in ("description", "provider", "model", "status", "role_id"):
@@ -261,7 +262,7 @@ def patch_agent(agent_id: int, body: AgentPatch,
 @router.put("/agents/{agent_id}/publish")
 def publish_agent(agent_id: int, body: community.PublishBody,
                   actor: Actor = Depends(require_human),
-                  conn: sqlite3.Connection = Depends(get_db)):
+                  conn: sqlite3.Connection = Depends(get_db, scope="function")):
     """List (or delist) this agent under Community Tools.
 
     Human-only like every other publish. What gets listed is the configuration,
@@ -292,7 +293,7 @@ def _free_name(conn: sqlite3.Connection, owner_id: int, name: str) -> str:
 
 @router.post("/agents/{agent_id}/adopt", status_code=201)
 def adopt_agent(agent_id: int, actor: Actor = Depends(require_human),
-                conn: sqlite3.Connection = Depends(get_db)):
+                conn: sqlite3.Connection = Depends(get_db, scope="function")):
     """Copy a published agent's configuration into your own account.
 
     An agent *is* an account, so this cannot hand one over — what is copied is
@@ -339,7 +340,7 @@ def adopt_agent(agent_id: int, actor: Actor = Depends(require_human),
 
 @router.delete("/agents/{agent_id}")
 def delete_agent(agent_id: int, actor: Actor = Depends(require_human),
-                 conn: sqlite3.Connection = Depends(get_db)):
+                 conn: sqlite3.Connection = Depends(get_db, scope="function")):
     agent = _own_agent(conn, actor, agent_id)
     conn.execute("DELETE FROM agents WHERE id=?", (agent_id,))
     audit(conn, actor, "agent.delete", None, agent["name"])
@@ -353,13 +354,15 @@ def delete_agent(agent_id: int, actor: Actor = Depends(require_human),
 @router.post("/agents/{agent_id}/tokens", status_code=201)
 def create_token(agent_id: int, body: TokenBody,
                  actor: Actor = Depends(require_human),
-                 conn: sqlite3.Connection = Depends(get_db)):
+                 conn: sqlite3.Connection = Depends(get_db, scope="function"), offered: str | None = PinHeader):
     agent = _own_agent(conn, actor, agent_id)
     if body.repo_id is not None:
         owns = conn.execute("SELECT 1 FROM repos WHERE id=? AND owner_id=?",
                             (body.repo_id, actor.user_id)).fetchone()
         if not owns:
             raise HTTPException(status_code=400, detail="unknown repository")
+    # A token is authority handed out, so the PIN as well as the session.
+    demand_pin(conn, actor, offered)
     full, prefix, digest = mint_token()
     cur = conn.execute(
         """INSERT INTO agent_tokens (agent_id, name, prefix, token_hash, scopes,
@@ -378,7 +381,7 @@ def create_token(agent_id: int, body: TokenBody,
 @router.delete("/agents/{agent_id}/tokens/{token_id}")
 def revoke_token(agent_id: int, token_id: int,
                  actor: Actor = Depends(require_human),
-                 conn: sqlite3.Connection = Depends(get_db)):
+                 conn: sqlite3.Connection = Depends(get_db, scope="function")):
     _own_agent(conn, actor, agent_id)
     conn.execute("UPDATE agent_tokens SET revoked=1 WHERE id=? AND agent_id=?",
                  (token_id, agent_id))
@@ -392,7 +395,7 @@ def revoke_token(agent_id: int, token_id: int,
 
 @router.get("/runs")
 def list_runs(actor: Actor = Depends(current_actor),
-              conn: sqlite3.Connection = Depends(get_db),
+              conn: sqlite3.Connection = Depends(get_db, scope="function"),
               status: str = Query(default=""), repo_id: int | None = None,
               limit: int = Query(default=50, le=200)):
     sql = """SELECT r.*, a.name AS agent_name, rp.name AS repo_name,
@@ -414,7 +417,7 @@ def list_runs(actor: Actor = Depends(current_actor),
 
 @router.post("/runs", status_code=201)
 def create_run(body: RunBody, actor: Actor = Depends(current_actor),
-               conn: sqlite3.Connection = Depends(get_db)):
+               conn: sqlite3.Connection = Depends(get_db, scope="function")):
     agent = conn.execute("SELECT * FROM agents WHERE id=? AND owner_id=?",
                          (body.agent_id, actor.user_id)).fetchone()
     if agent is None:
@@ -466,7 +469,7 @@ def _own_run(conn: sqlite3.Connection, actor: Actor, run_id: int) -> sqlite3.Row
 
 @router.get("/runs/{run_id}")
 def get_run(run_id: int, actor: Actor = Depends(current_actor),
-            conn: sqlite3.Connection = Depends(get_db)):
+            conn: sqlite3.Connection = Depends(get_db, scope="function")):
     run = _own_run(conn, actor, run_id)
     events = conn.execute(
         "SELECT * FROM run_events WHERE run_id=? ORDER BY id", (run_id,)).fetchall()
@@ -475,7 +478,7 @@ def get_run(run_id: int, actor: Actor = Depends(current_actor),
 
 @router.post("/runs/{run_id}/events", status_code=201)
 def add_event(run_id: int, body: EventBody, actor: Actor = Depends(current_actor),
-              conn: sqlite3.Connection = Depends(get_db)):
+              conn: sqlite3.Connection = Depends(get_db, scope="function")):
     run = _own_run(conn, actor, run_id)
     if actor.kind == "agent" and actor.id != run["agent_id"]:
         raise HTTPException(status_code=403, detail="not your run")
@@ -487,7 +490,7 @@ def add_event(run_id: int, body: EventBody, actor: Actor = Depends(current_actor
 @router.post("/runs/{run_id}/status")
 def set_status(run_id: int, body: RunStatusBody,
                actor: Actor = Depends(current_actor),
-               conn: sqlite3.Connection = Depends(get_db)):
+               conn: sqlite3.Connection = Depends(get_db, scope="function")):
     run = _own_run(conn, actor, run_id)
     if actor.kind == "agent":
         if actor.id != run["agent_id"]:
@@ -531,19 +534,27 @@ def _decide(conn: sqlite3.Connection, actor: Actor, run_id: int, decision: str) 
 
 @router.post("/runs/{run_id}/approve")
 def approve(run_id: int, actor: Actor = Depends(require_human),
-            conn: sqlite3.Connection = Depends(get_db)):
+            conn: sqlite3.Connection = Depends(get_db, scope="function"), offered: str | None = PinHeader):
+    """Approve spends money, so it asks for the PIN — the same one the phone
+    asks for. Deny stays one click, as it is one tap. The run is looked up
+    first so somebody else's run is still a 404, never a PIN prompt."""
+    try:
+        runs.own_run(conn, actor, run_id)
+    except runs.RunNotFound:
+        raise HTTPException(status_code=404, detail="run not found")
+    demand_pin(conn, actor, offered)
     return _decide(conn, actor, run_id, "approve")
 
 
 @router.post("/runs/{run_id}/deny")
 def deny(run_id: int, actor: Actor = Depends(require_human),
-         conn: sqlite3.Connection = Depends(get_db)):
+         conn: sqlite3.Connection = Depends(get_db, scope="function")):
     return _decide(conn, actor, run_id, "deny")
 
 
 @router.get("/audit")
 def audit_feed(actor: Actor = Depends(current_actor),
-               conn: sqlite3.Connection = Depends(get_db),
+               conn: sqlite3.Connection = Depends(get_db, scope="function"),
                limit: int = Query(default=100, le=500)):
     rows = conn.execute(
         """SELECT l.*, r.name AS repo_name FROM audit_log l

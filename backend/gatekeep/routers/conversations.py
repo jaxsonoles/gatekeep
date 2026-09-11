@@ -102,7 +102,7 @@ def _guard_send(conn: sqlite3.Connection, convo: sqlite3.Row) -> None:
 @router.get("/conversations")
 def list_conversations(owner: str, name: str,
                        actor: Actor | None = Depends(optional_actor),
-                       conn: sqlite3.Connection = Depends(get_db)):
+                       conn: sqlite3.Connection = Depends(get_db, scope="function")):
     repo = load_repo(conn, owner, name)
     check_read(repo, actor)
     rows = conn.execute(
@@ -115,7 +115,7 @@ def list_conversations(owner: str, name: str,
 @retry_on_conflict
 def open_conversation(owner: str, name: str, body: OpenBody,
                       actor: Actor = Depends(require_human),
-                      conn: sqlite3.Connection = Depends(get_db)):
+                      conn: sqlite3.Connection = Depends(get_db, scope="function")):
     repo = load_repo(conn, owner, name)
     check_write(repo, actor)
     role_slug = ROLE_FOR_KIND[body.kind]
@@ -139,7 +139,7 @@ def open_conversation(owner: str, name: str, body: OpenBody,
 @router.get("/conversations/{number}")
 def get_conversation(owner: str, name: str, number: int,
                      actor: Actor | None = Depends(optional_actor),
-                     conn: sqlite3.Connection = Depends(get_db)):
+                     conn: sqlite3.Connection = Depends(get_db, scope="function")):
     repo = load_repo(conn, owner, name)
     check_read(repo, actor)
     return _convo_json(conn, _load(conn, repo, number), with_messages=True)
@@ -148,7 +148,7 @@ def get_conversation(owner: str, name: str, number: int,
 @router.post("/conversations/{number}/messages", status_code=201)
 def send_message(owner: str, name: str, number: int, body: SendBody,
                  actor: Actor = Depends(require_human),
-                 conn: sqlite3.Connection = Depends(get_db)):
+                 conn: sqlite3.Connection = Depends(get_db, scope="function")):
     repo = load_repo(conn, owner, name)
     check_write(repo, actor)
     convo = _load(conn, repo, number)
@@ -164,7 +164,7 @@ def send_message(owner: str, name: str, number: int, body: SendBody,
 @router.post("/conversations/{number}/close")
 def close_conversation(owner: str, name: str, number: int,
                        actor: Actor = Depends(require_human),
-                       conn: sqlite3.Connection = Depends(get_db)):
+                       conn: sqlite3.Connection = Depends(get_db, scope="function")):
     repo = load_repo(conn, owner, name)
     check_write(repo, actor)
     convo = _load(conn, repo, number)
@@ -177,7 +177,7 @@ def close_conversation(owner: str, name: str, number: int,
 @router.delete("/conversations/{number}", status_code=204)
 def delete_conversation(owner: str, name: str, number: int,
                         actor: Actor = Depends(require_human),
-                        conn: sqlite3.Connection = Depends(get_db)):
+                        conn: sqlite3.Connection = Depends(get_db, scope="function")):
     repo = load_repo(conn, owner, name)
     check_write(repo, actor)
     convo = _load(conn, repo, number)
@@ -203,7 +203,7 @@ def _message(conn: sqlite3.Connection, convo: sqlite3.Row,
 @retry_on_conflict
 def apply_proposal(owner: str, name: str, number: int, seq: int,
                    actor: Actor = Depends(require_human),
-                   conn: sqlite3.Connection = Depends(get_db)):
+                   conn: sqlite3.Connection = Depends(get_db, scope="function")):
     """Turn an approved proposal into a commit and a set of cards.
 
     gatekeep makes this commit, not the agent — the same act `create_repo` already

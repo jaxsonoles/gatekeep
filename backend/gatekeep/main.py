@@ -15,9 +15,11 @@ from . import chat, claudecode, config, hostaccount, notify, preview, roles as r
 from .auth import Actor, hash_password, link_account, verify_password
 from .db import cursor, init_db, now
 from .gitcmd import GitError
+from . import worker as workerlib
 from .worker import Worker
 from .routers import (agents, auth, boards, claude, conversations, git_http, issues,
-                      notify as notify_router, previews, repos, roles, users)
+                      notify as notify_router, pin as pin_router, previews, repos,
+                      roles, server, users)
 
 
 FRONTEND_DIST = config.ROOT / "frontend" / "dist"
@@ -144,11 +146,14 @@ async def lifespan(app: FastAPI):
         print(f"[gatekeep] failed {orphaned} unfinished answer(s) from a previous run")
     print(f"[gatekeep] data dir: {config.DATA_DIR}")
 
-    worker = Worker() if config.WORKER_ENABLED else None
-    if worker:
-        worker.start()
-    else:
-        print("[gatekeep] worker off — set GATEKEEP_WORKER=1 to execute agent runs")
+    # The thread always runs; the switch is what it checks on every poll. An
+    # admin flips it under Server without a restart, and GATEKEEP_WORKER is the
+    # default until they have — still off, so a fresh checkout executes nothing.
+    worker = Worker()
+    worker.start()
+    if not workerlib.enabled():
+        print("[gatekeep] worker off — turn it on under Server, "
+              "or set GATEKEEP_WORKER=1 as the default")
 
     # Unconditional, unlike the worker: a preview is something a person started,
     # so it has to be cleaned up even on a forge that never executes runs.
@@ -194,6 +199,8 @@ async def integrity_handler(request: Request, exc: sqlite3.IntegrityError):
 app.include_router(auth.router)
 app.include_router(users.router)
 app.include_router(notify_router.router)
+app.include_router(pin_router.router)
+app.include_router(server.router)
 app.include_router(claude.router)
 app.include_router(repos.router)
 

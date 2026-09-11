@@ -1,12 +1,14 @@
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { api } from '../../lib/api'
+import { usePinGate } from '../../lib/pin'
 import { useRepo } from '../../components/RepoLayout'
 import { Alert, CopyField, Icon, Spinner } from '../../components/ui'
 
 export function RepoSettingsPage() {
   const { repo, reload } = useRepo()
   const navigate = useNavigate()
+  const { withPin } = usePinGate()
   const [description, setDescription] = useState(repo.description)
   const [isPrivate, setIsPrivate] = useState(repo.is_private)
   const [defaultBranch, setDefaultBranch] = useState(repo.default_branch)
@@ -57,8 +59,10 @@ export function RepoSettingsPage() {
     const typed = prompt(`This deletes the repository and its git data permanently.\n\nType "${repo.name}" to confirm.`)
     if (typed !== repo.name) return
     try {
-      await api.del(`/api/repos/${repo.owner}/${repo.name}`)
-      navigate('/')
+      // Typing the name says you mean it; the PIN says it is you.
+      const done = await withPin(`Delete ${repo.owner}/${repo.name} and its git data for good.`,
+        (pin) => api.del(`/api/repos/${repo.owner}/${repo.name}`, { pin }).then(() => true))
+      if (done) navigate('/')
     } catch (e: any) { setError(e.message) }
   }
 

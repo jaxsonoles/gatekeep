@@ -30,7 +30,8 @@ Environment=GATEKEEP_PORT=8811
 # Environment=GATEKEEP_NOTIFY=0
 
 # The worker executes agent runs by driving a coding-agent CLI. It is OFF here
-# on purpose — flip it to 1 once you have read the safety notes in the README.
+# on purpose. This is only the default: an admin turns it on in the app under
+# Server settings (it asks for their PIN), and that choice wins from then on.
 Environment=GATEKEEP_WORKER=0
 
 # The CLI authenticates with your subscription. It needs HOME to find that

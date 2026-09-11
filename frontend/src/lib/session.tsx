@@ -1,10 +1,15 @@
 import { createContext, ReactNode, useCallback, useContext, useEffect, useState } from 'react'
-import { api, AuthMode, User } from './api'
+import { api, AuthMode, PinStatus, User } from './api'
+
+const NO_PIN: PinStatus = { set: false, locked: false, failures_left: 0, max: 0 }
 
 interface SessionValue {
   user: User | null
   /** Whether this server will execute a dispatched run, or only queue it. */
   worker: boolean
+  /** Your PIN's state, so a page knows before it asks whether to prompt for
+   *  it or send you to set one. Never the PIN itself. */
+  pin: PinStatus
   /** system: you sign in with your account on `host`. password: gatekeep's own. */
   auth: AuthMode
   host: string
@@ -16,11 +21,14 @@ interface SessionValue {
 
 const Ctx = createContext<SessionValue>(null!)
 
-interface MeResponse { user: User | null; worker?: boolean; auth?: AuthMode; host?: string }
+interface MeResponse {
+  user: User | null; worker?: boolean; auth?: AuthMode; host?: string; pin?: PinStatus | null
+}
 
 export function SessionProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null)
   const [worker, setWorker] = useState(false)
+  const [pin, setPin] = useState<PinStatus>(NO_PIN)
   const [auth, setAuth] = useState<AuthMode>('password')
   const [host, setHost] = useState('')
   const [loading, setLoading] = useState(true)
@@ -30,11 +38,13 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       const data = await api.get<MeResponse>('/api/me')
       setUser(data.user)
       setWorker(!!data.worker)
+      setPin(data.pin ?? NO_PIN)
       setAuth(data.auth ?? 'password')
       setHost(data.host ?? '')
     } catch {
       setUser(null)
       setWorker(false)
+      setPin(NO_PIN)
     } finally {
       setLoading(false)
     }
@@ -56,10 +66,11 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     } catch { /* private mode */ }
     setUser(null)
     setWorker(false)
+    setPin(NO_PIN)
   }, [])
 
   return (
-    <Ctx.Provider value={{ user, worker, auth, host, loading, login, logout, refresh }}>
+    <Ctx.Provider value={{ user, worker, pin, auth, host, loading, login, logout, refresh }}>
       {children}
     </Ctx.Provider>
   )

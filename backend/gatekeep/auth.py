@@ -238,14 +238,14 @@ def _actor_from_request(request: Request, conn: sqlite3.Connection) -> Actor | N
 
 
 def anonymous_ok_actor(request: Request,
-                       conn: sqlite3.Connection = Depends(get_db)) -> Actor | None:
+                       conn: sqlite3.Connection = Depends(get_db, scope="function")) -> Actor | None:
     """Resolve without gating. Only for /api/me, which has to be able to tell a
     logged-out browser that it is logged out."""
     return _actor_from_request(request, conn)
 
 
 def optional_actor(request: Request,
-                   conn: sqlite3.Connection = Depends(get_db)) -> Actor | None:
+                   conn: sqlite3.Connection = Depends(get_db, scope="function")) -> Actor | None:
     """The dependency on every read that a stranger might otherwise get. With
     REQUIRE_LOGIN this is the one place anonymous is refused, so a future
     endpoint that depends on it is covered without remembering to."""
@@ -257,7 +257,7 @@ def optional_actor(request: Request,
 
 
 def current_actor(request: Request,
-                  conn: sqlite3.Connection = Depends(get_db)) -> Actor:
+                  conn: sqlite3.Connection = Depends(get_db, scope="function")) -> Actor:
     actor = _actor_from_request(request, conn)
     if actor is None:
         raise HTTPException(status_code=401, detail="authentication required")
@@ -274,7 +274,7 @@ def require_human(actor: Actor = Depends(current_actor)) -> Actor:
 
 
 def require_admin(actor: Actor = Depends(require_human),
-                  conn: sqlite3.Connection = Depends(get_db)) -> Actor:
+                  conn: sqlite3.Connection = Depends(get_db, scope="function")) -> Actor:
     """Account management. Built on require_human rather than on a scope on
     purpose: creating a login is authority of the same class as minting a token
     (rule 1), and ALL_SCOPES is the vocabulary of what an agent may do, which

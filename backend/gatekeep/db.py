@@ -418,12 +418,19 @@ CREATE TABLE IF NOT EXISTS user_notify (
     linked_at        TEXT,
     link_code        TEXT,
     link_expires_at  TEXT,
-    -- Approving from the phone spends money, so it asks for this. Same
-    -- hashing as a password; '' means Approve is simply not offered.
-    pin_hash         TEXT NOT NULL DEFAULT '',
-    pin_failures     INTEGER NOT NULL DEFAULT 0,
-    pin_locked       INTEGER NOT NULL DEFAULT 0,
     updated_at       TEXT NOT NULL
+);
+
+-- The account's PIN: the second factor a signed-in session has to produce for
+-- the actions that spend money or hand out authority, on the web and on the
+-- phone alike. Same hashing as a password; '' means none is set. It began
+-- life as three columns on user_notify, which _migrate copies across once.
+CREATE TABLE IF NOT EXISTS user_pin (
+    user_id    INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    pin_hash   TEXT NOT NULL DEFAULT '',
+    failures   INTEGER NOT NULL DEFAULT 0,
+    locked     INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL
 );
 
 -- The outbox. A run's state change writes a row in the same transaction and a
@@ -481,6 +488,20 @@ CREATE INDEX IF NOT EXISTS idx_cols_board    ON board_columns(board_id, position
 """
 
 
+def setting(conn: sqlite3.Connection, key: str, default: str = "") -> str:
+    """One instance-wide value from server_settings; '' when never set."""
+    row = conn.execute("SELECT value FROM server_settings WHERE key=?", (key,)).fetchone()
+    return row["value"] if row else default
+
+
+def set_setting(conn: sqlite3.Connection, key: str, value: str) -> None:
+    conn.execute(
+        """INSERT INTO server_settings (key, value, updated_at) VALUES (?,?,?)
+           ON CONFLICT(key) DO UPDATE SET value=excluded.value,
+                                         updated_at=excluded.updated_at""",
+        (key, value, now()))
+
+
 def connect() -> sqlite3.Connection:
     # check_same_thread=False: FastAPI resolves sync deps in a worker thread while
     # async endpoints run on the loop thread. One connection per request, never
@@ -507,7 +528,14 @@ def cursor() -> Iterator[sqlite3.Connection]:
 
 
 def get_db() -> Iterator[sqlite3.Connection]:
-    """FastAPI dependency."""
+    """FastAPI dependency — always `Depends(get_db, scope="function")`.
+
+    The scope matters: with FastAPI's default the code after `yield` runs
+    *after* the response has gone out, so the commit below would trail the
+    reply and a client acting on it at once — sign in, then fetch /api/me —
+    could miss the row it was just told about. "function" ends the dependency
+    when the handler returns, before anything is sent.
+    """
     conn = connect()
     try:
         yield conn
@@ -587,6 +615,16 @@ def _migrate(conn: sqlite3.Connection) -> None:
                     """UPDATE audit_log SET owner_id =
                          (SELECT owner_id FROM repos WHERE repos.id = audit_log.repo_id)
                        WHERE repo_id IS NOT NULL""")
+    # The PIN used to live on the phone row. A database from then still has the
+    # columns; a fresh one never will. OR IGNORE keeps this a one-time copy: once
+    # an account has its own row — set, changed or cleared since — the old
+    # columns are never consulted again.
+    notify_cols = {r["name"] for r in conn.execute("PRAGMA table_info(user_notify)")}
+    if "pin_hash" in notify_cols:
+        conn.execute(
+            """INSERT OR IGNORE INTO user_pin (user_id, pin_hash, failures, locked, updated_at)
+               SELECT user_id, pin_hash, pin_failures, pin_locked, updated_at
+               FROM user_notify WHERE pin_hash != '' OR pin_locked = 1""")
 
 
 LEGACY_DB_NAME = "gitit.db"

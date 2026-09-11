@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { api, Commit, DiffFile, DiffStats, Repo, Run, RunEvent } from '../lib/api'
+import { usePinGate } from '../lib/pin'
 import { useAsync } from '../lib/useAsync'
 import { fullDate, timeAgo } from '../lib/format'
 import { DiffSummary, DiffView } from '../components/DiffView'
@@ -12,6 +13,7 @@ export function RunDetailPage() {
   const { runId } = useParams()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const { withPin } = usePinGate()
 
   const data = useAsync(
     () => api.get<{ run: Run; events: RunEvent[] }>(`/api/runs/${runId}`), [runId])
@@ -36,7 +38,18 @@ export function RunDetailPage() {
 
   async function act(path: string) {
     setBusy(true); setError(null)
-    try { await api.post(`/api/runs/${runId}/${path}`); data.reload() }
+    try {
+      // Approve starts spending, so it asks for the PIN like the phone does.
+      // Deny is one click, as it is one tap.
+      if (path === 'approve') {
+        const done = await withPin('Approve this run. The agent starts, and the spend begins.',
+          (pin) => api.post(`/api/runs/${runId}/approve`, undefined, { pin }).then(() => true))
+        if (!done) return
+      } else {
+        await api.post(`/api/runs/${runId}/${path}`)
+      }
+      data.reload()
+    }
     catch (e: any) { setError(e.message) }
     finally { setBusy(false) }
   }

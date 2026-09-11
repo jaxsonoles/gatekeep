@@ -3,6 +3,8 @@ import uuid
 
 import pytest
 
+from conftest import mint
+
 
 @pytest.fixture()
 def theirs(second_user):
@@ -380,8 +382,7 @@ class TestAgentCatalog:
             self, second_user, author, their_agent):
         """An agent's row sits beside its tokens, its runs and what it spent.
         None of that is anyone else's business."""
-        author.post(f"/api/agents/{their_agent['id']}/tokens",
-                    json={"scopes": ["repo:write"]})
+        mint(author, their_agent["id"], ["repo:write"], password="correct horse")
         publish_agent(author, their_agent)
         card = next(a for a in
                     second_user.get("/api/agents?scope=community").json()["agents"]
@@ -413,8 +414,7 @@ class TestAgentCatalog:
 class TestAdoptingAnAgent:
     def test_the_copy_gets_no_token_and_no_history(
             self, second_user, author, their_agent):
-        author.post(f"/api/agents/{their_agent['id']}/tokens",
-                    json={"scopes": ["repo:write"]})
+        mint(author, their_agent["id"], ["repo:write"], password="correct horse")
         publish_agent(author, their_agent)
         res = second_user.post(f"/api/agents/{their_agent['id']}/adopt")
         assert res.status_code == 201, res.text
