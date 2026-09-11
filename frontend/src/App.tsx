@@ -19,6 +19,7 @@ import { RunsPage } from './pages/Runs'
 import { RunDetailPage } from './pages/RunDetail'
 import { PeoplePage } from './pages/People'
 import { ServerPage } from './pages/Server'
+import { ServerAgentPage } from './pages/ServerAgent'
 import { CommunityPage } from './pages/Community'
 
 import { AccountPage } from './pages/Account'
@@ -130,6 +131,7 @@ export function App() {
         <Route path="roles/:roleId" element={<RoleDetailPage />} />
         <Route path="runs" element={<RunsPage />} />
         <Route path="runs/:runId" element={<RunDetailPage />} />
+        <Route path="server-agent" element={<ServerAgentPage />} />
       </Route>
 
       <Route path="/:owner/:repo" element={<RepoLayout />}>

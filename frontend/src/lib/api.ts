@@ -120,6 +120,87 @@ export interface ClaudeState {
   install_command?: string
 }
 
+/* ---------- server agent ---------- */
+
+export interface TokenCounts { input: number; cache_create: number; cache_read: number; output: number }
+
+export interface UsageWindow { utilization: number | null; resets_at: string | null; locked_reason: string | null }
+
+export interface ClaudeUsage {
+  available: boolean
+  error: string
+  windows: { five_hour?: UsageWindow | null; seven_day?: UsageWindow | null }
+  models: Record<string, UsageWindow>
+  limits: { kind: string; group: string; percent: number | null; severity: string
+            resets_at: string | null; is_active: boolean }[]
+  extra: { is_enabled: boolean; monthly_limit: number | null; used_credits: number | null
+           utilization: number | null; currency: string | null; decimal_places: number | null
+           spend_limit_reached: boolean } | null
+  plan: { display_name: string; has_max: boolean; has_pro: boolean; organization: string
+          organization_type: string; rate_limit_tier: string; subscription_status: string
+          billing_type: string; extra_usage_enabled: boolean; subscribed_at: string } | null
+}
+
+export interface McpServer {
+  name: string; target: string; transport: string
+  state: 'connected' | 'needs_auth' | 'failed'; detail: string
+}
+
+export interface ClaudePlugin {
+  name: string; marketplace: string; key: string; version: string; scope: string
+  enabled: boolean; installed_at: string; updated_at: string
+}
+
+export interface ClaudeSession {
+  id: string; title: string; cwd: string; branch: string; model: string
+  first_at: string; last_at: string; messages: number; tokens: TokenCounts; modified_at: string
+}
+
+export interface ClaudeInspection {
+  ok: boolean
+  problem: string
+  at: string
+  status: (ClaudeStatus & { api_provider: string; organization: string; config_dir: string }) | null
+  usage: ClaudeUsage | null
+  mcp: { servers: McpServer[]; error: string } | null
+  plugins: { plugins: ClaudePlugin[]
+             marketplaces: { name: string; source: string; updated_at: string }[] } | null
+  settings: {
+    model: string; theme: string
+    permissions: { allow: string[]; deny: string[]; ask: string[]; default_mode: string }
+    hooks: { event: string; matcher: string; type: string; command: string; timeout: number | null }[]
+    env_names: string[]; status_line: boolean; auto_mode: boolean; other_keys: string[]
+    install: { method: string; auto_updates: boolean | null; startups: number | null
+               first_start: string; projects: number; user_mcp_servers: string[] }
+  } | null
+  files: {
+    config_dir: string
+    memory: { exists: boolean; bytes: number; modified_at: string }
+    skills: string[]; agents: string[]; commands: string[]
+  } | null
+  sessions: {
+    days_back: number; scanned_bytes: number; truncated: boolean; count: number
+    total: TokenCounts; sessions: ClaudeSession[]
+    projects: { cwd: string; sessions: number; messages: number; last_at: string; tokens: TokenCounts }[]
+    days: { date: string; messages: number; sessions: number; tokens: TokenCounts }[]
+    models: Record<string, TokenCounts>
+  } | null
+}
+
+export interface SpendWindow {
+  runs: number; run_cost: number; input_tokens: number; output_tokens: number
+  succeeded: number; failed: number; conversations: number; conversation_cost: number
+}
+
+export interface ServerAgentState {
+  auth: AuthMode
+  account: { name: string; uid: number; home: string; self: boolean } | null
+  can_act: boolean
+  problem: string
+  inspected: ClaudeInspection | null
+  spend: { week: SpendWindow; month: SpendWindow; all: SpendWindow }
+}
+
 
 /* ---------- notify ---------- */
 

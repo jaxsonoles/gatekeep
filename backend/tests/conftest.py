@@ -31,6 +31,8 @@ os.environ["GATEKEEP_HOST_PYTHON"] = sys.executable
 # the poll by hand. Tests that need a bot start faketelegram and point at it.
 os.environ["GATEKEEP_TELEGRAM_API"] = "http://127.0.0.1:9"
 os.environ["GATEKEEP_NOTIFY"] = "0"
+# Nor may it reach Anthropic for an account's usage: same dead port.
+os.environ["GATEKEEP_CLAUDE_OAUTH_API"] = "http://127.0.0.1:9"
 
 from fastapi.testclient import TestClient        # noqa: E402
 from gatekeep import hostaccount                    # noqa: E402

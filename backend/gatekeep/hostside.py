@@ -387,6 +387,403 @@ def op_claude_status(cli):
     return 0
 
 
+# --------------------------------------------------------------------------- #
+# claude inspect: everything about this account's Claude Code, as numbers and names
+# --------------------------------------------------------------------------- #
+
+def _claude_dir():
+    return os.path.join(os.path.expanduser("~"), ".claude")
+
+
+def _read_json(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def _oauth_get(base, path, token):
+    import urllib.request
+    req = urllib.request.Request(base + path, headers={
+        "Authorization": "Bearer " + token, "anthropic-beta": "oauth-2025-04-20",
+        "User-Agent": "gatekeep"})
+    with urllib.request.urlopen(req, timeout=15) as res:
+        return json.loads(res.read().decode("utf-8"))
+
+
+def _window(w):
+    if not isinstance(w, dict):
+        return None
+    return {"utilization": w.get("utilization"), "resets_at": w.get("resets_at"),
+            "locked_reason": w.get("locked_reason")}
+
+
+def _claude_usage(base):
+    """The plan's own windows, read with the login this account holds.
+
+    The token is read here and used here. What leaves is percentages, reset
+    times and plan names — never the credential, never an id.
+    """
+    creds = _read_json(os.path.join(_claude_dir(), ".credentials.json")) or {}
+    oauth = creds.get("claudeAiOauth") if isinstance(creds, dict) else None
+    token = (oauth or {}).get("accessToken") if isinstance(oauth, dict) else None
+    out = {"available": False, "error": "", "windows": {}, "models": {}, "limits": [],
+           "extra": None, "plan": None}
+    if not token:
+        out["error"] = "no Claude subscription login stored on this account"
+        return out
+    try:
+        usage = _oauth_get(base, "/api/oauth/usage", token)
+        profile = _oauth_get(base, "/api/oauth/profile", token)
+    except Exception as e:                       # noqa: BLE001 - reported, not raised
+        out["error"] = "could not read usage: " + type(e).__name__
+        return out
+    if isinstance(usage, dict):
+        out["windows"] = {k: _window(usage.get(k)) for k in ("five_hour", "seven_day")}
+        out["models"] = {k[len("seven_day_"):]: _window(usage.get(k))
+                         for k in ("seven_day_opus", "seven_day_sonnet")
+                         if isinstance(usage.get(k), dict)}
+        out["limits"] = [{k: lim.get(k) for k in ("kind", "group", "percent", "severity",
+                                                   "resets_at", "is_active")}
+                         for lim in usage.get("limits") or [] if isinstance(lim, dict)]
+        extra = usage.get("extra_usage")
+        if isinstance(extra, dict):
+            out["extra"] = {k: extra.get(k) for k in (
+                "is_enabled", "monthly_limit", "used_credits", "utilization", "currency",
+                "decimal_places", "spend_limit_reached")}
+    if isinstance(profile, dict):
+        acct = profile.get("account") or {}
+        org = profile.get("organization") or {}
+        out["plan"] = {
+            "display_name": acct.get("display_name") or "",
+            "has_max": bool(acct.get("has_claude_max")),
+            "has_pro": bool(acct.get("has_claude_pro")),
+            "organization": org.get("name") or "",
+            "organization_type": org.get("organization_type") or "",
+            "rate_limit_tier": org.get("rate_limit_tier") or "",
+            "subscription_status": org.get("subscription_status") or "",
+            "billing_type": org.get("billing_type") or "",
+            "extra_usage_enabled": bool(org.get("has_extra_usage_enabled")),
+            "subscribed_at": org.get("subscription_created_at") or "",
+        }
+        out["available"] = True
+    return out
+
+
+_MCP_LINE = re.compile(r"^(?P<name>.+?): (?P<target>.+?) - (?P<status>[^\s].*)$")
+
+
+def _claude_mcp(cli):
+    """`claude mcp list`, parsed. The CLI checks each server's health as it
+    lists, which is the only reason this op takes longer than a file read."""
+    try:
+        proc = subprocess.run([cli, "mcp", "list"], stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+                              timeout=60, text=True)
+    except (OSError, subprocess.SubprocessError):
+        return {"servers": [], "error": "could not list MCP servers"}
+    servers = []
+    for raw in proc.stdout.splitlines():
+        m = _MCP_LINE.match(raw.strip())
+        if not m:
+            continue
+        status = m.group("status")
+        state = ("connected" if "✔" in status or "Connected" in status
+                 else "needs_auth" if "auth" in status.lower()
+                 else "failed")
+        target = m.group("target")
+        transport = ""
+        tm = re.search(r"\((SSE|HTTP|stdio)\)\s*$", target, re.I)
+        if tm:
+            transport = tm.group(1).lower()
+            target = target[:tm.start()].rstrip()
+        elif target.startswith("http"):
+            transport = "http"
+        else:
+            transport = "stdio"
+        servers.append({"name": m.group("name"), "target": target,
+                        "transport": transport, "state": state,
+                        "detail": status.lstrip("✔✘! ").strip()})
+    return {"servers": servers, "error": ""}
+
+
+def _claude_plugins(settings):
+    enabled = settings.get("enabledPlugins") if isinstance(settings, dict) else None
+    enabled = enabled if isinstance(enabled, dict) else {}
+    reg = _read_json(os.path.join(_claude_dir(), "plugins", "installed_plugins.json")) or {}
+    plugins = []
+    entries = reg.get("plugins") if isinstance(reg, dict) else None
+    for key, installs in (entries or {}).items():
+        inst = (installs or [{}])[0] if isinstance(installs, list) else (installs or {})
+        name, _, marketplace = key.partition("@")
+        plugins.append({"name": name, "marketplace": marketplace, "key": key,
+                        "version": inst.get("version") or "", "scope": inst.get("scope") or "",
+                        "enabled": bool(enabled.get(key, False)),
+                        "installed_at": inst.get("installedAt") or "",
+                        "updated_at": inst.get("lastUpdated") or ""})
+    for key, on in enabled.items():
+        if on and not any(p["key"] == key for p in plugins):
+            name, _, marketplace = key.partition("@")
+            plugins.append({"name": name, "marketplace": marketplace, "key": key,
+                            "version": "", "scope": "", "enabled": True,
+                            "installed_at": "", "updated_at": ""})
+    plugins.sort(key=lambda p: p["key"])
+    known = _read_json(os.path.join(_claude_dir(), "plugins", "known_marketplaces.json")) or {}
+    marketplaces = []
+    for name, entry in (known.items() if isinstance(known, dict) else []):
+        src = (entry or {}).get("source") or {}
+        marketplaces.append({"name": name, "source": src.get("repo") or src.get("url") or
+                             src.get("source") or "", "updated_at": (entry or {}).get("lastUpdated") or ""})
+    return {"plugins": plugins, "marketplaces": marketplaces}
+
+
+def _claude_settings(settings, global_conf):
+    """Global settings, minus anything that could be a secret: env is names
+    only, and the OAuth account block is never read."""
+    settings = settings if isinstance(settings, dict) else {}
+    perms = settings.get("permissions") if isinstance(settings.get("permissions"), dict) else {}
+    hooks = []
+    for event, groups in (settings.get("hooks") or {}).items():
+        for group in groups if isinstance(groups, list) else []:
+            for hook in (group or {}).get("hooks") or []:
+                if isinstance(hook, dict):
+                    hooks.append({"event": event, "matcher": (group or {}).get("matcher") or "",
+                                  "type": hook.get("type") or "command",
+                                  "command": hook.get("command") or hook.get("prompt") or "",
+                                  "timeout": hook.get("timeout")})
+    known = {"model", "theme", "permissions", "hooks", "env", "enabledPlugins",
+             "extraKnownMarketplaces", "statusLine", "autoMode"}
+    out = {
+        "model": settings.get("model") or "",
+        "theme": settings.get("theme") or "",
+        "permissions": {"allow": [str(x) for x in perms.get("allow") or []],
+                        "deny": [str(x) for x in perms.get("deny") or []],
+                        "ask": [str(x) for x in perms.get("ask") or []],
+                        "default_mode": perms.get("defaultMode") or ""},
+        "hooks": hooks,
+        "env_names": sorted(str(k) for k in (settings.get("env") or {}).keys()),
+        "status_line": bool(settings.get("statusLine")),
+        "auto_mode": bool(settings.get("autoMode")),
+        "other_keys": sorted(k for k in settings if k not in known),
+    }
+    conf = global_conf if isinstance(global_conf, dict) else {}
+    out["install"] = {
+        "method": conf.get("installMethod") or "",
+        "auto_updates": conf.get("autoUpdates"),
+        "startups": conf.get("numStartups"),
+        "first_start": conf.get("firstStartTime") or "",
+        "projects": len(conf.get("projects") or {}),
+        "user_mcp_servers": sorted((conf.get("mcpServers") or {}).keys()),
+    }
+    return out
+
+
+def _names_with(dirname, marker):
+    root = os.path.join(_claude_dir(), dirname)
+    try:
+        entries = sorted(os.listdir(root))
+    except OSError:
+        return []
+    found = []
+    for name in entries:
+        path = os.path.join(root, name)
+        if marker is None:
+            if name.endswith(".md"):
+                found.append(name[:-3])
+        elif os.path.isfile(os.path.join(path, marker)):
+            found.append(name)
+    return found
+
+
+def _claude_files():
+    memo = os.path.join(_claude_dir(), "CLAUDE.md")
+    try:
+        st = os.stat(memo)
+        memo_out = {"exists": True, "bytes": st.st_size,
+                    "modified_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(st.st_mtime))}
+    except OSError:
+        memo_out = {"exists": False, "bytes": 0, "modified_at": ""}
+    return {"config_dir": _claude_dir(), "memory": memo_out,
+            "skills": _names_with("skills", "SKILL.md"),
+            "agents": _names_with("agents", None),
+            "commands": _names_with("commands", None)}
+
+
+def _claude_sessions(days):
+    """Token totals from this account's own transcripts, deduplicated on the
+    message id because one reply is written once per content block. Bounded by
+    age and by bytes, so a long-lived account never turns a page load into a
+    full-disk read."""
+    root = os.path.join(_claude_dir(), "projects")
+    cutoff = time.time() - days * 86400
+    budget = 400 * 1024 * 1024
+    scanned = 0
+    truncated = False
+    sessions = []
+    projects = {}
+    by_day = {}
+    by_model = {}
+    kinds = ("input", "cache_create", "cache_read", "output")
+
+    def zero():
+        return {"input": 0, "cache_create": 0, "cache_read": 0, "output": 0}
+
+    def add(into, u):
+        into["input"] += u.get("input_tokens") or 0
+        into["cache_create"] += u.get("cache_creation_input_tokens") or 0
+        into["cache_read"] += u.get("cache_read_input_tokens") or 0
+        into["output"] += u.get("output_tokens") or 0
+
+    files = []
+    try:
+        for proj in os.listdir(root):
+            pdir = os.path.join(root, proj)
+            try:
+                for name in os.listdir(pdir):
+                    if not name.endswith(".jsonl"):
+                        continue
+                    path = os.path.join(pdir, name)
+                    try:
+                        st = os.stat(path)
+                    except OSError:
+                        continue
+                    if st.st_mtime >= cutoff:
+                        files.append((st.st_mtime, st.st_size, path, name[:-6]))
+            except OSError:
+                continue
+    except OSError:
+        pass
+    files.sort(reverse=True)
+
+    for mtime, size, path, sid in files:
+        if scanned + size > budget:
+            truncated = True
+            break
+        scanned += size
+        sess = {"id": sid, "title": "", "cwd": "", "branch": "", "model": "",
+                "first_at": "", "last_at": "", "messages": 0, "tokens": zero(),
+                "modified_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(mtime))}
+        seen = set()
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                for raw in f:
+                    if '"aiTitle"' in raw and not sess["title"]:
+                        try:
+                            sess["title"] = str(json.loads(raw).get("aiTitle") or "")
+                        except ValueError:
+                            pass
+                        continue
+                    if '"usage"' not in raw:
+                        if not sess["cwd"] and '"cwd"' in raw:
+                            try:
+                                sess["cwd"] = str(json.loads(raw).get("cwd") or "")
+                            except ValueError:
+                                pass
+                        continue
+                    try:
+                        rec = json.loads(raw)
+                    except ValueError:
+                        continue
+                    if rec.get("type") != "assistant":
+                        continue
+                    msg = rec.get("message")
+                    if not isinstance(msg, dict) or not isinstance(msg.get("usage"), dict):
+                        continue
+                    mid = msg.get("id") or rec.get("uuid") or ""
+                    if mid in seen:
+                        continue
+                    seen.add(mid)
+                    u = msg["usage"]
+                    ts = str(rec.get("timestamp") or "")
+                    if not sess["cwd"]:
+                        sess["cwd"] = str(rec.get("cwd") or "")
+                    if not sess["branch"]:
+                        sess["branch"] = str(rec.get("gitBranch") or "")
+                    model = str(msg.get("model") or "")
+                    if model:
+                        sess["model"] = model
+                    if not sess["first_at"]:
+                        sess["first_at"] = ts
+                    sess["last_at"] = ts
+                    sess["messages"] += 1
+                    add(sess["tokens"], u)
+                    day = ts[:10]
+                    if day:
+                        d = by_day.setdefault(day, {"date": day, "messages": 0,
+                                                    "sessions": set(), "tokens": zero()})
+                        d["messages"] += 1
+                        d["sessions"].add(sid)
+                        add(d["tokens"], u)
+                    if model:
+                        add(by_model.setdefault(model, zero()), u)
+        except OSError:
+            continue
+        if sess["messages"] == 0:
+            continue
+        sessions.append(sess)
+        p = projects.setdefault(sess["cwd"] or os.path.basename(os.path.dirname(path)),
+                                {"cwd": sess["cwd"], "sessions": 0, "messages": 0,
+                                 "last_at": "", "tokens": zero()})
+        p["sessions"] += 1
+        p["messages"] += sess["messages"]
+        p["last_at"] = max(p["last_at"], sess["last_at"])
+        for k in kinds:
+            p["tokens"][k] += sess["tokens"][k]
+
+    days_out = []
+    for day in sorted(by_day, reverse=True):
+        d = by_day[day]
+        days_out.append({"date": day, "messages": d["messages"],
+                         "sessions": len(d["sessions"]), "tokens": d["tokens"]})
+    total = zero()
+    for s in sessions:
+        for k in kinds:
+            total[k] += s["tokens"][k]
+    sessions.sort(key=lambda s: s["last_at"], reverse=True)
+    return {"days_back": days, "scanned_bytes": scanned, "truncated": truncated,
+            "count": len(sessions), "total": total,
+            "sessions": sessions[:60],
+            "projects": sorted(projects.values(), key=lambda p: p["last_at"], reverse=True),
+            "days": days_out, "models": by_model}
+
+
+def op_claude_inspect(cli, oauth_base, days="30"):
+    """Everything the Server agent page shows about this account's Claude Code.
+
+    Files are read as this account, the plan is asked with this account's
+    login, and the answer is numbers and names. One op, because each one
+    through sudo is a process start and the page wants all of it at once.
+    """
+    settings = _read_json(os.path.join(_claude_dir(), "settings.json"))
+    global_conf = _read_json(os.path.join(os.path.expanduser("~"), ".claude.json"))
+    found = shutil.which(cli)
+    out = {"installed": bool(found), "path": found or "", "version": "", "auth": None}
+    if found:
+        try:
+            ver = subprocess.run([found, "--version"], stdout=subprocess.PIPE,
+                                 stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+                                 timeout=30, text=True)
+            out["version"] = ver.stdout.strip().split(" ")[0]
+            st = subprocess.run([found, "auth", "status", "--json"],
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                stdin=subprocess.DEVNULL, timeout=30, text=True)
+            out["auth"] = json.loads(st.stdout or "null")
+        except (OSError, subprocess.SubprocessError, ValueError):
+            pass
+    out["usage"] = _claude_usage(oauth_base)
+    out["mcp"] = _claude_mcp(found) if found else {"servers": [], "error": "not installed"}
+    out["plugins"] = _claude_plugins(settings)
+    out["settings"] = _claude_settings(settings, global_conf)
+    out["files"] = _claude_files()
+    try:
+        out["sessions"] = _claude_sessions(max(1, min(int(days), 365)))
+    except ValueError:
+        out["sessions"] = _claude_sessions(30)
+    sys.stdout.write(json.dumps(out))
+    return 0
+
+
 OPS = {
     "pam": op_pam,
     "prepare": op_prepare,
@@ -396,6 +793,7 @@ OPS = {
     "cleanup": op_cleanup,
     "run": op_run,
     "claude-status": op_claude_status,
+    "claude-inspect": op_claude_inspect,
 }
 
 

@@ -70,6 +70,50 @@ def get_status(fresh: bool = False, actor: Actor = Depends(require_human),
             "install_command": f"curl -fsSL {config.CLAUDE_INSTALL_URL} | bash"}
 
 
+@router.get("/inspect")
+def get_inspect(fresh: bool = False, actor: Actor = Depends(require_human),
+                conn: sqlite3.Connection = Depends(get_db, scope="function")):
+    """The Server agent page: the account's plan and usage, connectors, plugins,
+    settings and sessions, read as that account, plus what its runs have spent
+    here. A read, and only ever of your own account."""
+    account = _account(actor, conn)
+    spend = _spend(conn, actor)
+    if account is None:
+        return {"auth": config.AUTH_MODE, "account": None, "can_act": False,
+                "problem": "this gatekeep account is not linked to a server account",
+                "inspected": None, "spend": spend}
+    can_act = hostaccount.can_act_as(account)
+    return {"auth": config.AUTH_MODE, "account": account.as_json(), "can_act": can_act,
+            "problem": "" if can_act else hostaccount.not_permitted(account),
+            "inspected": claudecode.inspect(account, fresh=fresh) if can_act else None,
+            "spend": spend}
+
+
+def _spend(conn: sqlite3.Connection, actor: Actor) -> dict:
+    """What this person's agents and conversations have cost through gatekeep,
+    as the CLI reported it. NULL costs stay out of the sums, not rounded to 0."""
+    def window(days: int | None) -> dict:
+        since = (("AND r.created_at >= strftime('%Y-%m-%dT%H:%M:%SZ', 'now', ?)", (f"-{days} days",))
+                 if days else ("", ()))
+        run = conn.execute(f"""
+            SELECT COUNT(*) AS runs, COALESCE(SUM(r.cost_usd), 0) AS cost,
+                   COALESCE(SUM(r.input_tokens), 0) AS input_tokens,
+                   COALESCE(SUM(r.output_tokens), 0) AS output_tokens,
+                   SUM(CASE WHEN r.status = 'succeeded' THEN 1 ELSE 0 END) AS succeeded,
+                   SUM(CASE WHEN r.status = 'failed' THEN 1 ELSE 0 END) AS failed
+            FROM agent_runs r JOIN agents a ON a.id = r.agent_id
+            WHERE a.owner_id = ? {since[0]}""", (actor.user_id, *since[1])).fetchone()
+        convo = conn.execute(f"""
+            SELECT COUNT(*) AS conversations, COALESCE(SUM(r.cost_usd), 0) AS cost
+            FROM conversations r WHERE r.created_by = ? {since[0]}""",
+            (actor.user_id, *since[1])).fetchone()
+        return {"runs": run["runs"], "run_cost": run["cost"],
+                "input_tokens": run["input_tokens"], "output_tokens": run["output_tokens"],
+                "succeeded": run["succeeded"] or 0, "failed": run["failed"] or 0,
+                "conversations": convo["conversations"], "conversation_cost": convo["cost"]}
+    return {"week": window(7), "month": window(30), "all": window(None)}
+
+
 @router.post("/install")
 def install(actor: Actor = Depends(require_human),
             conn: sqlite3.Connection = Depends(get_db, scope="function")):

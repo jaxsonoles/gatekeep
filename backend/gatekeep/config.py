@@ -56,6 +56,11 @@ HOST_PYTHON = os.environ.get("GATEKEEP_HOST_PYTHON", "/usr/bin/python3")
 CLAUDE_INSTALL_URL = "https://claude.ai/install.sh"
 CLAUDE_LOGIN_SECONDS = int(os.environ.get("GATEKEEP_CLAUDE_LOGIN_SECONDS", "600"))
 CLAUDE_INSTALL_SECONDS = int(os.environ.get("GATEKEEP_CLAUDE_INSTALL_SECONDS", "600"))
+# Where an account's Claude Code usage and plan are read from, with the login
+# that account already holds. Tests point it at a port nothing listens on.
+CLAUDE_OAUTH_API = os.environ.get("GATEKEEP_CLAUDE_OAUTH_API", "https://api.anthropic.com")
+# How far back the Server agent page reads an account's own session transcripts.
+CLAUDE_SESSION_DAYS = int(os.environ.get("GATEKEEP_CLAUDE_SESSION_DAYS", "30"))
 
 
 def system_auth() -> bool:
