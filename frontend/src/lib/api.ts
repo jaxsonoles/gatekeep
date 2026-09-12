@@ -330,6 +330,19 @@ export interface Issue {
 
 export interface Pull extends Issue {
   head_branch: string; base_branch: string; merged_at: string | null
+  /** Set once merged: how it landed and the commit on the base that did. */
+  merge_method: MergeMethod | ''; merge_sha: string
+}
+
+export type MergeMethod = 'merge' | 'squash' | 'rebase'
+
+/** What merging would meet, computed by git on every read of an open pull. */
+export interface MergeStatus {
+  mergeable: boolean
+  conflicts: string[]
+  ahead: number; behind: number
+  fast_forward: boolean
+  defaults: Record<MergeMethod, { title: string; message: string }>
 }
 
 export interface Agent {

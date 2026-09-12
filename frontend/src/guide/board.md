@@ -45,4 +45,4 @@ The repository's **Agents** tab holds three settings that shape every run agains
 
 ### Branches and the pull request
 
-Each card gets a branch named after it the first time it runs, off the repository's default branch. A pull request is a fast-forward merge of that branch into the default branch, so a branch that has fallen behind needs the agent, or you, to bring it up to date before it can merge.
+Each card gets a branch named after it the first time it runs, off the repository's default branch. A pull request lands that branch on the default branch, and the default branch may have moved on in the meantime: gatekeep merges the two the way GitHub does, and only a conflict stops it. See [Merge](#loop) for the three ways to land a branch.

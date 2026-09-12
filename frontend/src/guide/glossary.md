@@ -11,7 +11,7 @@
 | **Worktree** | The disposable checkout a run works in. Deleted when the run ends. |
 | **Verify command** | A command run in the checkout after the agent commits. A card reaches Review only if it exits zero. |
 | **Verdict** | The first line of a review, `Verdict: approve` or `Verdict: request changes`. Only an explicit approve opens a pull request. |
-| **Pull request** | A fast-forward merge of a card's branch into the default branch, opened by gatekeep on an approved review and merged by you. |
+| **Pull request** | A request to land a branch on the default branch, opened by gatekeep on an approved review and merged by you as a merge commit, a squash or a rebase. |
 | **Agent** | An account you hand to an AI coding tool. Has a name, a role, an optional model and, if you mint one, a token. |
 | **Role** | What an agent is for: instructions, model, effort, budget, timeout, tools, and what it may commit. |
 | **Write scope** | The part of a role that binds: nothing, docs only, or code. Applied by gatekeep when it stages the commit. |

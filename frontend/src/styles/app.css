@@ -862,6 +862,24 @@ pre.codeblock {
 
 .loading { padding: 40px; text-align: center; color: var(--fg-muted); }
 
+/* ---------- pull request merge box ---------- */
+.mergebox-status { display: flex; align-items: flex-start; gap: 12px; padding: 14px 16px; border-bottom: 1px solid var(--border-muted); }
+.mergebox-status b { display: block; font-size: 14px; margin-bottom: 2px; }
+.mergebox-icon {
+  display: inline-flex; align-items: center; justify-content: center; flex: none;
+  width: 28px; height: 28px; border-radius: var(--radius-full); color: var(--fg-on-emphasis);
+  background: var(--fg-muted);
+}
+.mergebox-status.ok .mergebox-icon { background: var(--success); }
+.mergebox-status.err .mergebox-icon { background: var(--danger); }
+.mergebox-status.warn .mergebox-icon { background: var(--attention); }
+.mergebox-confirm { display: flex; flex-direction: column; gap: 10px; }
+.mergebox-method { align-items: flex-start; padding: 8px; }
+.mergebox-method .check { margin-top: 2px; }
+.btn-split { display: inline-flex; }
+.btn-split .btn:first-child { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.btn-split .btn.caret { padding: 0 8px; border-top-left-radius: 0; border-bottom-left-radius: 0; border-left-color: rgba(255, 255, 255, .25); }
+
 .alert {
   display: flex; align-items: flex-start; gap: 10px;
   padding: 12px 16px; font-size: 14px; margin-bottom: 16px;
