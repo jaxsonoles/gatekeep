@@ -1,0 +1,50 @@
+This is the whole process, from an idea to merged code, as you will experience it.
+
+### 1. Open an issue
+
+Press **New issue** on the Issues tab. The title is the ask, written as an instruction. The description is what "done" looks like: which files matter, what must keep working, what would make you reject it. Markdown works. The issue lands in Backlog on the board as a card.
+
+Everything you write in an issue reaches the agent as data, inside a fence, labelled as the task. It is never composed into the agent's instructions. That is why a card cannot talk an agent into ignoring its role.
+
+### 2. Send it to a stage
+
+On the issue's page there is a pipeline panel with the stage buttons.
+
+- **Write a spec** has an agent read the code and post a specification on the issue. Nothing is committed. Use it for anything bigger than a one-liner, or anything you cannot yet describe precisely yourself.
+- **Implement** has an agent write the change and its tests on a branch, then hands the branch to the reviewer.
+- **Review again** re-reviews the branch a card already has and posts a fresh verdict.
+
+Pressing a button moves the card to Ready. Ready means queued. When the worker claims it, the card moves to In progress and a run opens. You can follow the run live from the card, the issue, or the Runs tab.
+
+If the board has no agent set for that stage, the button asks you to pick one for this run. Set them once under **Pipeline** on the board and it stops asking.
+
+### 3. A spec comes back
+
+The spec agent posts its specification as a comment on the issue, and the card returns to Backlog. Read it. If it is wrong, edit the issue or reply in a comment, then press **Write a spec** again or go on to **Implement**. The implement agent reads the issue and every comment on it, so the spec is its brief.
+
+### 4. An implement run lands, and gets reviewed
+
+When the implement agent finishes, gatekeep commits what the role allows onto the card's branch and, if the repository has a verify command, runs it. A card only moves forward if that command passes.
+
+Then gatekeep opens a review run on its own. This is the one run nobody presses a button for. The review agent reads the diff and posts a verdict on the issue. Its report starts with a line that says `Verdict: approve` or `Verdict: request changes`.
+
+- An explicit approve opens a **pull request**. The card moves to Review, which on the board means "a pull request is waiting for you".
+- Anything else, a request for changes, a hedge like "fine with fixes", or no verdict line at all, sends the card back to Backlog with the findings on the issue.
+
+If no review agent is set, the pull request opens as soon as the implement run lands.
+
+### 5. Changes were requested
+
+Read the reviewer's findings on the issue. Press **Implement** again and the next run reads them and works on the same branch. Or fix it yourself: clone the branch, push, and press **Review again**. Nothing re-implements unless you press something.
+
+### 6. Merge
+
+Open the pull request. It is titled after the card, authored by the agent that wrote the branch, and carries the agent's own summary and the reviewer's report. Look at the diff, then press **Merge pull request**. That moves the default branch, moves the card to Done, and closes the issue. Closing the pull request instead sends the card back to Backlog with its branch kept.
+
+### What happens when something goes wrong
+
+Every non-success goes to Backlog for a person: a failed run, a run you stopped, a verify command that failed, a denied run, a closed pull. The branch is kept. Nothing retries by itself, and nothing loops. The reason is on the issue as a comment or on the run as its log.
+
+### One card, one branch
+
+A card has one branch for its whole life. A second implement run, a fix after review, and a re-review all work on it, and the card has one pull request that a second pass updates rather than duplicating.

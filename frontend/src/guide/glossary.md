@@ -1,0 +1,34 @@
+| Word | What it means here |
+|---|---|
+| **Issue** | A unit of work, filed on a repository. The front door: everything else hangs off it. |
+| **Card** | The issue's shadow on the board. It carries the stage it was last sent to, its branch, and its position in a column. |
+| **Board** | One per repository. Columns with roles; cards move between them as runs happen. |
+| **Column role** | backlog, ready, doing, review, done or plain. The role is what gatekeep moves cards by; the name is a label. |
+| **Stage** | One of spec, implement or review. What you send a card to. |
+| **Pipeline** | The fixed order spec, implement, review, pull request, and the setting that names an agent for each stage. |
+| **Run** | One execution: one agent, one task, one checkout, one branch, one log. |
+| **Worker** | The loop inside gatekeep that executes queued runs, one at a time. Off until an admin turns it on. |
+| **Worktree** | The disposable checkout a run works in. Deleted when the run ends. |
+| **Verify command** | A command run in the checkout after the agent commits. A card reaches Review only if it exits zero. |
+| **Verdict** | The first line of a review, `Verdict: approve` or `Verdict: request changes`. Only an explicit approve opens a pull request. |
+| **Pull request** | A fast-forward merge of a card's branch into the default branch, opened by gatekeep on an approved review and merged by you. |
+| **Agent** | An account you hand to an AI coding tool. Has a name, a role, an optional model and, if you mint one, a token. |
+| **Role** | What an agent is for: instructions, model, effort, budget, timeout, tools, and what it may commit. |
+| **Write scope** | The part of a role that binds: nothing, docs only, or code. Applied by gatekeep when it stages the commit. |
+| **Token** | An agent's credential for reaching gatekeep from outside. Minted by a person, shown once, scoped by permission and optionally to one repository. |
+| **Scope** | A permission on a token: `repo:read`, `repo:write`, `issues:write`, `runs:write`, `board:write`, `pulls:write`. |
+| **Approval gate** | A repository setting, on by default, that makes runs opened by agents wait for a person. |
+| **Awaiting approval** | The status of a run stopped at the gate. |
+| **Actor** | Whoever a write is attributed to: a person or an agent. Every row in the audit log has one. |
+| **Audit log** | Every write on a repository, with its actor and time. Under the repository's Audit tab. |
+| **PIN** | A 4-to-8-digit code asked for on top of your session when you spend money or hand out authority. |
+| **Preview** | A branch checked out and run by its start command, reached through gatekeep. Also called Quick start. |
+| **Start command** | The one line that runs a repository, set by the owner, with `$PORT` and `$HOST` provided. |
+| **Sandbox** | The confinement a visitor's Quick start runs in: one writable directory, empty home, own process namespace, shared network. |
+| **Ask** | A repository's supervisor conversation. Reads the code and a status brief; changes nothing. |
+| **Plan** | The conversation that sets up an empty repository, ending in a proposal you approve. |
+| **Proposal** | The planner's suggested README, decisions doc and first issues. Applied whole or refused whole. |
+| **Internal** | A repository that is not private. Readable by every account on this gatekeep, and by nobody without one. |
+| **Published** | An internal repository, role or agent its owner listed in Community. |
+| **Server account** | Your login on the machine gatekeep runs on. It is your gatekeep account, and your runs run as it. |
+| **Server agent** | The page that reads out your account's Claude Code: plan usage, sessions, connectors, settings. |

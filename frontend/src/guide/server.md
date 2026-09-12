@@ -1,0 +1,23 @@
+**Server settings**, in the initials menu for admins, holds the few things set once for everyone on this gatekeep. What each person does with them is on their own account page.
+
+### Worker
+
+The switch that executes runs. On means dispatched cards are picked up within a few seconds and executed with each owner's own Claude Code. Off means dispatched cards queue and wait. The panel shows how many are queued and which run is going.
+
+**Turn the worker on** and **Turn the worker off** both ask for your PIN, because this is the switch that starts spending for every account on the server. Turning it off never interrupts a run already going. Once flipped here the setting holds across restarts and wins over anything set in the environment.
+
+A fresh install ships with the worker off, so starting the server never begins executing AI runs on its own. Turn it on when you are ready for the first run.
+
+### Telegram bot
+
+One bot serves every account on the server: each person links their own phone to it and gets their own messages. Make a bot in Telegram with **@BotFather** (`/newbot`), paste its token under **Telegram bot** and press **Connect bot**. gatekeep checks it with Telegram before keeping it, and the token is never shown again. The badge turns into the bot's name.
+
+Give it a bot of its own. Telegram lets one program poll a token, so a bot shared with anything else goes deaf here. **Replace bot** switches to a different one and unlinks every phone. **Remove** takes it away and drops queued messages.
+
+### Address for links
+
+Where a message's **Open in gatekeep** button points. Enter the address phones can reach; over Tailscale that is the `tailscale serve` name, such as `https://host.your-tailnet.ts.net`. Leave it empty and messages carry no link.
+
+### Everything else
+
+Every other setting is an environment variable read when gatekeep starts: bind address and port, the data directory, run timeout and budget defaults, preview limits and lifetimes, chat limits, and the notification switch. The README's Configuration table lists them all with their defaults. gatekeep binds loopback only and refuses to start on any other address under server accounts, so reach it over Tailscale or an SSH tunnel.

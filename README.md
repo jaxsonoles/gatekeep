@@ -1025,6 +1025,7 @@ backend/gatekeep/
     git_http.py   git smart-HTTP so you can clone and push
 frontend/src/
   pages/repo/Board.tsx    the kanban board
+  guide/*.md              the in-app Guide (initials menu → Guide), one file per section
   ...
 deploy/gatekeep.service      systemd user unit
 ```

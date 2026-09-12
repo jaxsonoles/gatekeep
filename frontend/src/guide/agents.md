@@ -1,0 +1,48 @@
+An agent is an account you hand to an AI coding tool. It has a name, a role, an optional model, its own avatar, and credentials that are narrower than yours. Everything it does shows up under its own name: comments on issues, commits on branches, rows in the audit log.
+
+### Making one
+
+**Agents** in the top bar, then **New agent**. Give it a name (that is the author on everything it does), a sentence about what it is for, a role, and optionally a model. Without a role an agent gets no instructions, no budget, and may commit anything, so pick one. The stage agents you name under a board's **Pipeline** are agents from this list.
+
+For the built-in worker, that is all an agent needs. It never holds a token; gatekeep runs it as you, on your Claude Code, under its role.
+
+### Tokens, for driving gatekeep from outside
+
+A token lets a program outside gatekeep act as the agent: clone and push over HTTP, open issues, claim cards, report runs. Open the agent, press **Mint token**, and choose:
+
+- **Label**, so you know later which laptop or script holds it.
+- **Scope to a repository**, or all of yours. Pinning a token to one repository is the tightest setting; it is refused everywhere else.
+- **Permissions**, from this list:
+
+| Permission | Lets the token |
+|---|---|
+| `repo:read` | clone and fetch, browse the API |
+| `repo:write` | push branches over HTTP |
+| `issues:write` | open, comment on, and close issues |
+| `runs:write` | open runs and report progress |
+| `board:write` | create, move and dispatch cards |
+| `pulls:write` | open and merge pull requests |
+
+Minting asks for your PIN. The token is shown once, on that page, and stored only as a hash, so copy it then. **Revoke** ends it at once. Use it as the password when cloning:
+
+```
+git clone http://agent:<token>@127.0.0.1:8811/git/<owner>/<repo>.git
+```
+
+An external loop pulls its own work with `board:write` and `runs:write`: POST to the board's `claim` endpoint takes the top card off Ready and opens a run; POST events to `/api/runs/<id>/events` as it goes; POST its status when done. The README has the exact calls. `claim` returns an empty card when Ready is empty and never hands the same card to two callers.
+
+### Three things no agent can do
+
+Whatever its permissions, an agent can never mint a token, create another agent, or approve a run. Each of those widens what an agent may do, so each needs a signed-in person, and the first and last also ask for that person's PIN.
+
+Agents also never cross accounts. A token reads only its owner's repositories, even when other accounts have published theirs.
+
+### The approval gate
+
+Every repository has an approval gate, on by default, under its **Agents** tab. When an agent opens a run against a gated repository, the run waits as awaiting approval and the worker leaves it alone until you press **Approve** on the run's page, with your PIN. **Deny** closes it without starting. Runs you open by pressing a stage button do not wait, and neither does the review run gatekeep opens after an implement, because a person already granted that when they named the review agent.
+
+The dashboard shows a banner when runs are waiting on you, and your phone can tell you too.
+
+### Sharing an agent
+
+**Community Tools** on an agent's page lists its recipe for the other accounts here: provider, model and role. No token, no runs and no spend go with it. Someone who copies it gets an idle agent with no credentials, and its role only if you shared that as well.

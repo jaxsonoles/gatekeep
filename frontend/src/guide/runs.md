@@ -1,0 +1,49 @@
+A run is one execution: one agent, one task, one checkout, one branch. **Runs** in the top bar lists every run across your repositories; a repository's own Runs tab lists its share. Each run keeps its full history forever.
+
+### What the worker does with a run
+
+The worker is the loop inside gatekeep that executes queued runs, one at a time, oldest first. For each one it:
+
+1. builds a git worktree under gatekeep's data directory, branched off the repository's default branch, or checks out the card's existing branch;
+2. starts Claude Code with that checkout as its working directory, under the role's instructions, model, tool list and budget, running as the agent owner's server account and spending their subscription;
+3. streams every tool call into the run log as it happens;
+4. commits what the role's write scope allows onto the run's branch, and lists what it discarded;
+5. runs the repository's verify command, if there is one;
+6. hands the card on by stage, and deletes the worktree.
+
+The whole thing runs with `acceptEdits`: the agent writes files without prompting but cannot reach the genuinely dangerous tools. Nothing from the host comes along. Every run starts with no MCP servers, no plugins and no skills from the machine, so a card cannot steer an agent into your mail, and the token bill stays with the task.
+
+### The worker switch
+
+The worker is off on a fresh install and stays off until an admin turns it on under **Server settings**, with their PIN. It takes effect within a few seconds, needs no restart, and holds across restarts. Turning it off never interrupts a run already going; it stops new ones being claimed. The lamp in the top bar shows the current state.
+
+### Reading a run
+
+A run's page has:
+
+- **The log**, live while it runs. Each tool call, each message, and gatekeep's own events such as the commit and the verify result.
+- **Agent summary**, what the agent said it did.
+- **Files touched**, the diff against the default branch.
+- **Task**, the exact text that was sent to the agent.
+- **Details**: agent, branch, permission mode, timings, whether approval was needed, **Cost** in dollars and tokens as the CLI reported it, and **Verify** with the exit code.
+- **Blast radius**, a reminder of what the run could and could not reach.
+
+### Statuses
+
+| Status | Meaning |
+|---|---|
+| awaiting approval | An agent opened it on a gated repository. It waits for **Approve** or **Deny**. |
+| queued | Waiting for the worker. |
+| running | Claude Code is working in the checkout. |
+| succeeded | The agent finished and the commit, if any, landed on the branch. |
+| failed | It errored, timed out, was stopped, or the verify command rejected it. |
+
+**Stop run** ends a queued or running run. The kill reaches the whole process group, so a stuck run always stops. Default limits: 30 minutes per run, and $5 for a run whose role sets no budget.
+
+### After a run
+
+Where the card goes depends on the stage, and the pipeline section above describes it. Every success and failure is written to the issue as a comment from the agent, with a link to the run. If the run left a branch and no pull request exists, **Open pull request** on the run's page makes one by hand.
+
+### The review handoff
+
+After an implement run lands and passes verify, gatekeep opens a review run on its own. It is attributed to gatekeep rather than to you or to the previous agent, because nobody pressed anything. It happens once per implement run, the reviewer's role cannot write, and a rejected review waits for you. This is the only run gatekeep ever opens by itself.

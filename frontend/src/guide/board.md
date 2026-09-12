@@ -1,0 +1,48 @@
+Every repository has one board, made the first time you open the tab. Every issue is a card on it, and the card is how gatekeep tracks work: which stage it was last sent to, which branch it owns, which run is going.
+
+### Columns and what they mean
+
+Columns have a name and a role. The name is a label you can change. The role is what gatekeep moves cards by, and it is fixed to one of five meanings:
+
+| Role | Meaning |
+|---|---|
+| backlog | Issues land here. Send one to spec or straight to implement. |
+| ready | Queued. The worker picks these up in order. |
+| doing | An agent is working. |
+| review | A pull request is waiting for you. |
+| done | Merged. |
+
+A sixth role, plain, is for columns you use by hand, for example a Blocked column. gatekeep never moves a card into or out of a plain column.
+
+You can rename a column, change its role, set a WIP limit, add columns with **Column**, or delete an empty one from **Column settings**. The five roles above should each exist once; a board with no review column has nowhere to put a pull request.
+
+### Cards
+
+Click a card's title to open it. From there you can send it to a stage with the same buttons the issue page has, open the issue or the current run, or **Remove from the board**. Removing a card does not close the issue.
+
+Cards can be dragged between columns, and dropping one between two others keeps that order. Dragging is bookkeeping: only a stage button starts a run for the built-in worker. A card sitting in Ready with no run is what an external agent polling the claim endpoint takes next (see Agents and tokens).
+
+**New issue** at the bottom of Backlog opens an issue and adds its card in one step. Any issue that is not on the board yet shows **Add to board** on its page.
+
+### The Pipeline button
+
+**Pipeline**, top right of the board and owner-only, is where you name the agent for each of the three stages: spec, implement and review. This is the board's only setting.
+
+- Leaving spec or implement empty makes the button ask you to pick an agent each time.
+- Leaving review empty means the pull request opens as soon as an implement run lands, with no review.
+
+Naming a review agent is what lets gatekeep hand every finished implement run on without asking. Only a signed-in person can set these; an agent token cannot, so an agent can never make itself the reviewer of its own work.
+
+### The repository's agent policy
+
+The repository's **Agents** tab holds three settings that shape every run against it.
+
+**Agents may push.** When off, every agent token is refused at push time and on write APIs, whatever scopes it holds. Your own pushes are unaffected.
+
+**Approval gate.** On by default. A run an agent opens against this repository starts as awaiting approval and cannot advance until you approve it from the Runs page. A run you open by pressing a stage button does not wait, because you are the approval.
+
+**Verify command.** One line, run inside the run's checkout after the agent commits, as you, on this machine. A card only reaches Review if it exits zero. Leave it empty and Review means only that the agent stopped there. This is the setting that makes the Review column trustworthy while you are away, so set it on any repository with tests.
+
+### Branches and the pull request
+
+Each card gets a branch named after it the first time it runs, off the repository's default branch. A pull request is a fast-forward merge of that branch into the default branch, so a branch that has fallen behind needs the agent, or you, to bring it up to date before it can merge.
