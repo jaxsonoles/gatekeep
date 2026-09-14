@@ -16,7 +16,7 @@ import uuid
 
 import pytest
 
-from gatekeep import config, relay, worker
+from gatekeep import autoapprove, config, relay, worker
 from gatekeep.auth import ALL_SCOPES
 from gatekeep.db import cursor
 
@@ -77,6 +77,18 @@ proc.stdin.close(); proc.wait(timeout=10)
 def asking_cli(tmp_path, monkeypatch):
     script = tmp_path / "asking-claude"
     script.write_text(ASKING_CLI)
+    script.chmod(script.stat().st_mode | stat.S_IEXEC)
+    monkeypatch.setattr(config, "AGENT_CLI", str(script))
+    return script
+
+
+def _asking_cli_for(tmp_path, monkeypatch, command: str):
+    """The same stub, asking about an arbitrary Bash command instead of the
+    touch it asks about by default — for driving a call through
+    auto-approval instead of a person."""
+    script = tmp_path / "asking-claude"
+    script.write_text(ASKING_CLI.replace(
+        '"command": "touch ALLOWED.txt"', '"command": ' + json.dumps(command)))
     script.chmod(script.stat().st_mode | stat.S_IEXEC)
     monkeypatch.setattr(config, "AGENT_CLI", str(script))
     return script
@@ -338,3 +350,149 @@ class TestFromThePhone:
         assert linked.get(f"/api/runs/{run['id']}").json()["prompts"], "still open"
         linked.post(f"/api/runs/{run['id']}/prompts/{prompt['id']}/deny")
         thread.join(timeout=30)
+
+
+class TestAutoApproval:
+    def test_the_switch_is_not_a_blanket_bypass(
+            self, user, repo, agent, asking_cli, relay_here):
+        """ASKING_CLI's own call, `Bash(touch ALLOWED.txt)`, is not on the
+        safe list — the switch on still opens a prompt and still waits."""
+        user.put(f"/api/repos/{repo['full_name']}/agent-policy",
+                 json={"auto_approve": True})
+        run, thread, _ = _start(user, repo, agent)
+        prompt = _wait_for_prompt(user, run["id"])
+        assert prompt["tool_name"] == "Bash"
+        user.post(f"/api/runs/{run['id']}/prompts/{prompt['id']}/allow")
+        thread.join(timeout=30)
+        assert not thread.is_alive()
+
+    def test_a_safe_call_finishes_with_no_human_answer(
+            self, user, repo, agent, tmp_path, monkeypatch, relay_here):
+        user.put(f"/api/repos/{repo['full_name']}/agent-policy",
+                 json={"auto_approve": True})
+        _asking_cli_for(tmp_path, monkeypatch, "git status")
+        run, thread, _ = _start(user, repo, agent)
+        thread.join(timeout=30)
+        assert not thread.is_alive()
+        detail = user.get(f"/api/runs/{run['id']}").json()
+        assert detail["run"]["status"] == "succeeded"
+        assert detail["run"]["summary"] == "asked and allow"
+        assert detail["prompts"] == [], "never open, never shown as waiting"
+        messages = [e["message"] for e in detail["events"] if e["kind"] == "prompt"]
+        assert any("allowed automatically" in m for m in messages)
+        assert not any("waiting for you" in m for m in messages)
+
+    def test_the_same_call_still_blocks_with_the_switch_off(
+            self, user, repo, agent, tmp_path, monkeypatch, relay_here):
+        _asking_cli_for(tmp_path, monkeypatch, "git status")
+        run, thread, _ = _start(user, repo, agent)
+        prompt = _wait_for_prompt(user, run["id"])
+        user.post(f"/api/runs/{run['id']}/prompts/{prompt['id']}/allow")
+        thread.join(timeout=30)
+        assert not thread.is_alive()
+
+    def test_the_activity_feed_carries_it_and_not_as_a_user(
+            self, user, repo, agent, tmp_path, monkeypatch, relay_here):
+        user.put(f"/api/repos/{repo['full_name']}/agent-policy",
+                 json={"auto_approve": True})
+        _asking_cli_for(tmp_path, monkeypatch, "git status")
+        run, thread, _ = _start(user, repo, agent)
+        thread.join(timeout=30)
+        feed = user.get(f"/api/repos/{repo['full_name']}/activity").json()["events"]
+        entry = next(e for e in feed if e["action"] == "run.prompt.auto")
+        assert entry["actor_kind"] != "user"
+
+    def test_answering_it_afterwards_is_409(
+            self, user, repo, agent, tmp_path, monkeypatch, relay_here):
+        user.put(f"/api/repos/{repo['full_name']}/agent-policy",
+                 json={"auto_approve": True})
+        _asking_cli_for(tmp_path, monkeypatch, "git status")
+        run, thread, _ = _start(user, repo, agent)
+        thread.join(timeout=30)
+        with cursor() as conn:
+            pid = conn.execute("SELECT id FROM run_prompts WHERE run_id=?",
+                               (run["id"],)).fetchone()["id"]
+        res = user.post(f"/api/runs/{run['id']}/prompts/{pid}/allow")
+        assert res.status_code == 409
+
+
+class TestClassify:
+    ALLOW = [
+        ("Read", {"file_path": "x"}), ("Glob", {"pattern": "*.py"}),
+        ("Grep", {"pattern": "x"}), ("NotebookRead", {"notebook_path": "x"}),
+        ("TodoWrite", {"todos": []}),
+        ("Bash", {"command": "ls -la"}),
+        ("Bash", {"command": "cat file.txt"}),
+        ("Bash", {"command": "git status"}),
+        ("Bash", {"command": "git diff HEAD~1"}),
+        ("Bash", {"command": "git log --oneline"}),
+        ("Bash", {"command": "git show HEAD"}),
+        ("Bash", {"command": "git rev-parse HEAD"}),
+        ("Bash", {"command": "git ls-files"}),
+        ("Bash", {"command": "git branch"}),
+        ("Bash", {"command": "pytest -x tests/"}),
+        ("Bash", {"command": "python -m pytest"}),
+        ("Bash", {"command": "python3 -m pytest -k foo"}),
+        ("Bash", {"command": "npm test"}),
+        ("Bash", {"command": "npm run build"}),
+        ("Bash", {"command": "node --version"}),
+        ("Bash", {"command": "node -v"}),
+        ("Bash", {"command": "find . -name '*.py'"}),
+    ]
+
+    ASK = [
+        ("Write", {"file_path": "x", "content": "x"}),
+        ("Edit", {"file_path": "x"}),
+        ("NotebookEdit", {"notebook_path": "x"}),
+        ("Task", {}),
+        ("WebFetch", {"url": "http://x"}),
+        ("WebSearch", {"query": "x"}),
+        ("mcp__gatekeep__approve", {}),
+        ("Bash", {}),                                 # no command
+        ("Bash", {"command": ""}),
+        ("Bash", {"command": "sudo ls"}),
+        ("Bash", {"command": "curl http://example.com"}),
+        ("Bash", {"command": "rm file.txt"}),
+        ("Bash", {"command": "mv a b"}),
+        ("Bash", {"command": "chmod +x a"}),
+        ("Bash", {"command": "chown a b"}),
+        ("Bash", {"command": "wget http://example.com"}),
+        ("Bash", {"command": "ssh host"}),
+        ("Bash", {"command": "nc -l 1234"}),
+        ("Bash", {"command": "pip install x"}),
+        ("Bash", {"command": "npm install x"}),
+        ("Bash", {"command": "git push origin main"}),
+        ("Bash", {"command": "git config user.name x"}),
+        ("Bash", {"command": "git remote add x y"}),
+        ("Bash", {"command": "git commit -m x"}),
+        ("Bash", {"command": "git branch -D main"}),
+        ("Bash", {"command": "gh pr list"}),
+        ("Bash", {"command": "python script.py"}),
+        ("Bash", {"command": "node app.js"}),
+        ("Bash", {"command": "ls /etc/passwd"}),
+        ("Bash", {"command": "cat ~/.ssh/id_rsa"}),
+        ("Bash", {"command": "cat ../secret.txt"}),
+        ("Bash", {"command": "find . -name '*.py' -exec rm {} +"}),
+        # every blocking character, one command at a time
+        ("Bash", {"command": "ls; rm -rf /"}),
+        ("Bash", {"command": "ls && rm -rf /"}),
+        ("Bash", {"command": "ls || true"}),
+        ("Bash", {"command": "cat a.txt | grep x"}),
+        ("Bash", {"command": "echo `whoami`"}),
+        ("Bash", {"command": "echo $(whoami)"}),
+        ("Bash", {"command": "ls > out.txt"}),
+        ("Bash", {"command": "ls >> out.txt"}),
+        ("Bash", {"command": "cat < in.txt"}),
+        ("Bash", {"command": "ls\nrm -rf /"}),
+        # not a dict
+        ("Bash", "ls -la"),
+        ("Bash", None),
+    ]
+
+    @pytest.mark.parametrize("tool_name,tool_input", ALLOW)
+    def test_allow(self, tool_name, tool_input):
+        assert autoapprove.classify(tool_name, tool_input) == "allow"
+
+    @pytest.mark.parametrize("tool_name,tool_input", ASK)
+    def test_ask(self, tool_name, tool_input):
+        assert autoapprove.classify(tool_name, tool_input) == "ask"

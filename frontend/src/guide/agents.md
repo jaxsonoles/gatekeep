@@ -45,6 +45,10 @@ Every repository has an approval gate, on by default, under its **Agents** tab. 
 
 The dashboard shows a banner when runs are waiting on you, and your phone can tell you too.
 
+### Auto-approve safe commands
+
+Also under a repository's **Agents** tab, **Auto-approve safe commands** answers a run's obviously-safe tool prompts by itself — reading a file, `git status`, `pytest`, and similar — so a run does not stop for a question that only ever has one sensible answer. It is off by default. Anything that is not clearly read-only, including a chained or piped shell command, still stops and asks you, exactly as it does with the setting off. See [Runs and the worker](#runs) for what gets auto-answered and where it shows up afterwards.
+
 ### Sharing an agent
 
 **Community Tools** on an agent's page lists its recipe for the other accounts here: provider, model and role. No token, no runs and no spend go with it. Someone who copies it gets an idle agent with no credentials, and its role only if you shared that as well.

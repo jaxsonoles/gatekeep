@@ -271,6 +271,8 @@ export interface Repo {
   id: number; name: string; owner: string; full_name: string
   description: string; default_branch: string
   is_private: boolean; agent_write: boolean; agent_approval: boolean
+  /** Answers an obviously-safe tool call without a person; unsafe still asks. */
+  auto_approve: boolean
   /** Listed under Community Tools. Owner-set, never while private. */
   published: boolean; topics: string[]
   /** Owner-only: absent for anyone else, since it can name local paths. */
@@ -483,6 +485,7 @@ export interface Run {
 export interface RunPrompt {
   id: number; run_id: number; tool_name: string; input: string
   decision: '' | 'allow' | 'deny'; message: string; created_at: string
+  via: '' | 'web' | 'telegram' | 'auto'
 }
 
 /** One step of a transcript: what the agent said, or a tool call paired with

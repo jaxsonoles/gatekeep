@@ -71,7 +71,7 @@ export function RepoAgentsPage() {
 
   // Its own endpoint, not the repo PATCH: these two flags are what bound an
   // agent token, so a token must not be able to reach them.
-  async function toggle(field: 'agent_write' | 'agent_approval', value: boolean) {
+  async function toggle(field: 'agent_write' | 'agent_approval' | 'auto_approve', value: boolean) {
     await api.put(`/api/repos/${repo.owner}/${repo.name}/agent-policy`, { [field]: value })
     reload()
   }
@@ -108,7 +108,7 @@ export function RepoAgentsPage() {
               </span>
             </label>
           </div>
-          <div className="checkline" style={{ marginBottom: 0 }}>
+          <div className="checkline">
             <input type="checkbox" id="aa" checked={repo.agent_approval}
               onChange={(e) => toggle('agent_approval', e.target.checked)} />
             <label htmlFor="aa" className="body">
@@ -117,6 +117,18 @@ export function RepoAgentsPage() {
                 A run an agent opens against this repository starts in{' '}
                 <span className="mono">awaiting_approval</span> and cannot advance
                 until you approve it from the Runs page.
+              </span>
+            </label>
+          </div>
+          <div className="checkline" style={{ marginBottom: 0 }}>
+            <input type="checkbox" id="ax" checked={repo.auto_approve}
+              onChange={(e) => toggle('auto_approve', e.target.checked)} />
+            <label htmlFor="ax" className="body">
+              <b>Auto-approve safe commands</b>
+              <span>
+                Lets a run answer its own obviously-safe questions — reading a file,
+                <span className="mono"> git status</span>, <span className="mono">pytest</span> — without
+                waiting on you. Unsafe commands still stop and ask, exactly as today.
               </span>
             </label>
           </div>
