@@ -617,6 +617,29 @@ class TestTheWorkerCanAlwaysStop:
         detail = user.get(f"/api/runs/{run['id']}").json()["run"]
         assert detail["exit_code"] == worker.EXIT_TURNS
 
+    def test_the_turn_budget_stops_the_run_on_the_turn_not_after_it(
+            self, user, repo, agent, tmp_path, monkeypatch):
+        """A run that never goes quiet used to run its whole budget past the
+        line: the check lived on the idle tick, and a CLI that keeps talking
+        never gives one. The budget is a bound only if it is checked on the
+        turn that crosses it."""
+        self._stub(tmp_path, monkeypatch,
+                   "for i in $(seq 1 40); do\n"
+                   "  echo '{\"type\":\"assistant\",\"message\":{\"content\":"
+                   "[{\"type\":\"text\",\"text\":\"turn '$i'\"}]}}'\n"
+                   "  sleep 0.1\n"
+                   "done\n", "chatty-agent")
+        run = self._run(user, repo, agent)
+        claimed = worker.claim_next()
+        policy = dict(roles.resolve_policy(None), max_turns=3)
+        monkeypatch.setattr(roles, "policy_for_run", lambda _run: policy)
+
+        worker.execute(claimed)
+        detail = user.get(f"/api/runs/{run['id']}").json()
+        assert detail["run"]["exit_code"] == worker.EXIT_TURNS
+        spoken = [e for e in detail["events"] if e["kind"] == "message"]
+        assert len(spoken) <= 4, f"{len(spoken)} turns got through a budget of 3"
+
 
 class TestAccounting:
     def test_what_a_run_cost_is_recorded_not_just_logged(

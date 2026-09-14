@@ -474,14 +474,18 @@ def run_cli(run_id: int, worktree: Path, task: str, policy: dict[str, Any],
                         stats = found_stats
                     if is_turn(line):
                         turns += 1
+                        # Checked here, on the turn itself: a run that never
+                        # goes quiet would otherwise run its whole budget past
+                        # the line before the idle tick below got a look.
+                        if budget and turns > budget:
+                            return stop(EXIT_TURNS,
+                                        f"stopped at the {budget}-turn budget")
                 continue                          # drain what is queued first
 
             # Only reached on an idle tick, so a chatty run is not slowed by it
             # and a silent one is still checked twice a second.
             if time.time() > deadline:
                 return stop(EXIT_TIMEOUT, f"timed out after {timeout}s")
-            if budget and turns > budget:
-                return stop(EXIT_TURNS, f"stopped at the {budget}-turn budget")
             if time.time() - checked_at > 2:
                 checked_at = time.time()
                 if run_status(run_id) in TERMINAL:

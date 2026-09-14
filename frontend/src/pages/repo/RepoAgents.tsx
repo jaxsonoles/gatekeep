@@ -19,13 +19,15 @@ export function RepoAgentsPage() {
   const [verifyError, setVerifyError] = useState('')
   const verifyDirty = verifyCmd !== (repo.verify_cmd ?? '')
 
+  // Its own endpoint, not the repo PATCH: these two flags are what bound an
+  // agent token, so a token must not be able to reach them.
   async function toggle(field: 'agent_write' | 'agent_approval', value: boolean) {
-    await api.patch(`/api/repos/${repo.owner}/${repo.name}`, { [field]: value })
+    await api.put(`/api/repos/${repo.owner}/${repo.name}/agent-policy`, { [field]: value })
     reload()
   }
 
-  // Its own endpoint, not the repo PATCH above: this is arbitrary host
-  // execution, so it is human-only and no agent token can reach it.
+  // Likewise: this is arbitrary host execution, so it is human-only and no
+  // agent token can reach it.
   async function saveVerifyCmd() {
     setSavingVerify(true)
     setVerifyError('')

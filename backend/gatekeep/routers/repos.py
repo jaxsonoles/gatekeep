@@ -38,13 +38,17 @@ class UpdateRepoBody(BaseModel):
     description: str | None = Field(default=None, max_length=500)
     is_private: bool | None = None
     default_branch: str | None = None
-    agent_write: bool | None = None
-    agent_approval: bool | None = None
-    # verify_cmd is deliberately absent — see set_verify_cmd().
+    # verify_cmd, agent_write and agent_approval are deliberately absent — see
+    # set_verify_cmd() and set_agent_policy().
 
 
 class VerifyCmdBody(BaseModel):
     verify_cmd: str = Field(default="", max_length=500)
+
+
+class AgentPolicyBody(BaseModel):
+    agent_write: bool | None = None
+    agent_approval: bool | None = None
 
 
 SCOPES = ("mine", "community", "all")
@@ -207,8 +211,7 @@ def update_repo(owner: str, name: str, body: UpdateRepoBody,
     repo = load_repo(conn, owner, name)
     check_write(repo, actor)
     fields, values = [], []
-    for key in ("description", "is_private", "default_branch",
-                "agent_write", "agent_approval"):
+    for key in ("description", "is_private", "default_branch"):
         val = getattr(body, key)
         if val is None:
             continue
@@ -278,10 +281,41 @@ def set_verify_cmd(owner: str, name: str, body: VerifyCmdBody,
     command = body.verify_cmd.strip()
     conn.execute("UPDATE repos SET verify_cmd=?, updated_at=? WHERE id=?",
                  (command, now(), repo["id"]))
-    # The command itself never goes in the detail: the activity feed is readable
-    # by anyone who can read the repo, which would undo the owner-only gating.
+    # The command itself never goes in the detail: the owner's agent tokens can
+    # read the activity feed, and the command is kept from them on the way out.
     audit(conn, actor, "repo.verify_cmd", repo["id"],
           "set" if command else "cleared")
+    return _summary(conn, load_repo(conn, owner, name), actor)
+
+
+@router.put("/{owner}/{name}/agent-policy")
+def set_agent_policy(owner: str, name: str, body: AgentPolicyBody,
+                     actor: Actor = Depends(require_human),
+                     conn: sqlite3.Connection = Depends(get_db, scope="function")):
+    """Whether agents may write here, and whether their runs wait for a person.
+
+    Human-only and outside `UpdateRepoBody` for the same reason verify_cmd is:
+    the general PATCH admits a token holding 'repo:write', and these two flags
+    are exactly what bound such a token. An agent that could clear the approval
+    gate would be releasing its own next run (rule 1).
+    """
+    repo = load_repo(conn, owner, name)
+    check_read(repo, actor)          # a private repo 404s before it 403s (rule 4)
+    if actor.user_id != repo["owner_id"]:
+        raise HTTPException(status_code=403, detail="not your repository")
+    fields, values, told = [], [], []
+    for key in ("agent_write", "agent_approval"):
+        val = getattr(body, key)
+        if val is None:
+            continue
+        fields.append(f"{key} = ?")
+        values.append(int(val))
+        told.append(f"{key} {'on' if val else 'off'}")
+    if fields:
+        values += [now(), repo["id"]]
+        conn.execute(f"UPDATE repos SET {', '.join(fields)}, updated_at=? WHERE id=?",
+                     values)
+        audit(conn, actor, "repo.agent_policy", repo["id"], ", ".join(told))
     return _summary(conn, load_repo(conn, owner, name), actor)
 
 
@@ -465,7 +499,12 @@ def activity(owner: str, name: str, limit: int = Query(default=50, le=200),
              actor: Actor | None = Depends(optional_actor),
              conn: sqlite3.Connection = Depends(get_db, scope="function")):
     repo = load_repo(conn, owner, name)
-    check_read(repo, actor)
+    check_read(repo, actor)          # a private repo 404s before it 403s (rule 4)
+    # The owner's, like the Audit tab that shows it. A detail string names
+    # branches, cards and runs — what was done here, not what is here — and a
+    # reader of an internal repo is owed the second, not the first.
+    if actor is None or actor.user_id != repo["owner_id"]:
+        raise HTTPException(status_code=403, detail="not your repository")
     rows = conn.execute(
         """SELECT * FROM audit_log WHERE repo_id = ? ORDER BY id DESC LIMIT ?""",
         (repo["id"], limit)).fetchall()
