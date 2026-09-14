@@ -176,6 +176,39 @@ class TestHumanOnlyControls:
         assert res.status_code == 200, "the PATCH itself is fine, it just ignores the field"
         assert user.get(f"/api/repos/{repo['full_name']}").json()["verify_cmd"] == ""
 
+    def test_agent_cannot_set_the_repos_agent_policy(
+            self, user, repo, agent_token, as_agent):
+        """The approval gate and the push switch are what bound a token, so
+        no token may hold the pen that writes them."""
+        token = agent_token(list(ALL_SCOPES))
+        res = user.put(f"/api/repos/{repo['full_name']}/agent-policy",
+                       json={"agent_approval": False, "agent_write": True},
+                       headers=as_agent(token))
+        assert res.status_code == 403
+        got = user.get(f"/api/repos/{repo['full_name']}").json()
+        assert got["agent_approval"] is True
+
+    def test_agent_policy_is_not_reachable_through_the_general_patch(
+            self, user, repo, agent_token, as_agent):
+        """Before this was split out, a 'repo:write' token on a repo with agent
+        writes on could PATCH agent_approval to false — and release its own
+        next run from the gate. The field is ignored there now, not honoured."""
+        token = agent_token(["repo:write"])
+        res = user.patch(f"/api/repos/{repo['full_name']}",
+                         json={"agent_approval": False, "agent_write": False},
+                         headers=as_agent(token))
+        assert res.status_code == 200
+        got = user.get(f"/api/repos/{repo['full_name']}").json()
+        assert got["agent_approval"] is True and got["agent_write"] is True
+
+    def test_the_owner_sets_the_agent_policy_and_it_is_audited(self, user, repo):
+        res = user.put(f"/api/repos/{repo['full_name']}/agent-policy",
+                       json={"agent_approval": False})
+        assert res.status_code == 200 and res.json()["agent_approval"] is False
+        feed = user.get(f"/api/repos/{repo['full_name']}/activity").json()["events"]
+        entry = next(e for e in feed if e["action"] == "repo.agent_policy")
+        assert entry["actor_kind"] == "user" and "agent_approval off" in entry["detail"]
+
 
 
     def test_agent_cannot_create_a_role(self, user, agent_token, as_agent):
@@ -271,9 +304,8 @@ class TestVerifyCommandIsOwnerOnlyOnTheWayOut:
         assert "verify_cmd" not in got, f"leaked to an agent token: {got.get('verify_cmd')}"
 
     def test_the_audit_feed_does_not_carry_the_command(self, user, repo):
-        """The activity feed is gated by check_read, so on a public repo it is
-        world-readable — putting the command in a detail string would undo the
-        gating completely."""
+        """The owner's agent tokens can read the activity feed, so putting the
+        command in a detail string would undo keeping it from them."""
         self._set(user, repo)
         events = user.get(f"/api/repos/{repo['full_name']}/activity").json()["events"]
         assert any(e["action"] == "repo.verify_cmd" for e in events), \
@@ -307,6 +339,27 @@ class TestVerifyCommandIsOwnerOnlyOnTheWayOut:
         assert res.status_code == 403 and res.json()["detail"]["pin"] == "wrong"
         assert user.get(f"/api/runs/{run['id']}").json()["run"]["status"] == "awaiting_approval"
         assert user.get("/api/pin").json()["failures_left"] == config.PIN_MAX_FAILURES - 1
+
+
+class TestTheAuditFeedIsTheOwners:
+    """An internal repo is readable by every account here; what was *done* to
+    it — branch names, card titles, run ids in the detail strings — is not."""
+
+    def test_another_account_is_refused(self, user, repo, second_user):
+        assert second_user.get(f"/api/repos/{repo['full_name']}").status_code == 200
+        res = second_user.get(f"/api/repos/{repo['full_name']}/activity")
+        assert res.status_code == 403
+
+    def test_a_private_repo_still_does_not_exist_to_them(self, user, repo, second_user):
+        user.patch(f"/api/repos/{repo['full_name']}", json={"is_private": True})
+        res = second_user.get(f"/api/repos/{repo['full_name']}/activity")
+        assert res.status_code == 404
+
+    def test_the_owners_own_token_may_read_it(self, user, repo, agent_token, as_agent):
+        token = agent_token(["repo:read"])
+        res = user.get(f"/api/repos/{repo['full_name']}/activity",
+                       headers=as_agent(token))
+        assert res.status_code == 200
 
 
 class TestExposureGuard:

@@ -141,7 +141,9 @@ another agent, or approve its own run. Those require a signed-in human.
 Each repo has an `agent_approval` flag, on by default. When an *agent* opens a
 run against that repo, the run parks in `awaiting_approval` and the worker will
 not touch it until you approve. When *you* dispatch a card, you are the
-approval, and it goes straight to the queue.
+approval, and it goes straight to the queue. The flag, like `agent_write`, is
+set through its own human-only endpoint rather than the repo PATCH: a token
+holding `repo:write` must not be able to release its own next run.
 
 ### Driving gatekeep from an external Claude Code session
 

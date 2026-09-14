@@ -35,7 +35,7 @@ Naming a review agent is what lets gatekeep hand every finished implement run on
 
 ### The repository's agent policy
 
-The repository's **Agents** tab holds three settings that shape every run against it.
+The repository's **Agents** tab holds three settings that shape every run against it. All three are yours alone to change: no agent token can reach them, whatever its scopes, because they are what bounds a token in the first place.
 
 **Agents may push.** When off, every agent token is refused at push time and on write APIs, whatever scopes it holds. Your own pushes are unaffected.
 

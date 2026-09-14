@@ -148,7 +148,8 @@ class TestGitHttp:
 
     def test_agent_writes_disabled_on_the_repo_blocks_the_push(
             self, client, user, repo, agent):
-        user.patch(f"/api/repos/{repo['full_name']}", json={"agent_write": False})
+        user.put(f"/api/repos/{repo['full_name']}/agent-policy",
+                 json={"agent_write": False})
         token = mint(user, agent["id"], ["repo:read", "repo:write"])["token"]
         user.post("/api/logout")
         res = client.get(f"/git/{repo['full_name']}/info/refs",

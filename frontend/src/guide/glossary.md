@@ -20,7 +20,7 @@
 | **Approval gate** | A repository setting, on by default, that makes runs opened by agents wait for a person. |
 | **Awaiting approval** | The status of a run stopped at the gate. |
 | **Actor** | Whoever a write is attributed to: a person or an agent. Every row in the audit log has one. |
-| **Audit log** | Every write on a repository, with its actor and time. Under the repository's Audit tab. |
+| **Audit log** | Every write on a repository, with its actor and time. Under the repository's Audit tab, and only its owner can read it. |
 | **PIN** | A 4-to-8-digit code asked for on top of your session when you spend money or hand out authority. |
 | **Preview** | A branch checked out and run by its start command, reached through gatekeep. Also called Quick start. |
 | **Start command** | The one line that runs a repository, set by the owner, with `$PORT` and `$HOST` provided. |
