@@ -317,6 +317,21 @@ def agent_env() -> dict[str, str]:
     return env
 
 
+def check_env() -> dict[str, str]:
+    """The environment for the repository's own setup and verify commands:
+    the agent's, minus its git identity.
+
+    That identity is an environment variable, and one of those beats any
+    ``-c user.name`` a test suite sets on the commits it makes, so a suite
+    that checks who authored a commit fails under the worker and nowhere
+    else. The commit gatekeep itself makes names its author explicitly.
+    """
+    env = agent_env()
+    for name in git_identity():
+        env.pop(name, None)
+    return env
+
+
 def run_account(run: sqlite3.Row) -> HostAccount | None:
     """The server account whose Claude Code this run spends: its agent's owner.
 
@@ -674,7 +689,7 @@ def run_verify(run_id: int, worktree: Path, command: str,
         return _verify_as(run_id, worktree, command, account, label)
     try:
         proc = subprocess.Popen(
-            command, cwd=str(worktree), env=agent_env(), shell=True,
+            command, cwd=str(worktree), env=check_env(), shell=True,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
             errors="replace", start_new_session=True)
     except OSError as exc:
@@ -725,9 +740,11 @@ def _verify_as(run_id: int, copy: Path, command: str,
     account's authority, not gatekeep's.
     """
     try:
+        # No git identity here either: the check is the repository's, and it
+        # decides who its own commits are by.
         proc = hostaccount.popen(account, ["/bin/sh", "-c", command], cwd=str(copy),
                                  timeout=config.VERIFY_TIMEOUT_SECONDS,
-                                 merge_stderr=True, extra_env=git_identity())
+                                 merge_stderr=True)
     except OSError as exc:
         log_event(run_id, "error", f"could not start the {label} command: {exc}")
         return "error", None
