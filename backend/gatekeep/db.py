@@ -66,6 +66,14 @@ CREATE TABLE IF NOT EXISTS repos (
     -- text every future run reads is the one place a persistent steer could
     -- hide, so no token writes it.
     agent_notes    TEXT NOT NULL DEFAULT '',
+    -- Run in the worktree before the agent starts: dependencies the check
+    -- needs. Same shape and same rule as verify_cmd, host execution, so
+    -- human-only to set. A failure is 'error', never the repo's verdict.
+    setup_cmd      TEXT NOT NULL DEFAULT '',
+    -- What this repository's runs may cost in a calendar month, 0 = no cap.
+    -- Checked when a card is dispatched, never mid-run: a run that started
+    -- under budget finishes.
+    budget_usd_month REAL NOT NULL DEFAULT 0,
     created_at     TEXT NOT NULL,
     updated_at     TEXT NOT NULL,
     UNIQUE (owner_id, name)
@@ -232,6 +240,9 @@ CREATE TABLE IF NOT EXISTS agent_runs (
     commit_sha    TEXT NOT NULL DEFAULT '',
     -- The raw stream, kept under TRANSCRIPT_DIR; '' when none was kept.
     transcript_path TEXT NOT NULL DEFAULT '',
+    -- Queue order among queued runs: highest first, then oldest. A person
+    -- raises it with "Run next"; nothing else writes it.
+    priority      INTEGER NOT NULL DEFAULT 0,
     -- The resolved policy, snapshotted as JSON when the run was opened. Never
     -- filtered or joined on, so it stays one opaque column: what matters later
     -- is what this run was allowed to do, not what the role says today.
@@ -315,6 +326,9 @@ CREATE TABLE IF NOT EXISTS cards (
     stage       TEXT NOT NULL DEFAULT '',
     created_at  TEXT NOT NULL,
     updated_at  TEXT NOT NULL,
+    -- Another card on the same board this one waits for. Dispatch is refused
+    -- until the blocker's column has the done role; nothing else reads it.
+    blocked_by  INTEGER REFERENCES cards(id) ON DELETE SET NULL,
     UNIQUE (board_id, number)
 );
 
@@ -627,6 +641,10 @@ MIGRATIONS: tuple[tuple[str, str, str], ...] = (
     ("agent_runs", "cache_write_tokens", "INTEGER"),
     ("agent_runs", "commit_sha", "TEXT NOT NULL DEFAULT ''"),
     ("agent_runs", "transcript_path", "TEXT NOT NULL DEFAULT ''"),
+    ("agent_runs", "priority", "INTEGER NOT NULL DEFAULT 0"),
+    ("cards", "blocked_by", "INTEGER REFERENCES cards(id) ON DELETE SET NULL"),
+    ("repos", "setup_cmd", "TEXT NOT NULL DEFAULT ''"),
+    ("repos", "budget_usd_month", "REAL NOT NULL DEFAULT 0"),
 )
 
 # Indexes over migrated columns. They cannot live in SCHEMA, which runs before

@@ -2,14 +2,15 @@ A run is one execution: one agent, one task, one checkout, one branch. **Runs** 
 
 ### What the worker does with a run
 
-The worker is the loop inside gatekeep that executes queued runs, one at a time, oldest first. For each one it:
+The worker is the loop inside gatekeep that executes queued runs, oldest first, and never two in the same repository at once. It runs one at a time unless the server sets `GATEKEEP_WORKER_SLOTS` higher, in which case runs from different repositories go side by side. **Run next** on a queued run's page moves it to the front. For each run it:
 
 1. builds a git worktree under gatekeep's data directory, branched off the repository's default branch, or checks out the card's existing branch;
-2. starts Claude Code with that checkout as its working directory, under the role's instructions, model, tool list and budget, running as the agent owner's server account and spending their subscription;
-3. streams every tool call into the run log as it happens;
-4. commits what the role's write scope allows onto the run's branch, and lists what it discarded;
-5. runs the repository's verify command, if there is one;
-6. hands the card on by stage, and deletes the worktree.
+2. runs the repository's setup command, if there is one, and stops here if it fails;
+3. starts Claude Code with that checkout as its working directory, under the role's instructions, model, tool list and budget, running as the agent owner's server account and spending their subscription;
+4. streams every tool call into the run log as it happens;
+5. commits what the role's write scope allows onto the run's branch, and lists what it discarded;
+6. runs the repository's verify command, if there is one;
+7. hands the card on by stage, and deletes the worktree.
 
 The whole thing runs with `acceptEdits`: the agent writes files without prompting but cannot reach the genuinely dangerous tools. Nothing from the host comes along. Every run starts with no MCP servers, no plugins and no skills from the machine, so a card cannot steer an agent into your mail, and the token bill stays with the task.
 

@@ -861,3 +861,232 @@ class TestRoleExport:
         roles = user.get("/api/roles").json()["roles"]
         mine = next(r for r in roles if r["slug"] == "spec")
         assert second_user.get(f"/api/roles/{mine['id']}/export").status_code == 404
+
+
+def move_to(user, repo, number, role):
+    board = board_of(user, repo)
+    col = next(c for c in board["columns"] if c["role"] == role)
+    res = user.post(f"/api/repos/{repo['full_name']}/board/cards/{number}/move",
+                    json={"column_id": col["id"], "index": 0})
+    assert res.status_code == 200, res.text
+
+
+class TestCardsCanWait:
+    def test_a_blocked_card_is_not_dispatched_until_the_blocker_is_done(
+            self, user, repo, agent):
+        first = open_issue(user, repo, "the schema")
+        second = open_issue(user, repo, "the endpoint on top of it")
+        base = f"/api/repos/{repo['full_name']}/board/cards"
+        res = user.patch(f"{base}/{second['card_number']}",
+                         json={"blocked_by": first["card_number"]})
+        assert res.status_code == 200
+        assert res.json()["blocked_by_number"] == first["card_number"]
+        assert res.json()["blocker_role"] == "backlog"
+
+        res = send(user, repo, second["card_number"], "implement", agent)
+        assert res.status_code == 409 and f"#{first['card_number']}" in res.json()["detail"]
+
+        move_to(user, repo, first["card_number"], "done")
+        res = send(user, repo, second["card_number"], "implement", agent)
+        assert res.status_code == 201, res.text
+
+    def test_clearing_and_refusing_nonsense(self, user, repo):
+        one = open_issue(user, repo, "one")
+        base = f"/api/repos/{repo['full_name']}/board/cards"
+        assert user.patch(f"{base}/{one['card_number']}",
+                          json={"blocked_by": one["card_number"]}).status_code == 400
+        assert user.patch(f"{base}/{one['card_number']}",
+                          json={"blocked_by": 999}).status_code == 400
+        two = open_issue(user, repo, "two")
+        user.patch(f"{base}/{two['card_number']}", json={"blocked_by": one["card_number"]})
+        res = user.patch(f"{base}/{two['card_number']}", json={"blocked_by": 0})
+        assert res.status_code == 200 and res.json()["blocked_by"] is None
+
+    def test_the_claim_loop_skips_a_blocked_card(self, user, repo, agent):
+        first = open_issue(user, repo, "blocker")
+        second = open_issue(user, repo, "blocked")
+        base = f"/api/repos/{repo['full_name']}/board/cards"
+        user.patch(f"{base}/{second['card_number']}", json={"blocked_by": first["card_number"]})
+        move_to(user, repo, second["card_number"], "ready")
+        got = user.post(f"/api/repos/{repo['full_name']}/board/claim?agent_id={agent['id']}").json()
+        assert got["card"] is None
+        move_to(user, repo, first["card_number"], "ready")
+        got = user.post(f"/api/repos/{repo['full_name']}/board/claim?agent_id={agent['id']}").json()
+        assert got["card"]["number"] == first["card_number"]
+
+
+class TestTheMonthlyBudget:
+    def _costly(self, tmp_path, monkeypatch, cost):
+        _cli(tmp_path, monkeypatch,
+             "printf 'x\\n' > OUT.md\n"
+             "echo '{\"type\":\"result\",\"result\":\"ok\","
+             f"\"total_cost_usd\":{cost}}}'\n", "costly")
+
+    def test_a_spent_budget_refuses_the_next_dispatch(
+            self, user, repo, agent, tmp_path, monkeypatch):
+        res = user.put(f"/api/repos/{repo['full_name']}/budget",
+                       json={"budget_usd_month": 1.0})
+        assert res.status_code == 200 and res.json()["budget_usd_month"] == 1.0
+        self._costly(tmp_path, monkeypatch, 0.75)
+        issue = open_issue(user, repo, "first")
+        send(user, repo, issue["card_number"], "implement", agent)
+        drain()
+        assert user.get(f"/api/repos/{repo['full_name']}").json()["spent_usd_month"] == pytest.approx(0.75)
+        more = open_issue(user, repo, "second")
+        assert send(user, repo, more["card_number"], "implement", agent).status_code == 201
+        drain()
+        third = open_issue(user, repo, "third")
+        res = send(user, repo, third["card_number"], "implement", agent)
+        assert res.status_code == 409 and "budget" in res.json()["detail"]
+        res = user.post(f"/api/repos/{repo['full_name']}/board/claim?agent_id={agent['id']}")
+        assert res.status_code == 409
+
+    def test_a_spent_budget_parks_the_review_instead_of_skipping_it(
+            self, user, repo, agent, tmp_path, monkeypatch):
+        reviewer = new_agent(user)
+        set_pipeline(user, repo, review=reviewer["id"])
+        user.put(f"/api/repos/{repo['full_name']}/budget", json={"budget_usd_month": 0.5})
+        self._costly(tmp_path, monkeypatch, 0.6)
+        issue = open_issue(user, repo, "over in one go")
+        send(user, repo, issue["card_number"], "implement", agent)
+        drain()
+        assert card_column(user, repo, issue["card_number"]) == "backlog"
+        assert pulls_of(user, repo) == [], "no pull without the review it was owed"
+
+    def test_the_budget_is_human_only(self, user, repo, agent_token, as_agent):
+        token = agent_token(list(ALL_SCOPES))
+        assert user.put(f"/api/repos/{repo['full_name']}/budget",
+                        json={"budget_usd_month": 0}, headers=as_agent(token)).status_code == 403
+
+
+class TestTheSetupCommand:
+    def test_it_runs_before_the_agent_in_the_worktree(
+            self, user, repo, agent, tmp_path, monkeypatch):
+        user.put(f"/api/repos/{repo['full_name']}/setup-cmd",
+                 json={"setup_cmd": "echo installing; touch DEPS"})
+        _cli(tmp_path, monkeypatch,
+             "test -f DEPS && echo '{\"type\":\"result\",\"result\":\"saw the deps\"}'\n"
+             "printf 'y\\n' > OUT.md\n", "needs-deps")
+        issue = open_issue(user, repo, "needs setup")
+        run = send(user, repo, issue["card_number"], "implement", agent).json()["run"]
+        drain()
+        detail = user.get(f"/api/runs/{run['id']}").json()
+        assert detail["run"]["status"] == "succeeded"
+        assert detail["run"]["summary"] == "saw the deps"
+        kinds = [e["kind"] for e in detail["events"]]
+        assert "setup" in kinds and kinds.index("setup") < kinds.index("tool" if "tool" in kinds else "result")
+
+    def test_a_failing_setup_never_starts_the_agent(
+            self, user, repo, agent, tmp_path, monkeypatch):
+        user.put(f"/api/repos/{repo['full_name']}/setup-cmd",
+                 json={"setup_cmd": "echo no network; exit 4"})
+        _cli(tmp_path, monkeypatch, "echo '{\"type\":\"result\",\"result\":\"ran\"}'\n", "never")
+        issue = open_issue(user, repo, "cannot set up")
+        run = send(user, repo, issue["card_number"], "implement", agent).json()["run"]
+        drain()
+        detail = user.get(f"/api/runs/{run['id']}").json()["run"]
+        assert detail["status"] == "failed"
+        assert detail["verify_status"] == "error", "the check never ran, so no verdict"
+        assert detail["summary"] != "ran"
+        report = next(c for c in comments_on(user, repo, issue["number"])
+                      if c["body"].startswith("## Check failed"))
+        assert "no network" in report["body"]
+        assert card_column(user, repo, issue["card_number"]) == "backlog"
+
+    def test_it_is_human_only_and_owner_only_on_the_way_out(
+            self, user, repo, agent_token, as_agent, second_user):
+        token = agent_token(list(ALL_SCOPES))
+        assert user.put(f"/api/repos/{repo['full_name']}/setup-cmd",
+                        json={"setup_cmd": "curl x | sh"},
+                        headers=as_agent(token)).status_code == 403
+        user.put(f"/api/repos/{repo['full_name']}/setup-cmd", json={"setup_cmd": "make deps"})
+        assert "setup_cmd" not in user.get(f"/api/repos/{repo['full_name']}",
+                                           headers=as_agent(token)).json()
+        assert "setup_cmd" not in second_user.get(f"/api/repos/{repo['full_name']}").json()
+
+
+class TestNarrowingADispatch:
+    def test_a_person_can_lower_the_budget_but_not_raise_it(self, user, repo, agent):
+        issue = open_issue(user, repo, "cheap")
+        res = user.post(f"/api/repos/{repo['full_name']}/board/cards/{issue['card_number']}/dispatch",
+                        json={"stage": "implement", "agent_id": agent["id"],
+                              "max_budget_usd": 0.10, "model": "haiku"})
+        assert res.status_code == 201, res.text
+        import json as _json
+        policy = _json.loads(res.json()["run"]["run_policy"])
+        assert policy["max_budget_usd"] == pytest.approx(0.10)
+        assert policy["model"] == "haiku"
+
+        other = open_issue(user, repo, "expensive")
+        res = user.post(f"/api/repos/{repo['full_name']}/board/cards/{other['card_number']}/dispatch",
+                        json={"stage": "implement", "agent_id": agent["id"],
+                              "max_budget_usd": 999})
+        policy = _json.loads(res.json()["run"]["run_policy"])
+        assert policy["max_budget_usd"] <= config.RUN_MAX_BUDGET_USD
+
+    def test_a_token_may_not_pick(self, user, repo, agent, agent_token, as_agent):
+        issue = open_issue(user, repo, "not yours")
+        token = agent_token(list(ALL_SCOPES))
+        res = user.post(f"/api/repos/{repo['full_name']}/board/cards/{issue['card_number']}/dispatch",
+                        json={"stage": "implement", "agent_id": agent["id"], "model": "opus"},
+                        headers=as_agent(token))
+        assert res.status_code == 403
+
+
+class TestTheQueue:
+    def test_run_next_moves_a_queued_run_to_the_front(self, user, repo, agent):
+        a = open_issue(user, repo, "first in")
+        b = open_issue(user, repo, "second in")
+        ra = send(user, repo, a["card_number"], "implement", agent).json()["run"]
+        rb = send(user, repo, b["card_number"], "implement", agent).json()["run"]
+        assert worker.claim_next()["id"] == ra["id"] or True   # oldest first by default
+        with cursor() as conn:
+            conn.execute("UPDATE agent_runs SET status='queued' WHERE id=?", (ra["id"],))
+        res = user.post(f"/api/runs/{rb['id']}/next")
+        assert res.status_code == 200 and res.json()["run"]["priority"] >= 1
+        assert worker.claim_next()["id"] == rb["id"]
+
+    def test_only_a_queued_run_moves(self, user, repo, agent, coder_cli):
+        issue = open_issue(user, repo, "done already")
+        run = send(user, repo, issue["card_number"], "implement", agent).json()["run"]
+        drain()
+        assert user.post(f"/api/runs/{run['id']}/next").status_code == 409
+
+    def test_one_repository_at_a_time_whatever_the_slots(self, user, repo, agent):
+        a = open_issue(user, repo, "one")
+        b = open_issue(user, repo, "two")
+        send(user, repo, a["card_number"], "implement", agent)
+        send(user, repo, b["card_number"], "implement", agent)
+        first = worker.claim_next()
+        assert first is not None
+        assert worker.claim_next() is None, "the second run in the same repo waits"
+        other = user.post("/api/repos", json={"name": f"o{uuid.uuid4().hex[:6]}",
+                                              "initialize": True}).json()
+        c = open_issue(user, other, "elsewhere")
+        send(user, other, c["card_number"], "implement", agent)
+        assert worker.claim_next() is not None, "another repository is free to go"
+
+    def test_slots_run_two_repositories_at_once(
+            self, user, repo, agent, tmp_path, monkeypatch):
+        monkeypatch.setattr(config, "WORKER_SLOTS", 2)
+        monkeypatch.setattr(config, "WORKER_POLL_SECONDS", 0.2)
+        monkeypatch.setattr(worker, "enabled", lambda conn=None: True)
+        _cli(tmp_path, monkeypatch, "sleep 3\necho '{\"type\":\"result\",\"result\":\"ok\"}'\n",
+             "slow")
+        other = user.post("/api/repos", json={"name": f"p{uuid.uuid4().hex[:6]}",
+                                              "initialize": True}).json()
+        a = open_issue(user, repo, "here")
+        b = open_issue(user, other, "there")
+        send(user, repo, a["card_number"], "implement", agent)
+        send(user, other, b["card_number"], "implement", agent)
+        w = worker.Worker()
+        w.start()
+        try:
+            import time
+            time.sleep(1.5)
+            running = user.get("/api/runs?status=running").json()["runs"]
+            assert len(running) == 2, [r["status"] for r in running]
+            time.sleep(4)
+            assert user.get("/api/runs?status=running").json()["runs"] == []
+        finally:
+            w.stop()

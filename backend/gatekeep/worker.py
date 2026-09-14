@@ -76,15 +76,17 @@ def state(conn: sqlite3.Connection) -> dict[str, Any]:
     """What the Server page shows. Turning the worker off never interrupts a
     run: the one in flight finishes, and the queue simply waits."""
     value = setting(conn, SETTING_ENABLED)
-    running = conn.execute(
-        "SELECT id FROM agent_runs WHERE status='running' ORDER BY id LIMIT 1").fetchone()
+    running = [r["id"] for r in conn.execute(
+        "SELECT id FROM agent_runs WHERE status='running' ORDER BY id").fetchall()]
     queued = conn.execute(
         "SELECT COUNT(*) AS n FROM agent_runs WHERE status='queued'").fetchone()["n"]
     return {
         "enabled": enabled(conn),
         "source": "setting" if value else "env",
         "env_default": config.WORKER_ENABLED,
-        "running_run_id": running["id"] if running else None,
+        "running_run_id": running[0] if running else None,
+        "running_run_ids": running,
+        "slots": config.WORKER_SLOTS,
         "queued": queued,
     }
 
@@ -139,12 +141,21 @@ def _finish(run_id: int, status: str, summary: str, exit_code: int | None,
 
 
 def claim_next() -> sqlite3.Row | None:
-    """Atomically take one queued run. The WHERE clause is the lock."""
+    """Atomically take one queued run. The WHERE clause is the lock.
+
+    Highest priority first, then oldest. A repository with a run already
+    going is skipped, whatever the slots say: two runs in one repository at
+    once would race on the same branch and the same verify command.
+    """
     with cursor() as conn:
         row = conn.execute(
             """SELECT r.*, a.name AS agent_name, a.model AS agent_model
                FROM agent_runs r JOIN agents a ON a.id = r.agent_id
-               WHERE r.status = 'queued' ORDER BY r.id LIMIT 1""").fetchone()
+               WHERE r.status = 'queued'
+                 AND (r.repo_id IS NULL OR r.repo_id NOT IN
+                      (SELECT repo_id FROM agent_runs
+                       WHERE status = 'running' AND repo_id IS NOT NULL))
+               ORDER BY r.priority DESC, r.id LIMIT 1""").fetchone()
         if row is None:
             return None
         changed = conn.execute(
@@ -540,34 +551,39 @@ def _kill_group(proc: subprocess.Popen) -> None:
         proc.kill()
 
 
-def _log_output(run_id: int, out: str) -> None:
+def _log_output(run_id: int, out: str, kind: str = "verify") -> None:
     """Log captured output as at most two events, head and tail."""
     lines = (out or "").strip().splitlines()
     if not lines:
         return
     if len(lines) <= VERIFY_HEAD_LINES + VERIFY_TAIL_LINES:
-        log_event(run_id, "verify", "\n".join(lines))
+        log_event(run_id, kind, "\n".join(lines))
         return
     omitted = len(lines) - VERIFY_HEAD_LINES - VERIFY_TAIL_LINES
-    log_event(run_id, "verify", "\n".join(lines[:VERIFY_HEAD_LINES]))
-    log_event(run_id, "verify",
+    log_event(run_id, kind, "\n".join(lines[:VERIFY_HEAD_LINES]))
+    log_event(run_id, kind,
               f"… {omitted} lines omitted …\n"
               + "\n".join(lines[-VERIFY_TAIL_LINES:]))
 
 
 def run_verify(run_id: int, worktree: Path, command: str,
-               account: HostAccount | None = None) -> tuple[str, int | None]:
+               account: HostAccount | None = None,
+               label: str = "verify") -> tuple[str, int | None]:
     """Run the repo's own check inside the worktree. Returns (status, exit_code).
 
     ``shell=True`` so a repo declares what someone would actually type, and
     ``start_new_session`` so a timeout can kill the whole group — killing the
     shell alone would orphan the test run still holding the worktree.
+
+    `label` is the event kind: 'verify' after the agent, 'setup' before it.
+    The setup command is the same thing run at the other end of the run, so
+    it is the same code.
     """
     # The command itself is not echoed: run_events is readable by any token the
     # owner minted, and access.repo_json deliberately keeps it owner-only.
-    log_event(run_id, "verify", "running the repository's verify command")
+    log_event(run_id, label, f"running the repository's {label} command")
     if account is not None:
-        return _verify_as(run_id, worktree, command, account)
+        return _verify_as(run_id, worktree, command, account, label)
     try:
         proc = subprocess.Popen(
             command, cwd=str(worktree), env=agent_env(), shell=True,
@@ -577,7 +593,7 @@ def run_verify(run_id: int, worktree: Path, command: str,
         # 'error', not 'failed': a check that could not start has not judged the
         # code. Reporting it as the repository's verdict is the same confusion
         # the 'error' status exists to prevent.
-        log_event(run_id, "error", f"could not start the verify command: {exc}")
+        log_event(run_id, "error", f"could not start the {label} command: {exc}")
         return "error", None
 
     try:
@@ -597,23 +613,23 @@ def run_verify(run_id: int, worktree: Path, command: str,
                 proc.stdout.close()
             proc.poll()
             log_event(run_id, "error",
-                      "the verify command left a process behind after the kill")
-        _log_output(run_id, out)
+                      f"the {label} command left a process behind after the kill")
+        _log_output(run_id, out, label)
         log_event(run_id, "error",
-                  f"verify timed out after {config.VERIFY_TIMEOUT_SECONDS}s")
+                  f"{label} timed out after {config.VERIFY_TIMEOUT_SECONDS}s")
         return "timeout", 124
 
     code = proc.returncode
-    _log_output(run_id, out)
+    _log_output(run_id, out, label)
     if code == 0:
-        log_event(run_id, "verify", "verify passed")
+        log_event(run_id, label, f"{label} passed")
         return "passed", 0
-    log_event(run_id, "error", f"verify failed (exit {code})")
+    log_event(run_id, "error", f"{label} failed (exit {code})")
     return "failed", code
 
 
 def _verify_as(run_id: int, copy: Path, command: str,
-               account: HostAccount) -> tuple[str, int | None]:
+               account: HostAccount, label: str = "verify") -> tuple[str, int | None]:
     """The verify command, as the run's account, in its copy.
 
     Its copy and not gatekeep's worktree: the command is what the repository says
@@ -625,7 +641,7 @@ def _verify_as(run_id: int, copy: Path, command: str,
                                  timeout=config.VERIFY_TIMEOUT_SECONDS,
                                  merge_stderr=True, extra_env=git_identity())
     except OSError as exc:
-        log_event(run_id, "error", f"could not start the verify command: {exc}")
+        log_event(run_id, "error", f"could not start the {label} command: {exc}")
         return "error", None
     chunks: list[str] = []
     reader = threading.Thread(target=_pump, daemon=True,
@@ -639,15 +655,15 @@ def _verify_as(run_id: int, copy: Path, command: str,
     timed_out = code is None or time.time() - started >= config.VERIFY_TIMEOUT_SECONDS
     hostaccount.release(proc)
     reader.join(timeout=10)
-    _log_output(run_id, "".join(chunks))
+    _log_output(run_id, "".join(chunks), label)
     if timed_out:
         log_event(run_id, "error",
-                  f"verify timed out after {config.VERIFY_TIMEOUT_SECONDS}s")
+                  f"{label} timed out after {config.VERIFY_TIMEOUT_SECONDS}s")
         return "timeout", 124
     if code == 0:
-        log_event(run_id, "verify", "verify passed")
+        log_event(run_id, label, f"{label} passed")
         return "passed", 0
-    log_event(run_id, "error", f"verify failed (exit {code})")
+    log_event(run_id, "error", f"{label} failed (exit {code})")
     return "failed", code
 
 
@@ -814,14 +830,22 @@ def advance_card(run_id: int, card_id: int | None, branch: str) -> None:
                     else "spec finished — no linked issue to post it on")
         elif stage == "implement":
             reviewer = pipeline.stage_agent(board, "review")
+            stalled = False
             if reviewer:
                 try:
                     handed = pipeline.dispatch_stage(
                         conn, repo, board, card, "review",
                         pipeline.system_actor(repo["owner_id"]), reviewer, branch)
+                except pipeline.BudgetExceeded as exc:
+                    # Not a pull without a review: the branch waits in Backlog
+                    # until a person raises the budget or opens the pull by hand.
+                    log_event(run_id, "error", f"could not hand on to review: {exc}")
+                    pipeline.land(conn, card_id, "backlog", branch)
+                    note = "the monthly budget is spent — review not run, waiting for you"
+                    stalled = True
                 except ValueError as exc:
                     log_event(run_id, "error", f"could not hand on to review: {exc}")
-            if handed is None:
+            if handed is None and not stalled:
                 pull = pipeline.open_pull_for_card(conn, repo, card, finished)
                 pipeline.land(conn, card_id, "review", branch)
                 note = "no reviewer set — waiting for you"
@@ -897,8 +921,8 @@ def _verify_output(run_id: int) -> str:
     """What the check printed, as the run log kept it: head and tail."""
     with cursor() as conn:
         rows = conn.execute(
-            "SELECT message FROM run_events WHERE run_id=? AND kind='verify' ORDER BY id",
-            (run_id,)).fetchall()
+            "SELECT message FROM run_events WHERE run_id=? AND kind IN ('verify', 'setup') "
+            "ORDER BY id", (run_id,)).fetchall()
     return "\n".join(r["message"] for r in rows
                      if not r["message"].startswith("running the repository"))
 
@@ -1069,6 +1093,24 @@ def _execute(run: sqlite3.Row) -> None:
                 prompt_file = config.WORK_DIR / prompt_name
                 prompt_file.write_text(policy["system_prompt"], encoding="utf-8")
 
+        setup_cmd = (repo["setup_cmd"] or "").strip()
+        if setup_cmd:
+            sstatus, scode = run_verify(run_id, workdir, setup_cmd, away, "setup")
+            if sstatus != "passed":
+                # 'error' for verify: the repository's check never ran, so it
+                # has no verdict, and the card must not wear a red check badge
+                # for a dependency that did not install.
+                note = ("setup timed out" if sstatus == "timeout"
+                        else "the setup command could not run" if sstatus == "error"
+                        else f"setup failed (exit {scode})")
+                _finish(run_id, "failed", f"{note} — the agent never started.",
+                        None, "error", scode)
+                report_failure(run_id, run["card_id"],
+                               f"The repository's setup command did not pass: {note}. "
+                               f"The agent never started.", check=True)
+                land_card(run_id, run["card_id"], branch, "backlog")
+                return
+
         code, summary, stats = run_cli(run_id, workdir, run["task"], policy,
                                        prompt_file, away)
         if away is not None:
@@ -1189,11 +1231,17 @@ def reconcile_orphans() -> int:
 
 
 class Worker:
-    """A daemon thread polling for queued runs. One run at a time, on purpose."""
+    """A daemon thread polling for queued runs.
+
+    One run at a time by default. `WORKER_SLOTS` raises that, and `claim_next`
+    still never takes a second run in a repository that has one going; only
+    this thread claims, so the check and the claim cannot interleave.
+    """
 
     def __init__(self) -> None:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        self._live: list[threading.Thread] = []
 
     def start(self) -> None:
         if self._thread is not None:
@@ -1208,19 +1256,25 @@ class Worker:
 
     def _loop(self) -> None:
         print(f"[gatekeep] worker thread up — {config.AGENT_CLI}, "
-              f"permission-mode {config.PERMISSION_MODE}")
+              f"permission-mode {config.PERMISSION_MODE}, "
+              f"{config.WORKER_SLOTS} slot(s)")
         while not self._stop.is_set():
             try:
+                self._live = [t for t in self._live if t.is_alive()]
                 # Off means: claim nothing. A run already executing is not
                 # interrupted by the switch; only new claims stop.
-                if not enabled():
+                if not enabled() or len(self._live) >= config.WORKER_SLOTS:
                     self._stop.wait(config.WORKER_POLL_SECONDS)
                     continue
                 run = claim_next()
                 if run is None:
                     self._stop.wait(config.WORKER_POLL_SECONDS)
                     continue
-                execute(run)
+                thread = threading.Thread(target=execute, args=(run,),
+                                          name=f"gatekeep-run-{run['id']}", daemon=True)
+                thread.start()
+                self._live.append(thread)
+                # No wait here: with a free slot left, the next claim is now.
             except Exception as exc:              # noqa: BLE001 - keep the loop alive
                 print(f"[gatekeep] worker error: {exc}")
                 self._stop.wait(config.WORKER_POLL_SECONDS)

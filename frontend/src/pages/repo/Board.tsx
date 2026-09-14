@@ -280,6 +280,16 @@ function CardTile({ card, repo, data, agents, base, onDragStart, onChange }: {
           <PipelineBadges card={card} repo={repo} />
         </div>
       )}
+      {card.blocked_by_number != null && (
+        <div className="row wrap card-meta">
+          <span className={`badge ${card.blocker_role === 'done' ? 'plain' : 'amber'}`}
+            title={card.blocker_role === 'done'
+              ? 'The card this one waited for is done'
+              : 'Not dispatched until that card reaches Done'}>
+            {card.blocker_role === 'done' ? 'after' : 'blocked by'} #{card.blocked_by_number}
+          </span>
+        </div>
+      )}
 
       {open && (
         <CardDetail card={card} repo={repo} data={data} agents={agents} base={base}
@@ -295,10 +305,26 @@ function CardDetail({ card, repo, data, agents, base, onChange, onClose }: {
   onClose: () => void
 }) {
   const [error, setError] = useState<string | null>(null)
+  const [blocker, setBlocker] = useState(String(card.blocked_by_number ?? ''))
+  const blockerDirty = (Number(blocker) || 0) !== (card.blocked_by_number ?? 0)
   return (
     <div className="card-detail">
       {card.body && <p className="tiny muted card-body">{card.body}</p>}
       {error && <Alert>{error}</Alert>}
+
+      <div className="row" style={{ gap: 6, marginBottom: 8 }}>
+        <span className="tiny muted">Blocked by #</span>
+        <input className="input mono tiny" type="number" min={0} value={blocker}
+          style={{ width: 70 }} placeholder="none"
+          onChange={(e) => setBlocker(e.target.value)} />
+        {blockerDirty && (
+          <button className="btn sm" onClick={() => onChange(() =>
+            api.patch(`${base}/cards/${card.number}`, { blocked_by: Number(blocker) || 0 })
+              .catch((e) => { setError(e.message); throw e }))}>
+            Set
+          </button>
+        )}
+      </div>
 
       <StageButtons repo={repo} board={data.board} agents={agents} card={card}
         onDone={() => onChange(async () => undefined)} onError={setError} />
