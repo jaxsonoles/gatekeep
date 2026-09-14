@@ -71,7 +71,7 @@ export function RepoAgentsPage() {
 
   // Its own endpoint, not the repo PATCH: these two flags are what bound an
   // agent token, so a token must not be able to reach them.
-  async function toggle(field: 'agent_write' | 'agent_approval' | 'auto_approve', value: boolean) {
+  async function toggle(field: 'agent_write' | 'agent_approval' | 'auto_approve' | 'auto_mode', value: boolean) {
     await api.put(`/api/repos/${repo.owner}/${repo.name}/agent-policy`, { [field]: value })
     reload()
   }
@@ -121,7 +121,7 @@ export function RepoAgentsPage() {
             </label>
           </div>
           <div className="checkline" style={{ marginBottom: 0 }}>
-            <input type="checkbox" id="ax" checked={repo.auto_approve}
+            <input type="checkbox" id="ax" checked={repo.auto_approve} disabled={repo.auto_mode}
               onChange={(e) => toggle('auto_approve', e.target.checked)} />
             <label htmlFor="ax" className="body">
               <b>Auto-approve safe commands</b>
@@ -129,6 +129,21 @@ export function RepoAgentsPage() {
                 Lets a run answer its own obviously-safe questions — reading a file,
                 <span className="mono"> git status</span>, <span className="mono">pytest</span> — without
                 waiting on you. Unsafe commands still stop and ask, exactly as today.
+                {repo.auto_mode && ' Subsumed by auto mode below: with that on, this no longer changes anything.'}
+              </span>
+            </label>
+          </div>
+          <div className="checkline" style={{ marginBottom: 0 }}>
+            <input type="checkbox" id="am" checked={repo.auto_mode}
+              onChange={(e) => toggle('auto_mode', e.target.checked)} />
+            <label htmlFor="am" className="body">
+              <b>Auto mode</b>
+              <span>
+                Answers every tool call a run makes without asking, not just the
+                safe ones — press Implement, read the pull request. What a run can
+                still reach is bounded only by the worktree, the sandbox and the
+                role's tool policy, not by a command list. Turn this on only for a
+                repository you already trust.
               </span>
             </label>
           </div>

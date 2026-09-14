@@ -53,6 +53,12 @@ CREATE TABLE IF NOT EXISTS repos (
     -- see repos.auto_approve. Same rail as agent_approval, never widened by
     -- an answer, never settable by an agent or an imported role.
     auto_approve   INTEGER NOT NULL DEFAULT 0,
+    -- The blanket version of the flag above: every call is settled the moment
+    -- it arrives, not just the ones autoapprove.classify recognises. Bounded
+    -- by the worktree and the role's tool policy, not by a command list.
+    -- Same rail as auto_approve — human-only to set, never settable by an
+    -- agent or an imported role.
+    auto_mode      INTEGER NOT NULL DEFAULT 0,
     -- How this repo checks itself. Empty means no gate: a run lands in review on
     -- the agent's word alone. Human-only to set — it is arbitrary host execution.
     verify_cmd     TEXT NOT NULL DEFAULT '',
@@ -681,6 +687,7 @@ MIGRATIONS: tuple[tuple[str, str, str], ...] = (
     ("repos", "setup_published", "INTEGER NOT NULL DEFAULT 0"),
     ("repos", "setup_topics", "TEXT NOT NULL DEFAULT ''"),
     ("repos", "auto_approve", "INTEGER NOT NULL DEFAULT 0"),
+    ("repos", "auto_mode", "INTEGER NOT NULL DEFAULT 0"),
 )
 
 # Indexes over migrated columns. They cannot live in SCHEMA, which runs before

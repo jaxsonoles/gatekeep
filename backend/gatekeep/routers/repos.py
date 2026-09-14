@@ -50,6 +50,7 @@ class AgentPolicyBody(BaseModel):
     agent_write: bool | None = None
     agent_approval: bool | None = None
     auto_approve: bool | None = None
+    auto_mode: bool | None = None
 
 
 class AgentNotesBody(BaseModel):
@@ -312,21 +313,24 @@ def set_verify_cmd(owner: str, name: str, body: VerifyCmdBody,
 def set_agent_policy(owner: str, name: str, body: AgentPolicyBody,
                      actor: Actor = Depends(require_human),
                      conn: sqlite3.Connection = Depends(get_db, scope="function")):
-    """Whether agents may write here, whether their runs wait for a person, and
-    whether an obviously-safe call is answered without one.
+    """Whether agents may write here, whether their runs wait for a person,
+    whether an obviously-safe call is answered without one, and whether
+    *every* call is.
 
     Human-only and outside `UpdateRepoBody` for the same reason verify_cmd is:
-    the general PATCH admits a token holding 'repo:write', and these three
+    the general PATCH admits a token holding 'repo:write', and these four
     flags are exactly what bound such a token. An agent that could clear the
     approval gate would be releasing its own next run (rule 1) — the same
-    reason it cannot turn auto_approve on for itself.
+    reason it cannot turn auto_approve or auto_mode on for itself. auto_mode
+    is the wider of the two: it answers every prompt, not just the ones
+    autoapprove.classify recognises as safe, so it is gated exactly the same.
     """
     repo = load_repo(conn, owner, name)
     check_read(repo, actor)          # a private repo 404s before it 403s (rule 4)
     if actor.user_id != repo["owner_id"]:
         raise HTTPException(status_code=403, detail="not your repository")
     fields, values, told = [], [], []
-    for key in ("agent_write", "agent_approval", "auto_approve"):
+    for key in ("agent_write", "agent_approval", "auto_approve", "auto_mode"):
         val = getattr(body, key)
         if val is None:
             continue
