@@ -16,7 +16,9 @@ Three parts, kept apart on purpose:
 
 What a message carries is title-level only: the repository, the card, the
 agent, the outcome and the cost. Never a diff, a log line, or the agent's own
-words — those stay on the server.
+words — those stay on the server. A failed run adds one sentence of cause and
+one of fix, and those are gatekeep's (``worker.diagnose``), composed from what
+the worker recorded, never from what the agent wrote.
 """
 from __future__ import annotations
 
@@ -328,6 +330,11 @@ def compose(run: sqlite3.Row, event: str, base_url: str, note: str = "") -> tupl
     else:
         head = "🔔 <b>gatekeep</b>"
     lines = [f"{head} · {e(repo)}", e(subject), " · ".join(bits) + f" · run #{run['id']}"]
+    if event == "failed" and run["fail_reason"]:
+        # gatekeep's own two sentences (worker.diagnose), composed from what
+        # the worker recorded — the same promise as the rest of the message.
+        lines.append(e(run["fail_reason"]))
+        lines.append(e(run["fail_fix"]))
     if note:
         lines.append(e(note))
     url = f"{base_url}/runs/{run['id']}" if base_url else ""

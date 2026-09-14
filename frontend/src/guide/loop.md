@@ -29,13 +29,19 @@ When the implement agent finishes, gatekeep commits what the role allows onto th
 Then gatekeep opens a review run on its own. This is the one run nobody presses a button for. The review agent reads the diff and posts a verdict on the issue. Its report starts with a line that says `Verdict: approve` or `Verdict: request changes`.
 
 - An explicit approve opens a **pull request**. The card moves to Review, which on the board means "a pull request is waiting for you".
-- Anything else, a request for changes, a hedge like "fine with fixes", or no verdict line at all, sends the card back to Backlog with the findings on the issue.
+- Anything else, a request for changes, a hedge like "fine with fixes", or no verdict line at all, sends the card back to the implementer with the findings on the issue: to Backlog for you, or, with **Loop until it lands** on, straight into the next implement run.
 
-If no review agent is set, the pull request opens as soon as the implement run lands.
+If no review agent is set, the pull request opens as soon as the implement run lands. An implement run that changed nothing is not reviewed; the card goes to Backlog with the agent's summary on the run.
+
+The reviewer is told what the repository's check said about the branch and is asked not to run the suite itself. The implementer is asked to run only the tests for what it changed. gatekeep runs the whole check after every implement run, so neither has to.
 
 ### 5. Changes were requested
 
-Read the reviewer's findings on the issue. Press **Implement** again and the next run reads them and works on the same branch. Or fix it yourself: clone the branch, push, and press **Review again**. Nothing re-implements unless you press something.
+Read the reviewer's findings on the issue. Press **Implement** again and the next run reads them and works on the same branch. Or fix it yourself: clone the branch, push, and press **Review again**.
+
+With **Loop until it lands** on under the repository's **Agents** tab, you do not press anything: gatekeep opens the next implement run itself, the run reads the findings, and the branch goes back to the reviewer when it lands. The same happens when a run fails: a run that timed out, ran out of budget, exited badly or failed the repository's check runs again, starting from the reason on the issue. The card's run log says which automatic pass it is on.
+
+The loop is capped. Each card gets three automatic passes between two presses of yours (the server setting `GATEKEEP_LOOP_PASSES`). The review that follows every implement run does not count. After the third pass the card waits in Backlog and the phone says so. Pressing any stage button starts the count over. A run you stopped, a spec, a setup command that failed and a check that timed out are never retried.
 
 ### 6. Merge
 
@@ -53,7 +59,7 @@ The status line turns red when the branch touches the same lines as something th
 
 ### What happens when something goes wrong
 
-Every non-success goes to Backlog for a person: a failed run, a run you stopped, a verify command that failed, a denied run, a closed pull. The branch is kept. Nothing retries by itself, and nothing loops. The reason is on the issue as a comment or on the run as its log.
+Every non-success goes to Backlog for a person: a failed run, a run you stopped, a verify command that failed, a denied run, a closed pull. The branch is kept. Nothing retries by itself unless **Loop until it lands** is on for the repository, and then only a failed implement or review, a capped number of times. The reason is on the issue as a comment and on the run, as one sentence of what went wrong and one of what to try. The phone gets the same two sentences.
 
 ### One card, one branch
 

@@ -225,6 +225,16 @@ export function RunDetailPage() {
         </div>
       )}
 
+      {run.status === 'failed' && run.fail_reason && (
+        <div className="panel flagged">
+          <div className="panel-head"><Icon name="x" /> <b>Why it failed</b></div>
+          <div className="panel-body">
+            <div className="lede">{run.fail_reason}</div>
+            <p className="tiny muted" style={{ marginBottom: 0 }}>{run.fail_fix}</p>
+          </div>
+        </div>
+      )}
+
       {/* What the run produced, when it produced something. Outcome first. */}
       {landed && (
         <div className="review-grid">

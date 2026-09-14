@@ -265,6 +265,16 @@ def _task_for(conn: sqlite3.Connection, card: sqlite3.Row, repo: sqlite3.Row,
                f"default branch: {repo['default_branch']}"]
     if card["stage"]:
         context.append(f"stage:          {card['stage']}")
+    if card["stage"] == "review":
+        # What the reviewer would otherwise spend its budget finding out. The
+        # repository's own check already ran against this branch; its verdict
+        # is a fact of the run, so it travels here rather than being re-run.
+        last = last_run(conn, card["id"], "implement")
+        if last is not None:
+            context.append(f"check:          {describe_check(last)}")
+    if _get(card, "auto_runs"):
+        context.append(f"pass:           automatic pass {card['auto_runs']} of "
+                       f"{config.LOOP_PASSES} (nobody pressed for this run)")
     if policy and policy.get("slug"):
         context.append(f"your role:      {policy['slug']}")
     scope = (policy or {}).get("write_scope")
@@ -429,8 +439,15 @@ def dispatch_stage(conn: sqlite3.Connection, repo: sqlite3.Row, board: sqlite3.R
 
     branch = branch or card["branch"] or \
         f"agent/card-{card['number']}-{_slug(card['title'])}"
-    conn.execute("UPDATE cards SET stage=?, updated_at=? WHERE id=?",
-                 (stage, now(), card["id"]))
+    if actor.kind == "system":
+        conn.execute("UPDATE cards SET stage=?, updated_at=? WHERE id=?",
+                     (stage, now(), card["id"]))
+    else:
+        # A person (or their token) pressed something, so the card's automatic
+        # passes start over: the cap bounds what gatekeep does between two
+        # presses, not what a card costs in its life.
+        conn.execute("UPDATE cards SET stage=?, auto_runs=0, updated_at=? WHERE id=?",
+                     (stage, now(), card["id"]))
     card = conn.execute("SELECT * FROM cards WHERE id=?", (card["id"],)).fetchone()
     policy = policy_for_agent(conn, agent_id)
     if narrow:
@@ -449,6 +466,58 @@ def dispatch_stage(conn: sqlite3.Connection, repo: sqlite3.Row, board: sqlite3.R
           f"#{card['number']} -> run #{run['id']} on {branch}"
           + (f" ({stage})" if stage else ""))
     return run
+
+
+def auto_dispatch(conn: sqlite3.Connection, repo: sqlite3.Row, board: sqlite3.Row,
+                  card: sqlite3.Row, stage: str, branch: str, *,
+                  counted: bool = True) -> tuple[sqlite3.Row | None, str]:
+    """Open a run for a card that gatekeep, not a person, decided on.
+
+    Two kinds. The review after a landed implement is `counted=False`: it was
+    always gatekeep's one hop and it happens once per implement. Everything
+    the loop adds is counted against the card: a failed stage running again,
+    and the implement pass after a review asked for changes. Those happen only
+    on a repository whose `auto_loop` is on, and at most `config.LOOP_PASSES`
+    times between two presses by a person (`dispatch_stage` resets the count
+    on a press). The cap is the whole safety story: a card that cannot
+    converge stops costing money after N tries and waits in Backlog.
+
+    Returns (run, note). With a run, the note says which pass this was. With
+    none, the note is for the person the card now waits on, or '' when the
+    loop is simply off. A spent monthly budget raises, as `dispatch_stage`
+    does, because every caller already treats that case on its own.
+    """
+    used = 0
+    if counted:
+        if not _get(repo, "auto_loop"):
+            return None, ""
+        used = int(_get(card, "auto_runs") or 0)
+        if used >= config.LOOP_PASSES:
+            return None, (f"{config.LOOP_PASSES} automatic passes are spent "
+                          "— waiting for you")
+    agent_id = stage_agent(board, stage)
+    if not agent_id:
+        return None, f"no {stage} agent set under Pipeline — waiting for you"
+    if counted:
+        # Before the dispatch, so the run's own prompt says which pass it is.
+        conn.execute("UPDATE cards SET auto_runs=? WHERE id=?", (used + 1, card["id"]))
+        card = conn.execute("SELECT * FROM cards WHERE id=?", (card["id"],)).fetchone()
+    actor = system_actor(repo["owner_id"])
+    try:
+        run = dispatch_stage(conn, repo, board, card, stage, actor, agent_id, branch)
+    except BudgetExceeded:
+        if counted:
+            conn.execute("UPDATE cards SET auto_runs=? WHERE id=?", (used, card["id"]))
+        raise
+    except ValueError as exc:
+        if counted:
+            conn.execute("UPDATE cards SET auto_runs=? WHERE id=?", (used, card["id"]))
+        return None, f"could not hand on to {stage}: {exc}"
+    which = f"automatic pass {used + 1} of {config.LOOP_PASSES}" if counted else ""
+    audit(conn, actor, "card.autodispatch", repo["id"],
+          f"#{card['number']} -> run #{run['id']} ({stage}"
+          + (f", {which}" if which else "") + ")")
+    return run, which
 
 
 # --------------------------------------------------------------------------- #
@@ -514,6 +583,33 @@ def agent_actor(run: sqlite3.Row, owner_id: int) -> Actor:
     """The run's agent as an author: a spec, a review, a pull are *its* words."""
     return Actor(kind="agent", id=run["agent_id"], name=run["agent_name"] or "agent",
                  user_id=owner_id)
+
+
+def last_run(conn: sqlite3.Connection, card_id: int,
+             stage: str) -> sqlite3.Row | None:
+    """The newest successful run of a stage on this card. The pull is opened
+    for the implementer's work, so it is the implementer's summary and check
+    that the pull reports, not the reviewer's; and it is the implementer's
+    check the reviewer is told about."""
+    return conn.execute(
+        """SELECT r.*, a.name AS agent_name FROM agent_runs r
+           JOIN agents a ON a.id = r.agent_id
+           WHERE r.card_id=? AND r.status='succeeded' AND r.stage=?
+           ORDER BY r.id DESC LIMIT 1""", (card_id, stage)).fetchone()
+
+
+def describe_check(run: sqlite3.Row) -> str:
+    """What the repository's check said about a run, for the next stage."""
+    v = run["verify_status"]
+    tag = f"run #{run['id']}"
+    if v == "passed":
+        return f"the repository's check passed against this branch ({tag})"
+    if v == "skipped":
+        return (f"not run — no verify command on this repository, or the run "
+                f"changed nothing ({tag})")
+    if v in ("failed", "timeout", "error"):
+        return f"the repository's check reported {v} ({tag})"
+    return f"not run ({tag})"
 
 
 def report_to_issue(conn: sqlite3.Connection, repo: sqlite3.Row, card: sqlite3.Row,
