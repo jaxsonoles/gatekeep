@@ -242,6 +242,18 @@ PREVIEW_MAX_BODY_BYTES = int(
 
 
 # --------------------------------------------------------------------------- #
+# automations — a standing instruction, fired on a schedule
+# --------------------------------------------------------------------------- #
+
+# Off, and nothing fires: the thread still runs (it has to sweep the same way
+# the reaper does) but every tick is a no-op. Firing only ever dispatches a
+# card the same way a person's own click would, and a queued run still waits
+# on the worker switch — this is not a second door around it.
+AUTOMATIONS_ENABLED = os.environ.get("GATEKEEP_AUTOMATIONS", "1") not in ("0", "false", "no")
+AUTOMATIONS_POLL_SECONDS = float(os.environ.get("GATEKEEP_AUTOMATIONS_POLL", "30"))
+
+
+# --------------------------------------------------------------------------- #
 # notify — a message to your phone when a run needs you
 # --------------------------------------------------------------------------- #
 

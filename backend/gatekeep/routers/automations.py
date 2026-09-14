@@ -1,0 +1,248 @@
+"""Automations — a standing instruction to the worker, set up once and fired on
+a schedule by `automations.Scheduler`.
+
+Creating, editing, enabling and deleting one are all `require_human`: an
+automation fires on its own from then on, and deciding that a schedule may
+open runs unattended is the same class of authority as approving one (rule 1).
+Reading your own is not gated the same way — an agent may look, the way it may
+read a card — but nothing here lets an agent make one fire.
+"""
+from __future__ import annotations
+
+import sqlite3
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, Field
+
+from .. import automations as autolib
+from .. import community
+from ..auth import Actor, audit, current_actor, require_human
+from ..db import get_db, now
+
+router = APIRouter(prefix="/api/automations", tags=["automations"])
+
+SCOPES = ("mine", "community")
+
+
+class AutomationBody(BaseModel):
+    repo_id: int
+    name: str = Field(min_length=1, max_length=120)
+    task: str = Field(min_length=1, max_length=20000)
+    stage: str = Field(default="implement")
+    run_time: str = Field(default="09:00")
+    enabled: bool = True
+
+
+class AutomationPatch(BaseModel):
+    repo_id: int | None = None
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    task: str | None = Field(default=None, min_length=1, max_length=20000)
+    stage: str | None = None
+    run_time: str | None = None
+    enabled: bool | None = None
+
+
+def _load(conn: sqlite3.Connection, automation_id: int, actor: Actor) -> sqlite3.Row:
+    row = conn.execute("SELECT * FROM automations WHERE id=?", (automation_id,)).fetchone()
+    if row is None or row["owner_id"] != actor.user_id:
+        raise HTTPException(status_code=404, detail="automation not found")
+    return row
+
+
+def _readable(conn: sqlite3.Connection, automation_id: int, actor: Actor) -> sqlite3.Row:
+    """One you own, or one somebody published. Read only, the same shape as
+    `roles._readable` — an unpublished automation belonging to someone else
+    404s rather than 403s (rule 4)."""
+    row = conn.execute(
+        """SELECT a.*, u.username AS owner_name, u.accent AS owner_accent
+           FROM automations a JOIN users u ON u.id = a.owner_id
+           WHERE a.id = ?""", (automation_id,)).fetchone()
+    if row is None or (row["owner_id"] != actor.user_id and not row["published"]):
+        raise HTTPException(status_code=404, detail="automation not found")
+    return row
+
+
+def _check_repo(conn: sqlite3.Connection, repo_id: int, actor: Actor) -> None:
+    if not conn.execute("SELECT 1 FROM repos WHERE id=? AND owner_id=?",
+                        (repo_id, actor.user_id)).fetchone():
+        raise HTTPException(status_code=404, detail="repository not found")
+
+
+def _catalog(conn: sqlite3.Connection, actor: Actor, q: str,
+            topic: str) -> dict[str, Any]:
+    if actor.kind != "user":
+        return {"automations": [], "topics": [], "yours": []}
+    if topic and not community.TOPIC_RE.match(topic):
+        return {"automations": [], "topics": [], "yours": []}
+
+    where = ["a.published = 1", "a.owner_id != ?"]
+    args: list[Any] = [actor.user_id]
+    if topic:
+        where.append(community.topic_clause("a"))
+        args.append(f"%,{topic},%")
+    rows = conn.execute(
+        f"""SELECT a.*, u.username AS owner_name, u.accent AS owner_accent
+            FROM automations a JOIN users u ON u.id = a.owner_id
+            WHERE {' AND '.join(where)} ORDER BY a.updated_at DESC""",
+        args).fetchall()
+    if q:
+        rows = [r for r in rows if community.matches(r, q, "name", "task")]
+    yours = conn.execute(
+        """SELECT a.*, u.username AS owner_name, u.accent AS owner_accent
+           FROM automations a JOIN users u ON u.id = a.owner_id
+           WHERE a.owner_id = ? AND a.published = 1 ORDER BY a.name""",
+        (actor.user_id,)).fetchall()
+    return {"automations": [autolib.automation_json(r, mine=False, catalog=True) for r in rows],
+            "topics": community.topic_counts(rows),
+            "yours": [autolib.automation_json(r, catalog=True) for r in yours]}
+
+
+@router.get("")
+def list_automations(actor: Actor = Depends(current_actor),
+                     conn: sqlite3.Connection = Depends(get_db, scope="function"),
+                     scope: str = Query(default="mine"), q: str = Query(default=""),
+                     topic: str = Query(default="")):
+    if scope not in SCOPES:
+        raise HTTPException(status_code=400, detail=f"scope must be one of {SCOPES}")
+    if scope == "community":
+        return _catalog(conn, actor, q, topic)
+    rows = conn.execute(
+        """SELECT a.*, r.name AS repo_name, u.username AS repo_owner
+           FROM automations a
+           LEFT JOIN repos r ON r.id = a.repo_id
+           LEFT JOIN users u ON u.id = r.owner_id
+           WHERE a.owner_id=? ORDER BY a.created_at DESC""",
+        (actor.user_id,)).fetchall()
+    return {"automations": [autolib.automation_json(r) for r in rows]}
+
+
+@router.get("/{automation_id}")
+def get_automation(automation_id: int, actor: Actor = Depends(current_actor),
+                   conn: sqlite3.Connection = Depends(get_db, scope="function")):
+    row = _readable(conn, automation_id, actor)
+    return autolib.automation_json(row, mine=row["owner_id"] == actor.user_id,
+                                   catalog=row["owner_id"] != actor.user_id)
+
+
+@router.post("", status_code=201)
+def create_automation(body: AutomationBody, actor: Actor = Depends(require_human),
+                      conn: sqlite3.Connection = Depends(get_db, scope="function")):
+    _check_repo(conn, body.repo_id, actor)
+    try:
+        stage = autolib.validate_stage(body.stage)
+        run_time = autolib.validate_time(body.run_time)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    ts = now()
+    next_run = autolib.compute_next(run_time) if body.enabled else None
+    cur = conn.execute(
+        """INSERT INTO automations (owner_id, repo_id, name, task, stage, run_time,
+                                    enabled, published, topics, origin_id,
+                                    last_run_at, next_run_at, created_at, updated_at)
+           VALUES (?,?,?,?,?,?,?,0,'',NULL,NULL,?,?,?)""",
+        (actor.user_id, body.repo_id, body.name, body.task, stage, run_time,
+         int(body.enabled), next_run, ts, ts))
+    audit(conn, actor, "automation.create", body.repo_id, body.name)
+    row = conn.execute("SELECT * FROM automations WHERE id=?", (cur.lastrowid,)).fetchone()
+    return autolib.automation_json(row)
+
+
+@router.patch("/{automation_id}")
+def update_automation(automation_id: int, body: AutomationPatch,
+                      actor: Actor = Depends(require_human),
+                      conn: sqlite3.Connection = Depends(get_db, scope="function")):
+    row = _load(conn, automation_id, actor)
+    fields: dict[str, Any] = body.model_dump(exclude_unset=True)
+    if "repo_id" in fields and fields["repo_id"] is not None:
+        _check_repo(conn, fields["repo_id"], actor)
+    if "stage" in fields and fields["stage"] is not None:
+        try:
+            fields["stage"] = autolib.validate_stage(fields["stage"])
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if "run_time" in fields and fields["run_time"] is not None:
+        try:
+            fields["run_time"] = autolib.validate_time(fields["run_time"])
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    merged = {**dict(row), **{k: v for k, v in fields.items() if v is not None}}
+    if "repo_id" in fields and fields["repo_id"] is None:
+        merged["repo_id"] = None
+    if "enabled" in fields:
+        merged["enabled"] = int(fields["enabled"])
+    # Any edit that touches whether or when this fires gets a fresh next
+    # occurrence, computed from now — simpler and safer than reasoning about
+    # which particular field moved the schedule.
+    merged["next_run_at"] = (autolib.compute_next(merged["run_time"])
+                             if merged["enabled"] and merged["repo_id"] else None)
+    conn.execute(
+        """UPDATE automations SET repo_id=?, name=?, task=?, stage=?, run_time=?,
+                  enabled=?, next_run_at=?, updated_at=? WHERE id=?""",
+        (merged["repo_id"], merged["name"], merged["task"], merged["stage"],
+         merged["run_time"], int(merged["enabled"]), merged["next_run_at"], now(),
+         automation_id))
+    audit(conn, actor, "automation.edit", merged["repo_id"], merged["name"])
+    updated = conn.execute("SELECT * FROM automations WHERE id=?",
+                           (automation_id,)).fetchone()
+    return autolib.automation_json(updated)
+
+
+@router.delete("/{automation_id}", status_code=204)
+def delete_automation(automation_id: int, actor: Actor = Depends(require_human),
+                      conn: sqlite3.Connection = Depends(get_db, scope="function")):
+    row = _load(conn, automation_id, actor)
+    conn.execute("DELETE FROM automations WHERE id=?", (automation_id,))
+    audit(conn, actor, "automation.delete", row["repo_id"], row["name"])
+
+
+@router.put("/{automation_id}/publish")
+def publish_automation(automation_id: int, body: community.PublishBody,
+                       actor: Actor = Depends(require_human),
+                       conn: sqlite3.Connection = Depends(get_db, scope="function")):
+    """List (or delist) this automation under Community Tools. Its own
+    endpoint rather than a field on the patch, the same reasoning
+    `roles.publish_role` documents: listing hands the recipe to every other
+    account on the instance, which is authority leaving this one."""
+    row = _load(conn, automation_id, actor)
+    topics = community.normalise_topics(body.topics)
+    conn.execute(
+        "UPDATE automations SET published=?, topics=?, updated_at=? WHERE id=?",
+        (int(body.published), ",".join(topics), now(), automation_id))
+    audit(conn, actor, "automation.publish" if body.published else "automation.unpublish",
+          row["repo_id"], f"{row['name']}: {', '.join(topics)}" if topics else row["name"])
+    updated = conn.execute("SELECT * FROM automations WHERE id=?",
+                           (automation_id,)).fetchone()
+    return autolib.automation_json(updated)
+
+
+@router.post("/{automation_id}/adopt", status_code=201)
+def adopt_automation(automation_id: int, actor: Actor = Depends(require_human),
+                     conn: sqlite3.Connection = Depends(get_db, scope="function")):
+    """Copy a published automation into your own library, closed — see
+    `automations.close_automation`. You pick the repository and turn it on
+    yourself; the author's is never carried across."""
+    src = _readable(conn, automation_id, actor)
+    if src["owner_id"] == actor.user_id:
+        raise HTTPException(status_code=409, detail="this automation is already yours")
+    new_id = autolib.adopt(conn, actor.user_id, src)
+    row = conn.execute("SELECT * FROM automations WHERE id=?", (new_id,)).fetchone()
+    audit(conn, actor, "automation.adopt", None,
+          f"{row['name']} from {src['owner_name']}")
+    return autolib.automation_json(row)
+
+
+@router.post("/{automation_id}/run", status_code=202)
+def run_automation_now(automation_id: int, actor: Actor = Depends(require_human),
+                       conn: sqlite3.Connection = Depends(get_db, scope="function")):
+    """Fire it right now, outside its schedule — for trying one out, or for not
+    waiting until tomorrow morning. Still require_human: this is a person
+    deciding a run should start, same as pressing Dispatch on a card."""
+    row = _load(conn, automation_id, actor)
+    if not row["repo_id"]:
+        raise HTTPException(status_code=400, detail="pick a repository first")
+    audit(conn, actor, "automation.run_now", row["repo_id"], row["name"])
+    autolib.fire(conn, row)
+    updated = conn.execute("SELECT * FROM automations WHERE id=?",
+                           (automation_id,)).fetchone()
+    return autolib.automation_json(updated)
