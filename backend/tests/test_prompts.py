@@ -416,6 +416,91 @@ class TestAutoApproval:
         assert res.status_code == 409
 
 
+class TestAutoMode:
+    def test_the_switch_is_a_blanket_bypass(
+            self, user, repo, agent, asking_cli, relay_here):
+        """auto_mode settles even ASKING_CLI's own call, `Bash(touch
+        ALLOWED.txt)` — not on the safe list — with no human answer and no
+        open prompt."""
+        user.put(f"/api/repos/{repo['full_name']}/agent-policy",
+                 json={"auto_mode": True})
+        run, thread, _ = _start(user, repo, agent)
+        thread.join(timeout=30)
+        assert not thread.is_alive()
+        detail = user.get(f"/api/runs/{run['id']}").json()
+        assert detail["run"]["status"] == "succeeded"
+        assert detail["run"]["summary"] == "asked and allow"
+        assert detail["prompts"] == [], "never open, never shown as waiting"
+
+    def test_a_safe_listed_call_is_settled_too_and_worded_as_auto_mode(
+            self, user, repo, agent, tmp_path, monkeypatch, relay_here):
+        """auto_mode is a superset: a call the safe list would also have
+        allowed is still settled through auto_mode, and the run's events
+        name it, not the safe list."""
+        user.put(f"/api/repos/{repo['full_name']}/agent-policy",
+                 json={"auto_mode": True})
+        _asking_cli_for(tmp_path, monkeypatch, "git status")
+        run, thread, _ = _start(user, repo, agent)
+        thread.join(timeout=30)
+        assert not thread.is_alive()
+        detail = user.get(f"/api/runs/{run['id']}").json()
+        assert detail["prompts"] == []
+        messages = [e["message"] for e in detail["events"] if e["kind"] == "prompt"]
+        assert any("auto mode is on" in m for m in messages)
+        assert not any("matched the safe list" in m for m in messages)
+
+    def test_auto_approve_off_and_auto_mode_on_still_never_asks(
+            self, user, repo, agent, asking_cli, relay_here):
+        """The two settings are independent."""
+        user.put(f"/api/repos/{repo['full_name']}/agent-policy",
+                 json={"auto_approve": False, "auto_mode": True})
+        run, thread, _ = _start(user, repo, agent)
+        thread.join(timeout=30)
+        assert not thread.is_alive()
+        detail = user.get(f"/api/runs/{run['id']}").json()
+        assert detail["prompts"] == []
+
+    def test_the_activity_feed_carries_it_and_not_as_a_user(
+            self, user, repo, agent, tmp_path, monkeypatch, relay_here):
+        user.put(f"/api/repos/{repo['full_name']}/agent-policy",
+                 json={"auto_mode": True})
+        _asking_cli_for(tmp_path, monkeypatch, "git status")
+        run, thread, _ = _start(user, repo, agent)
+        thread.join(timeout=30)
+        feed = user.get(f"/api/repos/{repo['full_name']}/activity").json()["events"]
+        entry = next(e for e in feed if e["action"] == "run.prompt.auto_mode")
+        assert entry["actor_kind"] != "user"
+
+    def test_answering_it_afterwards_is_409(
+            self, user, repo, agent, tmp_path, monkeypatch, relay_here):
+        user.put(f"/api/repos/{repo['full_name']}/agent-policy",
+                 json={"auto_mode": True})
+        _asking_cli_for(tmp_path, monkeypatch, "git status")
+        run, thread, _ = _start(user, repo, agent)
+        thread.join(timeout=30)
+        with cursor() as conn:
+            pid = conn.execute("SELECT id FROM run_prompts WHERE run_id=?",
+                               (run["id"],)).fetchone()["id"]
+        res = user.post(f"/api/runs/{run['id']}/prompts/{pid}/allow")
+        assert res.status_code == 409
+
+    def test_prompt_relay_off_still_denies(self, user, repo, agent, monkeypatch):
+        """PROMPT_RELAY=0 outranks auto_mode: `ask()` 404s before auto_mode
+        is ever consulted."""
+        user.put(f"/api/repos/{repo['full_name']}/agent-policy",
+                 json={"auto_mode": True})
+        issue = open_issue(user, repo, "auto mode vs the kill switch")
+        run = send(user, repo, issue["card_number"], "implement", agent).json()["run"]
+        with cursor() as conn:
+            conn.execute("UPDATE agent_runs SET status='running', relay_token='tok' "
+                        "WHERE id=?", (run["id"],))
+        monkeypatch.setattr(config, "PROMPT_RELAY", False)
+        res = user.post(f"/api/relay/{run['id']}/prompts",
+                        json={"tool_name": "Bash", "input": {"command": "ls"}},
+                        headers={"X-Gatekeep-Relay": "tok"})
+        assert res.status_code == 404
+
+
 class TestClassify:
     ALLOW = [
         ("Read", {"file_path": "x"}), ("Glob", {"pattern": "*.py"}),

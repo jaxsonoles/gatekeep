@@ -46,8 +46,13 @@ def ask(run_id: int, body: AskBody,
     if not config.PROMPT_RELAY:
         raise HTTPException(status_code=404, detail="not found")
     run = _run_for(conn, run_id, offered)
-    repo = conn.execute("SELECT auto_approve FROM repos WHERE id=?",
+    repo = conn.execute("SELECT auto_approve, auto_mode FROM repos WHERE id=?",
                         (run["repo_id"],)).fetchone()
+    if repo and repo["auto_mode"]:
+        # The blanket setting: every call is settled, not just the safe ones.
+        # Same shape as the branch below — no ceiling check, no notification.
+        row = prompts.auto_allow(conn, run, body.tool_name, body.input, reason="auto_mode")
+        return {"id": row["id"]}
     if (repo and repo["auto_approve"]
             and autoapprove.classify(body.tool_name, body.input) == "allow"):
         # Settled on arrival: no ceiling check, no notification — a person

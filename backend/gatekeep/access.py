@@ -109,6 +109,7 @@ def repo_json(repo: sqlite3.Row, extra: dict[str, Any] | None = None,
 
         "agent_approval": bool(repo["agent_approval"]),
         "auto_approve": bool(repo["auto_approve"]),
+        "auto_mode": bool(repo["auto_mode"]),
         "created_at": repo["created_at"],
         "updated_at": repo["updated_at"],
     }

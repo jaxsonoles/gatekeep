@@ -273,6 +273,9 @@ export interface Repo {
   is_private: boolean; agent_write: boolean; agent_approval: boolean
   /** Answers an obviously-safe tool call without a person; unsafe still asks. */
   auto_approve: boolean
+  /** Answers every tool call without a person. Wider than auto_approve, which
+   * it subsumes while on. */
+  auto_mode: boolean
   /** Listed under Community Tools. Owner-set, never while private. */
   published: boolean; topics: string[]
   /** Owner-only: absent for anyone else, since it can name local paths. */
