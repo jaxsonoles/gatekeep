@@ -1,9 +1,11 @@
-"""Automations — a standing instruction to the worker, fired on a schedule.
+"""Automations — a standing instruction to the worker, fired on a trigger the
+owner chose.
 
 "Send me a progress report of project_x every morning" is a card nobody wants
 to type out by hand every day. An automation is that card, saved: a name, a
-task, a repository, a stage to send it to, and a time of day. A background
-thread fires it the same way a person pressing Dispatch would — through
+task, a repository, a stage to send it to, and a trigger — a clock time, an
+event in the repository, or nothing (fired only by hand). A background thread
+fires it the same way a person pressing Dispatch would — through
 `pipeline.dispatch_stage`, the one path a run opens from a board — so
 everything downstream is a card like any other: it queues for the worker, it
 can be reviewed, it can become a pull.
@@ -13,7 +15,7 @@ run; a disabled worker leaves that run sitting in `ready` exactly as it would
 a card a person dispatched by hand.
 
 Sharing one under Community Tools carries the recipe only — name, task, stage,
-run time — never the repository, which is the author's own and usually
+trigger — never the repository, which is the author's own and usually
 private. `close_automation` is what an adopted copy goes through, the same
 closed-on-arrival stance `roles.close_role` takes (rule 16): it cannot fire
 until the new owner has picked a repository of their own and turned it on.
@@ -38,10 +40,25 @@ TIME_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 # on its own (rule 22).
 STAGES = ("spec", "implement")
 
+# How an automation decides when to fire. 'daily' is a clock, 'manual' never
+# fires on its own, 'event' watches for one of EVENTS below.
+TRIGGERS = ("daily", "event", "manual")
+
+# The closed list of things an event trigger may watch for, each an audit
+# action this codebase already writes. Chosen because none of the three can be
+# caused by the run the automation itself just opened, other than through its
+# own issue — which `actor_kind = 'system'` excludes (see `due_event`).
+EVENTS = {
+    "push": "git.push",
+    "issue_open": "issue.open",
+    "pull_open": "pull.open",
+}
+
 # Every column an automation's recipe owns, shared between create and adopt so
 # both build the same INSERT.
-COLUMNS = ("repo_id", "name", "task", "stage", "run_time", "enabled", "published",
-           "topics", "origin_id", "last_run_at", "next_run_at")
+COLUMNS = ("repo_id", "name", "task", "stage", "trigger_kind", "trigger_event",
+           "run_time", "enabled", "published", "topics", "origin_id",
+           "last_run_at", "next_run_at", "last_event_id")
 
 
 def validate_time(value: str) -> str:
@@ -54,6 +71,35 @@ def validate_stage(value: str) -> str:
     if value not in STAGES:
         raise ValueError(f"stage must be one of {', '.join(STAGES)}")
     return value
+
+
+def validate_trigger(kind: str, event: str) -> tuple[str, str]:
+    """A trigger is exactly one of a clock, an event or nothing. `event` is
+    only meaningful (and only checked) when `kind` is 'event' — an unused
+    field is not validated against a list it does not draw from."""
+    if kind not in TRIGGERS:
+        raise ValueError(f"trigger must be one of {', '.join(TRIGGERS)}")
+    if kind != "event":
+        return kind, ""
+    if event not in EVENTS:
+        raise ValueError(f"trigger_event must be one of {', '.join(EVENTS)}")
+    return kind, event
+
+
+def schedule_fields(conn: sqlite3.Connection, trigger_kind: str, run_time: str,
+                    enabled: bool) -> tuple[str | None, int | None]:
+    """`(next_run_at, last_event_id)` for a fresh trigger, computed from now —
+    called on create and on every edit that could have changed the trigger,
+    rather than reasoning about which field moved. A 'daily' automation gets
+    its next clock occurrence, if it is switched on; an 'event' one gets the
+    audit log's current high-water mark, so history never fires it; 'manual'
+    gets neither."""
+    if trigger_kind == "daily":
+        return (compute_next(run_time) if enabled else None), None
+    if trigger_kind == "event":
+        cursor_id = conn.execute("SELECT COALESCE(MAX(id), 0) FROM audit_log").fetchone()[0]
+        return None, cursor_id
+    return None, None
 
 
 def compute_next(run_time: str, after: str | None = None) -> str:
@@ -79,7 +125,8 @@ def automation_json(row: sqlite3.Row, *, mine: bool = True,
         # The recipe is the listing; the repository it fires into, whether it
         # is on, and when it last or next runs are the owner's own business,
         # not something a stranger browsing the catalog needs to see.
-        for key in ("repo_id", "repo_name", "enabled", "last_run_at", "next_run_at"):
+        for key in ("repo_id", "repo_name", "enabled", "last_run_at", "next_run_at",
+                    "last_event_id"):
             data.pop(key, None)
     return data
 
@@ -99,6 +146,7 @@ def close_automation(automation: dict[str, Any]) -> dict[str, Any]:
     automation["published"] = 0
     automation["last_run_at"] = None
     automation["next_run_at"] = None
+    automation["last_event_id"] = None
     return automation
 
 
@@ -131,10 +179,15 @@ def automation_actor(automation: sqlite3.Row) -> Actor:
 
 
 @retry_on_conflict
-def fire(conn: sqlite3.Connection, automation: sqlite3.Row) -> None:
+def fire(conn: sqlite3.Connection, automation: sqlite3.Row, event_id: int | None = None) -> None:
     """File the automation's task as an issue, put it on the board, and send it
-    to its stage — the same three things a person does by hand. Reschedules
-    itself for its next occurrence either way."""
+    to its stage — the same three things a person does by hand.
+
+    Reschedules itself for its next occurrence either way, for a 'daily'
+    automation; advances the event cursor to `event_id` for an 'event' one, so
+    the burst that caused this fire is never seen twice. A 'manual' one, or a
+    Run now on any kind, touches neither — only `last_run_at`.
+    """
     from . import pipeline
 
     ts = now()
@@ -160,34 +213,80 @@ def fire(conn: sqlite3.Connection, automation: sqlite3.Row) -> None:
     except (ValueError, pipeline.BudgetExceeded) as exc:
         pipeline.comment_issue(conn, repo["id"], issue["id"], actor,
                                f"This automation could not start a run: {exc}")
+
+    next_run_at = automation["next_run_at"]
+    last_event_id = automation["last_event_id"]
+    if automation["trigger_kind"] == "daily":
+        next_run_at = compute_next(automation["run_time"], ts)
+    if automation["trigger_kind"] == "event" and event_id is not None:
+        last_event_id = event_id
     conn.execute(
-        "UPDATE automations SET last_run_at=?, next_run_at=?, updated_at=? WHERE id=?",
-        (ts, compute_next(automation["run_time"], ts), ts, automation["id"]))
+        """UPDATE automations SET last_run_at=?, next_run_at=?, last_event_id=?,
+                  updated_at=? WHERE id=?""",
+        (ts, next_run_at, last_event_id, ts, automation["id"]))
 
 
-def due(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+def due_daily(conn: sqlite3.Connection) -> list[sqlite3.Row]:
     return conn.execute(
-        """SELECT * FROM automations WHERE enabled=1 AND repo_id IS NOT NULL
-           AND next_run_at IS NOT NULL AND next_run_at <= ? ORDER BY next_run_at LIMIT 20""",
+        """SELECT * FROM automations WHERE enabled=1 AND trigger_kind='daily'
+           AND repo_id IS NOT NULL AND next_run_at IS NOT NULL AND next_run_at <= ?
+           ORDER BY next_run_at LIMIT 20""",
         (now(),)).fetchall()
 
 
+def due_event(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    """One row per event-triggered automation that has a matching audit row
+    past its cursor, each carrying the highest matching id as `event_id` —
+    firing on that id rather than on the row that happened to trigger it is
+    what makes a burst one trigger. Excludes `actor_kind='system'` so an
+    automation never re-fires on the issue or run it just opened."""
+    out: list[sqlite3.Row] = []
+    for event_id, action in EVENTS.items():
+        out.extend(conn.execute(
+            """SELECT a.*, MAX(al.id) AS event_id
+               FROM automations a
+               JOIN audit_log al ON al.repo_id = a.repo_id
+               WHERE a.enabled=1 AND a.trigger_kind='event' AND a.trigger_event=?
+                 AND a.repo_id IS NOT NULL AND al.action=?
+                 AND al.id > COALESCE(a.last_event_id, 0)
+                 AND al.actor_kind != 'system'
+               GROUP BY a.id""",
+            (event_id, action)).fetchall())
+    return out[:20]
+
+
 def sweep() -> int:
-    """Fire whatever is due. Returns how many actually fired. One bad
-    automation is logged and skipped, the same stance `notify.poll_once` takes
-    with one bad update — it must not stop the rest of the batch."""
+    """Fire whatever is due, whether that is a clock or an event. Returns how
+    many actually fired. One bad automation is logged and skipped, the same
+    stance `notify.poll_once` takes with one bad update — it must not stop the
+    rest of the batch."""
     with cursor() as conn:
-        rows = due(conn)
+        daily_rows = due_daily(conn)
+        event_rows = due_event(conn)
     fired = 0
-    for row in rows:
+    for row in daily_rows:
         try:
             with cursor() as conn:
                 fresh = conn.execute("SELECT * FROM automations WHERE id=?",
                                      (row["id"],)).fetchone()
                 if (fresh is None or not fresh["enabled"] or not fresh["repo_id"]
+                        or fresh["trigger_kind"] != "daily"
                         or (fresh["next_run_at"] or "") > now()):
                     continue          # edited, disabled, or already handled since
                 fire(conn, fresh)
+                fired += 1
+        except Exception as exc:      # noqa: BLE001 - keep the sweep alive
+            print(f"[gatekeep] automations: could not fire #{row['id']}: {exc}")
+    for row in event_rows:
+        try:
+            with cursor() as conn:
+                fresh = conn.execute("SELECT * FROM automations WHERE id=?",
+                                     (row["id"],)).fetchone()
+                if (fresh is None or not fresh["enabled"] or not fresh["repo_id"]
+                        or fresh["trigger_kind"] != "event"
+                        or (fresh["last_event_id"] or 0) >= row["event_id"]):
+                    continue          # edited, disabled, or already handled since
+                fire(conn, fresh, event_id=row["event_id"])
                 fired += 1
         except Exception as exc:      # noqa: BLE001 - keep the sweep alive
             print(f"[gatekeep] automations: could not fire #{row['id']}: {exc}")

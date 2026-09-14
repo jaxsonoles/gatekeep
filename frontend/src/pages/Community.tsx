@@ -1,6 +1,6 @@
 import { ReactNode, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
-import { AgentRole, api, Repo, SharedAgent, SharedSetup } from '../lib/api'
+import { AgentRole, Automation, AutomationCatalog, api, Repo, SharedAgent, SharedSetup } from '../lib/api'
 import { useAsync } from '../lib/useAsync'
 import { timeAgo } from '../lib/format'
 import { Alert, Avatar, Empty, Icon, Loading, ScopeBadge, Spinner } from '../components/ui'
@@ -9,13 +9,14 @@ import { RepoCard } from '../components/RepoCard'
 /** What can be shared. Three different things, one catalog: a repo is handed
  *  over by cloning it, a role and an agent by copying them into your own
  *  library — which is why both of those arrive closed rather than as written. */
-type Tab = 'repos' | 'roles' | 'agents' | 'setups'
+type Tab = 'repos' | 'roles' | 'agents' | 'setups' | 'automations'
 
 const TABS: { id: Tab; label: string; icon: string }[] = [
   { id: 'repos', label: 'Repositories', icon: 'repo' },
   { id: 'roles', label: 'Roles', icon: 'role' },
   { id: 'agents', label: 'Agents', icon: 'agent' },
   { id: 'setups', label: 'Setups', icon: 'board' },
+  { id: 'automations', label: 'Automations', icon: 'clock' },
 ]
 
 interface Catalog<T> { topics: { name: string; count: number }[]; yours?: T[] }
@@ -65,6 +66,7 @@ export function CommunityPage() {
       {tab === 'roles' && <Roles q={q} topic={topic} onTopic={setTopic} />}
       {tab === 'agents' && <Agents q={q} topic={topic} onTopic={setTopic} />}
       {tab === 'setups' && <Setups q={q} topic={topic} onTopic={setTopic} />}
+      {tab === 'automations' && <Automations q={q} topic={topic} onTopic={setTopic} />}
 
       <p className="tiny faint" style={{ marginTop: 18 }}>
         <Icon name="shield" size={11} /> Shared means readable, not vetted. Read
@@ -512,6 +514,115 @@ function SetupRow({ setup, targets, onTopic }: {
           </button>
         </div>
       </div>
+    </div>
+  )
+}
+
+
+/* ---------- automations ---------- */
+
+const EVENT_LABELS: Record<string, string> = {
+  push: 'a push lands', issue_open: 'an issue is opened', pull_open: 'a pull request is opened',
+}
+
+function automationTrigger(a: Automation): string {
+  if (a.trigger_kind === 'daily') return `daily at ${a.run_time} UTC`
+  if (a.trigger_kind === 'event') return EVENT_LABELS[a.trigger_event] ?? 'on an event'
+  return 'manual only'
+}
+
+function Automations({ q, topic, onTopic }: { q: string; topic: string; onTopic: (t: string) => void }) {
+  const catalog = useAsync(() => {
+    const p = new URLSearchParams({ scope: 'community' })
+    if (q) p.set('q', q)
+    if (topic) p.set('topic', topic)
+    return api.get<AutomationCatalog>(`/api/automations?${p}`)
+  }, [q, topic])
+
+  if (catalog.loading && !catalog.data) return <Loading />
+  if (catalog.error) return <Alert>{catalog.error}</Alert>
+  if (!catalog.data) return null
+  const yours = catalog.data.yours ?? []
+  const { title, hint } = emptyText('automation', Boolean(q || topic), yours.length)
+
+  return (
+    <>
+      <Topics topics={catalog.data.topics} topic={topic} onTopic={onTopic} />
+      <div className="panel">
+        {catalog.data.automations.length === 0 ? <Empty title={title} hint={hint} /> : (
+          <div className="itemlist">
+            {catalog.data.automations.map((a) => (
+              <SharedAutomationRow key={a.id} automation={a} onTopic={onTopic} onAdopted={catalog.reload} />
+            ))}
+          </div>
+        )}
+      </div>
+      {!q && !topic && yours.length > 0 && (
+        <Yours what="automations">
+          {yours.map((a) => <SharedAutomationRow key={a.id} automation={a} onTopic={onTopic} />)}
+        </Yours>
+      )}
+    </>
+  )
+}
+
+function SharedAutomationRow({ automation, onTopic, onAdopted }: {
+  automation: Automation
+  onTopic: (t: string) => void
+  onAdopted?: () => void
+}) {
+  return (
+    <div className="itemrow">
+      <span className="state-icon draft"><Icon name="clock" /></span>
+      <div className="grow" style={{ minWidth: 0 }}>
+        <div className="row wrap" style={{ gap: 8 }}>
+          <span className="title">{automation.name}</span>
+          <span className="mono faint tiny">{automation.stage}</span>
+        </div>
+        {automation.task && <p className="muted" style={{ margin: '4px 0 0' }}>{automation.task}</p>}
+        {automation.topics.length > 0 && (
+          <div className="row wrap" style={{ gap: 6, marginTop: 8 }}>
+            {automation.topics.map((t) => (
+              <button key={t} className="badge plain linkish" onClick={() => onTopic(t)}>{t}</button>
+            ))}
+          </div>
+        )}
+        <div className="meta row wrap" style={{ gap: 16, marginTop: 8 }}>
+          {automation.owner_name && (
+            <span className="row" style={{ gap: 5 }}>
+              <Avatar name={automation.owner_name} /> {automation.owner_name}
+            </span>
+          )}
+          <span>{automationTrigger(automation)}</span>
+          <span>Updated {timeAgo(automation.updated_at)}</span>
+        </div>
+      </div>
+      {onAdopted && <AdoptAutomation automation={automation} onAdopted={onAdopted} />}
+    </div>
+  )
+}
+
+function AdoptAutomation({ automation, onAdopted }: { automation: Automation; onAdopted: () => void }) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const navigate = useNavigate()
+
+  async function adopt() {
+    setBusy(true); setError(null)
+    try {
+      await api.post<Automation>(`/api/automations/${automation.id}/adopt`)
+      onAdopted()
+      navigate('/automations')
+    } catch (e: any) { setError(e.message ?? 'Could not copy it'); setBusy(false) }
+  }
+
+  return (
+    <div className="row" style={{ gap: 8 }}>
+      {error && <span className="tiny" style={{ color: 'var(--danger)' }}>{error}</span>}
+      <button className="btn sm" onClick={adopt} disabled={busy}
+        title="Copy it into your own library. It arrives with no repository, switched off.">
+        {busy ? <Spinner /> : <><Icon name="copy" size={13} /> Copy to my automations</>}
+      </button>
     </div>
   )
 }

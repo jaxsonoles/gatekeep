@@ -558,7 +558,12 @@ CREATE TABLE IF NOT EXISTS automations (
     name         TEXT NOT NULL,
     task         TEXT NOT NULL,
     stage        TEXT NOT NULL DEFAULT 'implement',
-    -- UTC HH:MM this fires at, once a day.
+    -- 'daily' fires on a clock, 'event' on something happening in repo_id,
+    -- 'manual' never fires on its own. 'daily' is the default because every
+    -- row that predates this column was a clock schedule.
+    trigger_kind  TEXT NOT NULL DEFAULT 'daily',
+    trigger_event TEXT NOT NULL DEFAULT '',
+    -- UTC HH:MM this fires at, once a day. Only meaningful for trigger_kind='daily'.
     run_time     TEXT NOT NULL DEFAULT '09:00',
     enabled      INTEGER NOT NULL DEFAULT 1,
     published    INTEGER NOT NULL DEFAULT 0,
@@ -569,6 +574,9 @@ CREATE TABLE IF NOT EXISTS automations (
     origin_id    INTEGER REFERENCES automations(id) ON DELETE SET NULL,
     last_run_at  TEXT,
     next_run_at  TEXT,
+    -- The highest audit_log id this event-triggered automation has already
+    -- considered, so a burst of matching rows fires it once, not once per row.
+    last_event_id INTEGER,
     created_at   TEXT NOT NULL,
     updated_at   TEXT NOT NULL
 );
@@ -708,6 +716,9 @@ MIGRATIONS: tuple[tuple[str, str, str], ...] = (
     ("notify_actions", "prompt_id", "INTEGER REFERENCES run_prompts(id) ON DELETE CASCADE"),
     ("repos", "setup_published", "INTEGER NOT NULL DEFAULT 0"),
     ("repos", "setup_topics", "TEXT NOT NULL DEFAULT ''"),
+    ("automations", "trigger_kind", "TEXT NOT NULL DEFAULT 'daily'"),
+    ("automations", "trigger_event", "TEXT NOT NULL DEFAULT ''"),
+    ("automations", "last_event_id", "INTEGER"),
 )
 
 # Indexes over migrated columns. They cannot live in SCHEMA, which runs before
@@ -715,6 +726,8 @@ MIGRATIONS: tuple[tuple[str, str, str], ...] = (
 POST_MIGRATION = """
 CREATE UNIQUE INDEX IF NOT EXISTS idx_users_os_user
     ON users(os_user) WHERE os_user IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_automations_trigger
+    ON automations(enabled, trigger_kind);
 """
 
 

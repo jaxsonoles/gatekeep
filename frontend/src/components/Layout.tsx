@@ -101,6 +101,7 @@ function GlobalTabs() {
       <NavLink to="/agents"><Icon name="agent" /> Agents</NavLink>
       <NavLink to="/roles"><Icon name="role" /> Roles</NavLink>
       <NavLink to="/runs"><Icon name="run" /> Runs</NavLink>
+      <NavLink to="/automations"><Icon name="clock" /> Automations</NavLink>
       <NavLink to="/server-agent"><Icon name="monitor" /> Server agent</NavLink>
       {user?.is_admin && <NavLink to="/people"><Icon name="people" /> People</NavLink>}
     </nav>

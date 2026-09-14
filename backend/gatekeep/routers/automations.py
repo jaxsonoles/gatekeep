@@ -30,6 +30,8 @@ class AutomationBody(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     task: str = Field(min_length=1, max_length=20000)
     stage: str = Field(default="implement")
+    trigger_kind: str = Field(default="daily")
+    trigger_event: str = Field(default="")
     run_time: str = Field(default="09:00")
     enabled: bool = True
 
@@ -39,6 +41,8 @@ class AutomationPatch(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=120)
     task: str | None = Field(default=None, min_length=1, max_length=20000)
     stage: str | None = None
+    trigger_kind: str | None = None
+    trigger_event: str | None = None
     run_time: str | None = None
     enabled: bool | None = None
 
@@ -132,17 +136,19 @@ def create_automation(body: AutomationBody, actor: Actor = Depends(require_human
     try:
         stage = autolib.validate_stage(body.stage)
         run_time = autolib.validate_time(body.run_time)
+        trigger_kind, trigger_event = autolib.validate_trigger(body.trigger_kind, body.trigger_event)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     ts = now()
-    next_run = autolib.compute_next(run_time) if body.enabled else None
+    next_run, last_event_id = autolib.schedule_fields(conn, trigger_kind, run_time, body.enabled)
     cur = conn.execute(
-        """INSERT INTO automations (owner_id, repo_id, name, task, stage, run_time,
-                                    enabled, published, topics, origin_id,
-                                    last_run_at, next_run_at, created_at, updated_at)
-           VALUES (?,?,?,?,?,?,?,0,'',NULL,NULL,?,?,?)""",
-        (actor.user_id, body.repo_id, body.name, body.task, stage, run_time,
-         int(body.enabled), next_run, ts, ts))
+        """INSERT INTO automations (owner_id, repo_id, name, task, stage, trigger_kind,
+                                    trigger_event, run_time, enabled, published, topics,
+                                    origin_id, last_run_at, next_run_at, last_event_id,
+                                    created_at, updated_at)
+           VALUES (?,?,?,?,?,?,?,?,?,0,'',NULL,NULL,?,?,?,?)""",
+        (actor.user_id, body.repo_id, body.name, body.task, stage, trigger_kind,
+         trigger_event, run_time, int(body.enabled), next_run, last_event_id, ts, ts))
     audit(conn, actor, "automation.create", body.repo_id, body.name)
     row = conn.execute("SELECT * FROM automations WHERE id=?", (cur.lastrowid,)).fetchone()
     return autolib.automation_json(row)
@@ -171,16 +177,25 @@ def update_automation(automation_id: int, body: AutomationPatch,
         merged["repo_id"] = None
     if "enabled" in fields:
         merged["enabled"] = int(fields["enabled"])
-    # Any edit that touches whether or when this fires gets a fresh next
-    # occurrence, computed from now — simpler and safer than reasoning about
-    # which particular field moved the schedule.
-    merged["next_run_at"] = (autolib.compute_next(merged["run_time"])
-                             if merged["enabled"] and merged["repo_id"] else None)
+    if "trigger_kind" in fields or "trigger_event" in fields:
+        try:
+            merged["trigger_kind"], merged["trigger_event"] = autolib.validate_trigger(
+                merged["trigger_kind"], merged["trigger_event"])
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    # Any edit that touches whether, when or on what this fires gets a fresh
+    # schedule and a fresh event cursor, computed from now — simpler and safer
+    # than reasoning about which particular field moved.
+    merged["next_run_at"], merged["last_event_id"] = autolib.schedule_fields(
+        conn, merged["trigger_kind"], merged["run_time"],
+        bool(merged["enabled"]) and bool(merged["repo_id"]))
     conn.execute(
-        """UPDATE automations SET repo_id=?, name=?, task=?, stage=?, run_time=?,
-                  enabled=?, next_run_at=?, updated_at=? WHERE id=?""",
+        """UPDATE automations SET repo_id=?, name=?, task=?, stage=?, trigger_kind=?,
+                  trigger_event=?, run_time=?, enabled=?, next_run_at=?, last_event_id=?,
+                  updated_at=? WHERE id=?""",
         (merged["repo_id"], merged["name"], merged["task"], merged["stage"],
-         merged["run_time"], int(merged["enabled"]), merged["next_run_at"], now(),
+         merged["trigger_kind"], merged["trigger_event"], merged["run_time"],
+         int(merged["enabled"]), merged["next_run_at"], merged["last_event_id"], now(),
          automation_id))
     audit(conn, actor, "automation.edit", merged["repo_id"], merged["name"])
     updated = conn.execute("SELECT * FROM automations WHERE id=?",
