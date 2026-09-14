@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
-import { api, Run } from '../../lib/api'
+import { api, Run, RunSpend } from '../../lib/api'
 import { useAsync } from '../../lib/useAsync'
 import { timeAgo } from '../../lib/format'
 import { useRepo } from '../../components/RepoLayout'
@@ -13,7 +13,7 @@ export function RepoRunsPage() {
   const [status, setStatus] = useState<string>('')
 
   const runs = useAsync(
-    () => api.get<{ runs: Run[] }>(
+    () => api.get<{ runs: Run[]; spend: RunSpend }>(
       `/api/runs?repo_id=${repo.id}${status ? `&status=${status}` : ''}`),
     [repo.id, status])
 
@@ -25,6 +25,12 @@ export function RepoRunsPage() {
           Every execution against this repository. A run only ever writes its own
           branch, and on a gated repo it waits for you before it starts.
         </span>
+        <span className="grow" />
+        {runs.data?.spend && runs.data.spend.runs > 0 && (
+          <span className="tiny mono muted" title={`${runs.data.spend.priced} of ${runs.data.spend.runs} runs reported a cost`}>
+            ${(runs.data.spend.cost_usd ?? 0).toFixed(2)} across {runs.data.spend.runs} run{runs.data.spend.runs === 1 ? '' : 's'}
+          </span>
+        )}
       </div>
 
       <div className="panel">

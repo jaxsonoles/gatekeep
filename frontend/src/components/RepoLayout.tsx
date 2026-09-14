@@ -113,6 +113,12 @@ export function RepoLayout() {
                   agent writes off
                 </span>
               )}
+              {mine && !data.verify_cmd && (
+                <NavLink to={`${base}/agents`} className="badge amber"
+                  title="No verify command: a run reaches Review on the agent's word alone. Set one under Agents.">
+                  <Icon name="x" /> no check
+                </NavLink>
+              )}
             </div>
             {data.description && <p className="repo-desc">{data.description}</p>}
           </div>

@@ -60,11 +60,26 @@ export function RunDetailPage() {
 
   // The log was only ever "live" if you kept pressing Refresh. Poll while the
   // run is going and stop the moment it is not, so a finished page is idle.
+  // Each poll asks only for events past the last one it has, and appends: a
+  // long run's log is read once, not once every three seconds.
+  const lastId = data.data?.events.length ? data.data.events[data.data.events.length - 1].id : 0
   useEffect(() => {
     if (!live) return
-    const id = setInterval(() => data.reload(), 3000)
+    const id = setInterval(async () => {
+      try {
+        const next = await api.get<{ run: Run; events: RunEvent[] }>(
+          `/api/runs/${runId}?after=${lastId}`)
+        // Filtered on id as well as asked for by id: a backend from before
+        // the cursor answers with the whole log, and must not double it.
+        data.setData((prev) => {
+          const seen = prev ? prev.events[prev.events.length - 1]?.id ?? 0 : 0
+          const fresh = next.events.filter((e) => e.id > seen)
+          return prev ? { run: next.run, events: [...prev.events, ...fresh] } : next
+        })
+      } catch { /* the next tick tries again */ }
+    }, 3000)
     return () => clearInterval(id)
-  }, [live, runId])
+  }, [live, runId, lastId])
 
   if (data.loading && !data.data) return <Loading />
   if (data.error || !data.data || !run) return <Alert>{data.error ?? 'Run not found'}</Alert>
@@ -266,6 +281,12 @@ export function RunDetailPage() {
               <dd><Link to={`/agents/${run.agent_id}`}>{run.agent_name}</Link></dd>
               <dt>Branch</dt>
               <dd className="mono tiny">{run.branch || <span className="faint">none</span>}</dd>
+              <dt>Commit</dt>
+              <dd className="mono tiny">
+                {run.commit_sha
+                  ? <Link to={`/${slug}/commit/${run.commit_sha}`}>{run.commit_sha.slice(0, 10)}</Link>
+                  : <span className="faint">none</span>}
+              </dd>
               <dt>Permission mode</dt><dd className="mono tiny">acceptEdits</dd>
               <dt>Opened</dt><dd>{fullDate(run.created_at)}</dd>
               <dt>Started</dt>
@@ -290,6 +311,9 @@ export function RunDetailPage() {
                       {run.input_tokens != null && (
                         <span className="faint">
                           {tokens(run.input_tokens)} in / {tokens(run.output_tokens ?? 0)} out
+                          {run.cache_read_tokens != null && run.input_tokens > 0 && (
+                            <> · {Math.round(100 * run.cache_read_tokens / run.input_tokens)}% cached</>
+                          )}
                         </span>
                       )}
                     </span>

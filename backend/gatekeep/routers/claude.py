@@ -111,7 +111,8 @@ def _spend(conn: sqlite3.Connection, actor: Actor) -> dict:
                 "input_tokens": run["input_tokens"], "output_tokens": run["output_tokens"],
                 "succeeded": run["succeeded"] or 0, "failed": run["failed"] or 0,
                 "conversations": convo["conversations"], "conversation_cost": convo["cost"]}
-    return {"week": window(7), "month": window(30), "all": window(None)}
+    return {"day": window(1), "week": window(7), "month": window(30),
+            "all": window(None)}
 
 
 @router.post("/install")

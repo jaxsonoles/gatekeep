@@ -63,7 +63,10 @@ def _cards_by_issue(conn: sqlite3.Connection, repo_id: int) -> dict[int, dict]:
         """SELECT c.id, c.issue_id, c.number, c.stage, c.branch, c.pull_number,
                   c.run_id, c.agent_id, bc.role AS column_role, bc.name AS column_name,
                   r.status AS run_status, r.verify_status, a.name AS agent_name,
-                  p.state AS pull_state
+                  p.state AS pull_state,
+                  (SELECT COUNT(*) FROM agent_runs x WHERE x.card_id = c.id) AS card_runs,
+                  (SELECT SUM(x.cost_usd) FROM agent_runs x WHERE x.card_id = c.id)
+                      AS card_cost_usd
            FROM cards c
            JOIN boards b          ON b.id = c.board_id
            JOIN board_columns bc  ON bc.id = c.column_id

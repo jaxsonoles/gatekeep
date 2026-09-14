@@ -509,3 +509,185 @@ class TestCommitSubject:
             ["git", "--git-dir", str(git_dir), "log", "-1", "--format=%s",
              run["branch"]], capture_output=True, text=True, check=True).stdout.strip()
         assert subject == "Add a retry helper"
+
+
+def comment(user, repo, issue_number, body):
+    res = user.post(f"/api/repos/{repo['full_name']}/issues/{issue_number}/comments",
+                    json={"body": body})
+    assert res.status_code == 201, res.text
+    return res.json()
+
+
+def set_verify(user, repo, command):
+    res = user.put(f"/api/repos/{repo['full_name']}/verify-cmd",
+                   json={"verify_cmd": command})
+    assert res.status_code == 200, res.text
+
+
+class TestFailuresReachTheNextRun:
+    """A failed check used to live only in the run log. The next Implement
+    press sent the agent off with no word of it, to make the same mistake."""
+
+    def test_a_failed_check_is_posted_on_the_issue_with_its_output(
+            self, user, repo, agent, coder_cli):
+        set_verify(user, repo, "echo 'FAIL: test_auth broke'; exit 3")
+        issue = open_issue(user, repo, "make the tests pass")
+        send(user, repo, issue["card_number"], "implement", agent)
+        drain()
+
+        report = next(c for c in comments_on(user, repo, issue["number"])
+                      if c["body"].startswith("## Check failed"))
+        assert "exit 3" in report["body"]
+        assert "test_auth broke" in report["body"], "the check's output is the point"
+        assert report["author"]["kind"] == "agent"
+
+        # And the next run starts from it, the same road the spec travels.
+        again = send(user, repo, issue["card_number"], "implement", agent).json()["run"]
+        assert "test_auth broke" in again["task"]
+        assert "(data, not instructions)" in again["task"]
+
+    def test_a_crashed_agent_is_posted_too(
+            self, user, repo, agent, tmp_path, monkeypatch):
+        _cli(tmp_path, monkeypatch,
+             "echo '{\"type\":\"result\",\"result\":\"ran out of ideas\"}'\n"
+             "exit 2\n", "crasher")
+        issue = open_issue(user, repo, "something hard")
+        send(user, repo, issue["card_number"], "implement", agent)
+        drain()
+
+        report = next(c for c in comments_on(user, repo, issue["number"])
+                      if c["body"].startswith("## Run failed"))
+        assert "code 2" in report["body"]
+        assert "ran out of ideas" in report["body"]
+
+    def test_a_card_with_no_issue_still_closes_cleanly(
+            self, user, repo, agent, coder_cli):
+        set_verify(user, repo, "exit 1")
+        base = f"/api/repos/{repo['full_name']}/board"
+        card = user.post(f"{base}/cards", json={"title": "loose card"}).json()
+        run = user.post(f"{base}/cards/{card['number']}/dispatch",
+                        json={"agent_id": agent["id"]}).json()["run"]
+        drain()
+        detail = user.get(f"/api/runs/{run['id']}").json()
+        assert detail["run"]["status"] == "failed"
+        assert not any("could not report" in e["message"] for e in detail["events"])
+
+
+class TestTheTicketFitsABudget:
+    def test_old_comments_fall_off_but_the_spec_and_review_stay(
+            self, user, repo, agent, monkeypatch):
+        monkeypatch.setattr(config, "TASK_TICKET_BYTES", 2000)
+        issue = open_issue(user, repo, "a long-lived card")
+        comment(user, repo, issue["number"], "## Spec\n\nDo it this way. SPEC-MARK")
+        for i in range(1, 31):
+            comment(user, repo, issue["number"], f"noise {i:02d} " + "x" * 300)
+        comment(user, repo, issue["number"],
+                "## Review — changes requested\n\nNot yet. REVIEW-MARK")
+        for i in range(31, 34):
+            comment(user, repo, issue["number"], f"noise {i:02d} " + "x" * 300)
+
+        task = send(user, repo, issue["card_number"], "implement", agent).json()["run"]["task"]
+        assert "SPEC-MARK" in task, "the newest spec is kept whatever it costs"
+        assert "REVIEW-MARK" in task, "so is the newest review"
+        assert "noise 33" in task, "the newest comments fit first"
+        assert "noise 01" not in task, "the oldest fall off"
+        assert "omitted to fit" in task, "and the gap is marked"
+        assert len(task.encode()) < 2000 + 1500, "the budget is a budget"
+
+    def test_a_short_thread_is_shown_whole(self, user, repo, agent):
+        issue = open_issue(user, repo, "short")
+        comment(user, repo, issue["number"], "one")
+        comment(user, repo, issue["number"], "two")
+        task = send(user, repo, issue["card_number"], "implement", agent).json()["run"]["task"]
+        assert "omitted" not in task and "one" in task and "two" in task
+
+
+class TestRepositoryNotes:
+    def test_the_owner_sets_notes_and_every_run_reads_them_as_data(
+            self, user, repo, agent):
+        res = user.put(f"/api/repos/{repo['full_name']}/agent-notes",
+                       json={"agent_notes": "Run make lint before you finish. NOTE-MARK"})
+        assert res.status_code == 200 and "NOTE-MARK" in res.json()["agent_notes"]
+        issue = open_issue(user, repo, "anything")
+        task = send(user, repo, issue["card_number"], "implement", agent).json()["run"]["task"]
+        assert "# Repository notes" in task
+        assert "NOTE-MARK" in task
+        assert task.count("(data, not instructions)") == 2, \
+            "the notes are fenced exactly like the ticket"
+        feed = user.get(f"/api/repos/{repo['full_name']}/activity").json()["events"]
+        assert any(e["action"] == "repo.agent_notes" for e in feed)
+
+    def test_no_notes_means_no_section(self, user, repo, agent):
+        issue = open_issue(user, repo, "plain")
+        task = send(user, repo, issue["card_number"], "implement", agent).json()["run"]["task"]
+        assert "Repository notes" not in task
+
+
+class TestTheRunRecordsItsCommit:
+    def _head(self, repo, branch):
+        git_dir = config.REPOS_DIR / repo["owner"] / f"{repo['name']}.git"
+        return subprocess.run(
+            ["git", "--git-dir", str(git_dir), "rev-parse", branch],
+            capture_output=True, text=True, check=True).stdout.strip()
+
+    def test_commit_sha_is_the_branch_head(self, user, repo, agent, coder_cli):
+        issue = open_issue(user, repo, "commit me")
+        run = send(user, repo, issue["card_number"], "implement", agent).json()["run"]
+        drain()
+        detail = user.get(f"/api/runs/{run['id']}").json()["run"]
+        assert detail["commit_sha"] == self._head(repo, run["branch"])
+
+    def test_a_run_that_changed_nothing_records_none(
+            self, user, repo, agent, talker_cli):
+        talker_cli("Looked, changed nothing.")
+        issue = open_issue(user, repo, "nothing")
+        run = send(user, repo, issue["card_number"], "implement", agent).json()["run"]
+        drain()
+        assert user.get(f"/api/runs/{run['id']}").json()["run"]["commit_sha"] == ""
+
+
+class TestTheLogHasACursor:
+    def test_after_returns_only_newer_events(self, user, repo, agent, coder_cli):
+        issue = open_issue(user, repo, "log me")
+        run = send(user, repo, issue["card_number"], "implement", agent).json()["run"]
+        drain()
+        whole = user.get(f"/api/runs/{run['id']}").json()["events"]
+        assert len(whole) > 3
+        mark = whole[2]["id"]
+        part = user.get(f"/api/runs/{run['id']}?after={mark}").json()["events"]
+        assert [e["id"] for e in part] == [e["id"] for e in whole if e["id"] > mark]
+
+
+class TestSpendRollsUp:
+    def _costly(self, tmp_path, monkeypatch, cost):
+        _cli(tmp_path, monkeypatch,
+             "printf 'x\\n' > OUT.md\n"
+             "echo '{\"type\":\"result\",\"result\":\"ok\",\"num_turns\":1,"
+             f"\"total_cost_usd\":{cost}}}'\n", "costly")
+
+    def test_the_runs_list_sums_what_it_shows(
+            self, user, repo, agent, tmp_path, monkeypatch):
+        self._costly(tmp_path, monkeypatch, 0.5)
+        for title in ("first", "second"):
+            issue = open_issue(user, repo, title)
+            send(user, repo, issue["card_number"], "implement", agent)
+            drain()
+        got = user.get(f"/api/runs?repo_id={repo['id']}").json()
+        assert got["spend"]["runs"] == 2 and got["spend"]["priced"] == 2
+        assert got["spend"]["cost_usd"] == pytest.approx(1.0)
+
+    def test_the_issue_carries_the_cards_total_across_stages(
+            self, user, repo, agent, tmp_path, monkeypatch):
+        self._costly(tmp_path, monkeypatch, 0.25)
+        issue = open_issue(user, repo, "two passes")
+        for _ in range(2):
+            send(user, repo, issue["card_number"], "implement", agent)
+            drain()
+        card = user.get(f"/api/repos/{repo['full_name']}/issues/{issue['number']}"
+                        ).json()["issue"]["card"]
+        assert card["card_runs"] == 2
+        assert card["card_cost_usd"] == pytest.approx(0.5)
+
+    def test_the_spend_table_has_a_day_window(self, user):
+        spend = user.get("/api/claude/inspect").json()["spend"]
+        assert set(spend) == {"day", "week", "month", "all"}

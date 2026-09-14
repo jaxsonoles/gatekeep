@@ -1,5 +1,5 @@
 import { Link, useSearchParams } from 'react-router-dom'
-import { api, Run } from '../lib/api'
+import { api, Run, RunSpend } from '../lib/api'
 import { useAsync } from '../lib/useAsync'
 import { timeAgo } from '../lib/format'
 import { Alert, Avatar, Empty, Icon, Loading, RunBadge } from '../components/ui'
@@ -11,7 +11,7 @@ export function RunsPage() {
   const status = params.get('status') ?? ''
 
   const runs = useAsync(
-    () => api.get<{ runs: Run[] }>(`/api/runs${status ? `?status=${status}` : ''}`),
+    () => api.get<{ runs: Run[]; spend: RunSpend }>(`/api/runs${status ? `?status=${status}` : ''}`),
     [status])
 
   return (
@@ -24,6 +24,11 @@ export function RunsPage() {
             of it. Nothing an agent starts on a gated repo proceeds until you say so.
           </p>
         </div>
+        {runs.data?.spend && runs.data.spend.runs > 0 && (
+          <span className="tiny mono muted" title={`${runs.data.spend.priced} of ${runs.data.spend.runs} runs reported a cost`}>
+            ${(runs.data.spend.cost_usd ?? 0).toFixed(2)} across {runs.data.spend.runs} run{runs.data.spend.runs === 1 ? '' : 's'}
+          </span>
+        )}
       </div>
 
       <div className="panel">

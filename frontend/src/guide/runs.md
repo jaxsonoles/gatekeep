@@ -1,4 +1,4 @@
-A run is one execution: one agent, one task, one checkout, one branch. **Runs** in the top bar lists every run across your repositories; a repository's own Runs tab lists its share. Each run keeps its full history forever.
+A run is one execution: one agent, one task, one checkout, one branch. **Runs** in the top bar lists every run across your repositories; a repository's own Runs tab lists its share, and both show what the listed runs cost together. Each run keeps its full history forever.
 
 ### What the worker does with a run
 
@@ -25,7 +25,7 @@ A run's page has:
 - **Agent summary**, what the agent said it did.
 - **Files touched**, the diff against the default branch.
 - **Task**, the exact text that was sent to the agent.
-- **Details**: agent, branch, permission mode, timings, whether approval was needed, **Cost** in dollars and tokens as the CLI reported it, and **Verify** with the exit code.
+- **Details**: agent, branch, the **Commit** it landed, permission mode, timings, whether approval was needed, **Cost** in dollars and tokens as the CLI reported it with the share that came from cache, and **Verify** with the exit code.
 - **Blast radius**, a reminder of what the run could and could not reach.
 
 ### Statuses
@@ -42,7 +42,11 @@ A run's page has:
 
 ### After a run
 
-Where the card goes depends on the stage, and the pipeline section above describes it. Every success and failure is written to the issue as a comment from the agent, with a link to the run. If the run left a branch and no pull request exists, **Open pull request** on the run's page makes one by hand.
+Where the card goes depends on the stage, and the pipeline section above describes it. Every success and failure is written to the issue as a comment from the agent, with a link to the run. A failed check is posted as **Check failed** with the command's output, and a run that stopped early as **Run failed** with the reason, so the next Implement run reads what went wrong instead of repeating it. If the run left a branch and no pull request exists, **Open pull request** on the run's page makes one by hand.
+
+### What the agent is shown
+
+The task a run receives is the card, its issue, and the issue's comments, all fenced as data. A card that has been through several stages carries a long thread, so the comments are cut to a budget: the newest spec and the newest review always fit, then the newest other comments until the budget is spent, and a line marks where older ones were left out. The budget is `GATEKEEP_TASK_TICKET_BYTES`, 32,000 bytes by default.
 
 ### The review handoff
 

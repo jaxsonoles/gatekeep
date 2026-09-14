@@ -198,7 +198,7 @@ export interface ServerAgentState {
   can_act: boolean
   problem: string
   inspected: ClaudeInspection | null
-  spend: { week: SpendWindow; month: SpendWindow; all: SpendWindow }
+  spend: { day: SpendWindow; week: SpendWindow; month: SpendWindow; all: SpendWindow }
 }
 
 
@@ -272,6 +272,8 @@ export interface Repo {
   verify_cmd?: string
   /** Owner-only, same reason. How Quick start launches this repo. */
   preview_cmd?: string
+  /** Owner-only. What every run against this repo is told, fenced as data. */
+  agent_notes?: string
   /** Whether Quick start is worth offering to *this* viewer: the owner with a
    *  command set, or a visitor to a published repo on a host that can sandbox. */
   can_quick_start: boolean
@@ -316,6 +318,9 @@ export interface IssueCard {
   run_id: number | null; run_status: string | null; verify_status: VerifyStatus | null
   agent_id: number | null; agent_name: string | null
   column_role: ColumnRole; column_name: string
+  /** Every run this card has had, across stages, and what they cost together.
+   *  null cost is "none reported", not zero. */
+  card_runs: number; card_cost_usd: number | null
 }
 
 export interface Issue {
@@ -429,7 +434,16 @@ export interface Run {
   input_tokens: number | null
   output_tokens: number | null
   duration_ms: number | null
+  /** The cache halves of input_tokens, which stays the total. */
+  cache_read_tokens: number | null
+  cache_write_tokens: number | null
+  /** The commit the run landed on its branch; '' when it left none. */
+  commit_sha: string
 }
+
+/** What a list of runs cost together: `priced` is how many of `runs` reported
+ *  a cost at all, so a low number there is why the sum looks small. */
+export interface RunSpend { runs: number; cost_usd: number | null; priced: number }
 
 /** '' means verify was never reached: an old run, one still going, or a CLI
  *  that failed before there was anything to check. 'error' means the worker

@@ -118,6 +118,7 @@ def repo_json(repo: sqlite3.Row, extra: dict[str, Any] | None = None,
     if owner_view:
         data["verify_cmd"] = repo["verify_cmd"]
         data["preview_cmd"] = repo["preview_cmd"]
+        data["agent_notes"] = repo["agent_notes"]
     # Whether the button is worth drawing, without the command behind it. For
     # a visitor that means published, and a sandbox this host can build.
     data["can_quick_start"] = bool(repo["preview_cmd"]) and (

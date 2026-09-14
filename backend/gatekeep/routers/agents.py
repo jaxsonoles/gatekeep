@@ -410,9 +410,17 @@ def list_runs(actor: Actor = Depends(current_actor),
         sql += " AND r.status = ?"; args.append(status)
     if repo_id:
         sql += " AND r.repo_id = ?"; args.append(repo_id)
+    # The same filter, summed: what this list has cost, not just what it shows.
+    # NULL costs stay out of the sum — "not reported" is not zero.
+    totals = conn.execute(
+        f"""SELECT COUNT(*) AS runs, SUM(r.cost_usd) AS cost_usd,
+                   COUNT(r.cost_usd) AS priced
+            FROM ({sql}) r""", args).fetchone()
     sql += " ORDER BY r.id DESC LIMIT ?"
     args.append(limit)
-    return {"runs": [dict(r) for r in conn.execute(sql, args).fetchall()]}
+    return {"runs": [dict(r) for r in conn.execute(sql, args).fetchall()],
+            "spend": {"runs": totals["runs"], "cost_usd": totals["cost_usd"],
+                      "priced": totals["priced"]}}
 
 
 @router.post("/runs", status_code=201)
@@ -469,10 +477,14 @@ def _own_run(conn: sqlite3.Connection, actor: Actor, run_id: int) -> sqlite3.Row
 
 @router.get("/runs/{run_id}")
 def get_run(run_id: int, actor: Actor = Depends(current_actor),
-            conn: sqlite3.Connection = Depends(get_db, scope="function")):
+            conn: sqlite3.Connection = Depends(get_db, scope="function"),
+            after: int = Query(default=0, ge=0)):
+    """The run and its log. `after` is a cursor: only events past that id, so
+    a page polling a long run appends instead of re-reading the whole log."""
     run = _own_run(conn, actor, run_id)
     events = conn.execute(
-        "SELECT * FROM run_events WHERE run_id=? ORDER BY id", (run_id,)).fetchall()
+        "SELECT * FROM run_events WHERE run_id=? AND id > ? ORDER BY id",
+        (run_id, after)).fetchall()
     return {"run": dict(run), "events": [dict(e) for e in events]}
 
 

@@ -114,13 +114,15 @@ def _finish(run_id: int, status: str, summary: str, exit_code: int | None,
         conn.execute(
             """UPDATE agent_runs SET status=?, summary=?, exit_code=?, finished_at=?,
                       verify_status=?, verify_exit_code=?, cost_usd=?, num_turns=?,
-                      input_tokens=?, output_tokens=?, duration_ms=?
+                      input_tokens=?, output_tokens=?, duration_ms=?,
+                      cache_read_tokens=?, cache_write_tokens=?
                WHERE id=?""",
             (status, summary[:20000], exit_code, now(),
              verify_status, verify_exit_code,
              stats.get("cost_usd"), stats.get("num_turns"),
              stats.get("input_tokens"), stats.get("output_tokens"),
-             stats.get("duration_ms"), run_id))
+             stats.get("duration_ms"), stats.get("cache_read_tokens"),
+             stats.get("cache_write_tokens"), run_id))
         conn.execute(
             "INSERT INTO run_events (run_id, ts, kind, message) VALUES (?,?,?,?)",
             (run_id, now(), "status", f"run {status}"))
@@ -233,12 +235,16 @@ def result_stats(raw: str) -> dict[str, Any] | None:
               if k in ("input_tokens", "cache_read_input_tokens",
                        "cache_creation_input_tokens") and isinstance(v, int))
     out = usage.get("output_tokens")
+    read = usage.get("cache_read_input_tokens")
+    wrote = usage.get("cache_creation_input_tokens")
     return {
         "cost_usd": ev.get("total_cost_usd"),
         "num_turns": ev.get("num_turns"),
         "duration_ms": ev.get("duration_ms"),
         "input_tokens": inp or None,
         "output_tokens": out if isinstance(out, int) else None,
+        "cache_read_tokens": read if isinstance(read, int) else None,
+        "cache_write_tokens": wrote if isinstance(wrote, int) else None,
     }
 
 
@@ -863,6 +869,64 @@ def _needs_eyes(run_id: int, note: str = "") -> None:
         notify.emit(conn, "review", run_id, note)
 
 
+def _record_commit(run_id: int, sha: str | None) -> None:
+    if sha:
+        with cursor() as conn:
+            conn.execute("UPDATE agent_runs SET commit_sha=? WHERE id=?", (sha, run_id))
+
+
+def _verify_output(run_id: int) -> str:
+    """What the check printed, as the run log kept it: head and tail."""
+    with cursor() as conn:
+        rows = conn.execute(
+            "SELECT message FROM run_events WHERE run_id=? AND kind='verify' ORDER BY id",
+            (run_id,)).fetchall()
+    return "\n".join(r["message"] for r in rows
+                     if not r["message"].startswith("running the repository"))
+
+
+def report_failure(run_id: int, card_id: int | None, note: str,
+                   check: bool = False) -> None:
+    """Tell the issue why the run failed, so the next run starts from it.
+
+    Before this, a failed check lived only in the run log, and the next
+    Implement press sent the agent off to make the same mistake with no word of
+    the first. The spec and the review already travel as issue comments; the
+    failure travels the same road. Never raises: a report that could not be
+    posted must not turn a closed run back into a stranded one.
+    """
+    if not card_id:
+        return
+    try:
+        with cursor() as conn:
+            card = conn.execute("SELECT * FROM cards WHERE id=?", (card_id,)).fetchone()
+            if card is None or not card["issue_id"]:
+                return
+            repo = conn.execute(
+                """SELECT r.*, u.username AS owner_name FROM repos r
+                   JOIN boards b ON b.repo_id = r.id
+                   JOIN users u ON u.id = r.owner_id WHERE b.id=?""",
+                (card["board_id"],)).fetchone()
+            run = conn.execute(
+                """SELECT r.*, a.name AS agent_name FROM agent_runs r
+                   JOIN agents a ON a.id = r.agent_id WHERE r.id=?""",
+                (run_id,)).fetchone()
+            if repo is None or run is None:
+                return
+            parts = [note]
+            if (run["summary"] or "").strip() and run["summary"].strip() != note:
+                parts.append(run["summary"].strip())
+            if check:
+                out = _verify_output(run_id).strip()
+                if out:
+                    parts.append("```\n" + out[:12000] + "\n```")
+            pipeline.report_to_issue(conn, repo, card, run,
+                                     "## Check failed" if check else "## Run failed",
+                                     "\n\n".join(parts))
+    except Exception as exc:              # noqa: BLE001 - the run is already closed
+        log_event(run_id, "error", f"could not report the failure on the issue: {exc}")
+
+
 def _force_fail(run_id: int, summary: str) -> None:
     """Last resort for closing a run when the normal path could not.
 
@@ -998,8 +1062,8 @@ def _execute(run: sqlite3.Row) -> None:
         if code == EXIT_CANCELLED:
             # A person pressed Stop. Nothing about that is a failure, and the
             # partial work is committed so it can be looked at.
-            commit_worktree(run_id, worktree, branch, subject,
-                            policy.get("write_scope", "code"))
+            _record_commit(run_id, commit_worktree(
+                run_id, worktree, branch, subject, policy.get("write_scope", "code")))
             _finish(run_id, "cancelled", summary or "stopped", code, "skipped",
                     stats=stats)
             land_card(run_id, run["card_id"], branch, "backlog")
@@ -1007,16 +1071,22 @@ def _execute(run: sqlite3.Row) -> None:
 
         sha = commit_worktree(run_id, worktree, branch, subject,
                               policy.get("write_scope", "code"))
+        _record_commit(run_id, sha)
 
         if code in (EXIT_TIMEOUT, EXIT_TURNS):
-            _finish(run_id, "failed", summary or f"agent stopped (exit {code})",
-                    code, "skipped", stats=stats)
+            note = summary or f"agent stopped (exit {code})"
+            _finish(run_id, "failed", note, code, "skipped", stats=stats)
+            report_failure(run_id, run["card_id"],
+                           "The agent hit its time limit." if code == EXIT_TIMEOUT
+                           else "The agent hit its turn budget.")
             land_card(run_id, run["card_id"], branch, "backlog")
             return
 
         if code != 0:
             _finish(run_id, "failed", summary or f"agent exited with code {code}",
                     code, stats=stats)
+            report_failure(run_id, run["card_id"],
+                           f"The agent exited with code {code} before finishing.")
             land_card(run_id, run["card_id"], branch, "backlog")
             return
 
@@ -1046,6 +1116,9 @@ def _execute(run: sqlite3.Row) -> None:
                     else f"verify failed (exit {vcode})")
             _finish(run_id, "failed", f"{note} — {branch} is still there to look at.",
                     code, vstatus, vcode, stats)
+            report_failure(run_id, run["card_id"],
+                           f"The repository's check did not pass: {note}. "
+                           f"The work is on `{branch}`.", check=True)
             land_card(run_id, run["card_id"], branch, "backlog")
     except Exception as exc:              # noqa: BLE001 - a raise here would strand the run
         # 'error', not 'failed': the worker broke, which is not the repo's check

@@ -61,6 +61,11 @@ CREATE TABLE IF NOT EXISTS repos (
     -- execute its start command. Never true while is_private is.
     published      INTEGER NOT NULL DEFAULT 0,
     topics         TEXT NOT NULL DEFAULT '',    -- comma-joined, normalised
+    -- What every run is told about this repository, by its owner. Reaches the
+    -- agent fenced as data, never as instruction, and is human-only to set:
+    -- text every future run reads is the one place a persistent steer could
+    -- hide, so no token writes it.
+    agent_notes    TEXT NOT NULL DEFAULT '',
     created_at     TEXT NOT NULL,
     updated_at     TEXT NOT NULL,
     UNIQUE (owner_id, name)
@@ -219,6 +224,12 @@ CREATE TABLE IF NOT EXISTS agent_runs (
     input_tokens  INTEGER,
     output_tokens INTEGER,
     duration_ms   INTEGER,
+    -- The cache halves of input_tokens, which stays the total. A long run's
+    -- input is mostly cache reads, and the ratio is the lever on its cost.
+    cache_read_tokens  INTEGER,
+    cache_write_tokens INTEGER,
+    -- The commit the run landed on its branch, '' when it left none.
+    commit_sha    TEXT NOT NULL DEFAULT '',
     -- The resolved policy, snapshotted as JSON when the run was opened. Never
     -- filtered or joined on, so it stays one opaque column: what matters later
     -- is what this run was allowed to do, not what the role says today.
@@ -609,6 +620,10 @@ MIGRATIONS: tuple[tuple[str, str, str], ...] = (
     ("agent_runs", "stage", "TEXT NOT NULL DEFAULT ''"),
     ("pulls", "merge_method", "TEXT NOT NULL DEFAULT ''"),
     ("pulls", "merge_sha", "TEXT NOT NULL DEFAULT ''"),
+    ("repos", "agent_notes", "TEXT NOT NULL DEFAULT ''"),
+    ("agent_runs", "cache_read_tokens", "INTEGER"),
+    ("agent_runs", "cache_write_tokens", "INTEGER"),
+    ("agent_runs", "commit_sha", "TEXT NOT NULL DEFAULT ''"),
 )
 
 # Indexes over migrated columns. They cannot live in SCHEMA, which runs before

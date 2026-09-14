@@ -19,6 +19,26 @@ export function RepoAgentsPage() {
   const [verifyError, setVerifyError] = useState('')
   const verifyDirty = verifyCmd !== (repo.verify_cmd ?? '')
 
+  const [notes, setNotes] = useState(repo.agent_notes ?? '')
+  const [savingNotes, setSavingNotes] = useState(false)
+  const [notesError, setNotesError] = useState('')
+  const notesDirty = notes !== (repo.agent_notes ?? '')
+
+  // Data every future run reads, so it is the owner's to write, like the rest
+  // of this panel; it reaches the agent fenced, like the ticket.
+  async function saveNotes() {
+    setSavingNotes(true)
+    setNotesError('')
+    try {
+      await api.put(`/api/repos/${repo.owner}/${repo.name}/agent-notes`, { agent_notes: notes })
+      reload()
+    } catch (e) {
+      setNotesError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setSavingNotes(false)
+    }
+  }
+
   // Its own endpoint, not the repo PATCH: these two flags are what bound an
   // agent token, so a token must not be able to reach them.
   async function toggle(field: 'agent_write' | 'agent_approval', value: boolean) {
@@ -93,6 +113,30 @@ export function RepoAgentsPage() {
                 Runs as you, on this machine, outside the agent's permission mode.
                 Only you can set it — no agent token can, whatever its scopes.
               </span>
+            </label>
+          </div>
+          <div className="checkline" style={{ marginBottom: 0, alignItems: 'flex-start' }}>
+            <Icon name="issue-open" size={13} />
+            <label className="body" style={{ width: '100%' }}>
+              <b>Notes for agents</b>
+              <span>
+                Sent with every run against this repository, after the ticket and
+                fenced as data the same way: how to run the tests, what not to
+                touch, where the docs live. Not instructions, and not a place for
+                secrets.
+              </span>
+              <textarea className="input mono" rows={4} value={notes} spellCheck={false}
+                style={{ width: '100%', marginTop: 8, resize: 'vertical' }}
+                placeholder={'Tests: cd backend && .venv/bin/python -m pytest\nNever edit files under vendor/.'}
+                onChange={(e) => setNotes(e.target.value)} />
+              <div className="row" style={{ gap: 8, marginTop: 8 }}>
+                <span className="grow" />
+                <button className="btn" disabled={!notesDirty || savingNotes}
+                  onClick={saveNotes}>
+                  {savingNotes ? 'Saving…' : 'Save'}
+                </button>
+              </div>
+              {notesError && <Alert>{notesError}</Alert>}
             </label>
           </div>
         </div>
