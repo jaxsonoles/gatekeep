@@ -145,6 +145,13 @@ PROMPT_SECONDS = int(os.environ.get("GATEKEEP_PROMPT_SECONDS", "600"))
 # not just a number on a report.
 RUN_MAX_BUDGET_USD = float(os.environ.get("GATEKEEP_RUN_MAX_BUDGET", "5.0"))
 
+# How many runs gatekeep may open for one card by itself, between two presses
+# by a person, on a repository whose loop is on: a retry of a failed stage,
+# or the implement pass after a review asked for changes. The review that
+# follows every implement run is not counted; it was always gatekeep's. This
+# is what stops a card that cannot converge from spending all month.
+LOOP_PASSES = max(1, int(os.environ.get("GATEKEEP_LOOP_PASSES", "3")))
+
 # How much of an issue's comment thread a run is shown. A card that has been
 # through several stages carries every spec, review and failure report, and
 # replaying all of it forever is a bill that grows with the card's age. The

@@ -51,6 +51,7 @@ class AgentPolicyBody(BaseModel):
     agent_approval: bool | None = None
     auto_approve: bool | None = None
     auto_mode: bool | None = None
+    auto_loop: bool | None = None
 
 
 class AgentNotesBody(BaseModel):
@@ -314,23 +315,26 @@ def set_agent_policy(owner: str, name: str, body: AgentPolicyBody,
                      actor: Actor = Depends(require_human),
                      conn: sqlite3.Connection = Depends(get_db, scope="function")):
     """Whether agents may write here, whether their runs wait for a person,
-    whether an obviously-safe call is answered without one, and whether
-    *every* call is.
+    whether an obviously-safe call is answered without one, whether *every*
+    call is, and whether a card keeps going after a failed or rejected run.
 
     Human-only and outside `UpdateRepoBody` for the same reason verify_cmd is:
-    the general PATCH admits a token holding 'repo:write', and these four
+    the general PATCH admits a token holding 'repo:write', and these five
     flags are exactly what bound such a token. An agent that could clear the
     approval gate would be releasing its own next run (rule 1) — the same
     reason it cannot turn auto_approve or auto_mode on for itself. auto_mode
     is the wider of the two: it answers every prompt, not just the ones
     autoapprove.classify recognises as safe, so it is gated exactly the same.
+    auto_loop opens runs nobody pressed for, which is spend, so it is gated
+    exactly the same again.
     """
     repo = load_repo(conn, owner, name)
     check_read(repo, actor)          # a private repo 404s before it 403s (rule 4)
     if actor.user_id != repo["owner_id"]:
         raise HTTPException(status_code=403, detail="not your repository")
     fields, values, told = [], [], []
-    for key in ("agent_write", "agent_approval", "auto_approve", "auto_mode"):
+    for key in ("agent_write", "agent_approval", "auto_approve", "auto_mode",
+                "auto_loop"):
         val = getattr(body, key)
         if val is None:
             continue

@@ -276,6 +276,10 @@ export interface Repo {
   /** Answers every tool call without a person. Wider than auto_approve, which
    * it subsumes while on. */
   auto_mode: boolean
+  /** A failed implement or review runs again, and a review that asks for
+   * changes goes back to the implementer, without a person, a capped number
+   * of times per card. */
+  auto_loop: boolean
   /** Listed under Community Tools. Owner-set, never while private. */
   published: boolean; topics: string[]
   /** Owner-only: absent for anyone else, since it can name local paths. */
@@ -473,6 +477,10 @@ export interface Run {
   cache_write_tokens: number | null
   /** The commit the run landed on its branch; '' when it left none. */
   commit_sha: string
+  /** Why a failed run failed and what to try, one sentence each. gatekeep's
+   *  words, from what the worker recorded; '' unless the run failed. */
+  fail_reason: string
+  fail_fix: string
   /** The raw stream, kept on the server; '' for a run from before, or one
    *  whose transcript could not be written. */
   transcript_path: string

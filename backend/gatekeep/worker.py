@@ -25,7 +25,9 @@ Three rules shape everything here:
   posts to the issue and returns to Backlog; an implement hands on to the
   reviewer, or opens a pull when there is none; a review opens the pull only
   on an explicit approve. Anything that did not succeed goes back to Backlog
-  for a person. See ``advance_card``.
+  for a person — unless the repository's loop is on, in which case a failed
+  stage runs again and a rejected review goes back to the implementer, a
+  capped number of times. See ``advance_card`` and ``hand_back``.
 """
 from __future__ import annotations
 
@@ -106,16 +108,83 @@ def log_event(run_id: int, kind: str, message: str) -> None:
             (run_id, now(), kind, message[:8000]))
 
 
+SENTENCE = 120       # the longest a cause or a fix may be, so a phone shows it whole
+
+
+def _sentence(text: str) -> str:
+    text = " ".join((text or "").split()).rstrip(".")
+    if len(text) > SENTENCE:
+        text = text[:SENTENCE - 1].rstrip() + "…"
+    return text + "."
+
+
+def diagnose(exit_code: int | None, verify_status: str = "",
+             verify_exit_code: int | None = None,
+             stats: dict[str, Any] | None = None,
+             budget: float | None = None) -> tuple[str, str]:
+    """Why a run failed and what to try, one sentence each.
+
+    From what the worker recorded — the CLI's own stop reason, its exit code,
+    the check's verdict — and never from the agent's prose, so the sentences
+    can go to a phone. The order matches `notify._outcome`: the check's
+    verdict beats the CLI's exit, because a run whose code failed its check
+    did finish. Never returns a half-empty pair.
+    """
+    stats = stats or {}
+    if verify_status == "failed":
+        return (_sentence(f"The repository's check failed with exit {verify_exit_code}"),
+                _sentence("Read the check output on the run; the work is still on the branch"))
+    if verify_status == "timeout":
+        return (_sentence(f"The repository's check did not finish within "
+                          f"{config.VERIFY_TIMEOUT_SECONDS}s"),
+                _sentence("Make the verify command faster or raise GATEKEEP_VERIFY_TIMEOUT"))
+    subtype = stats.get("subtype") or ""
+    if subtype == "error_max_budget_usd":
+        cap = f"${budget:.2f}" if isinstance(budget, (int, float)) else ""
+        return (_sentence(f"The agent hit its {cap} budget before it finished"),
+                _sentence("Raise the role's budget or narrow the card; the branch is kept"))
+    if subtype == "error_max_turns" or exit_code == EXIT_TURNS:
+        return (_sentence("The agent hit its turn budget before it finished"),
+                _sentence("Raise the role's turn budget or split the card"))
+    if exit_code == EXIT_TIMEOUT:
+        return (_sentence("The agent ran out of time before it finished"),
+                _sentence("Raise the role's time limit or split the card; the branch is kept"))
+    if verify_status == "error":
+        return (_sentence("The repository's check could not be started"),
+                _sentence("Fix the verify command under Agents, then run again"))
+    if exit_code is None:
+        return (_sentence("The agent could not be started"),
+                _sentence("Check Claude Code under Account and the server log, then run again"))
+    return (_sentence(f"The agent exited with code {exit_code} before it finished"),
+            _sentence("Open the run log for the last error, then run again"))
+
+
 def _finish(run_id: int, status: str, summary: str, exit_code: int | None,
             verify_status: str = "", verify_exit_code: int | None = None,
-            stats: dict[str, Any] | None = None) -> None:
+            stats: dict[str, Any] | None = None, *, cause: str = "",
+            fix: str = "", tell: bool = True) -> None:
     """Close a run. `exit_code` stays the CLI's; verify reports separately.
 
     Unreported stats stay NULL rather than becoming zero: "this run did not say
     what it cost" and "this run cost nothing" are different facts, and a report
     that conflates them understates the bill.
+
+    A failure gets a cause and a fix: `diagnose` composes them from what was
+    recorded, unless the caller knows better (a setup that never ran the
+    agent, a worktree that could not be made). `tell=False` is for a caller
+    that will say where the card went in the same message, after it knows.
     """
     stats = stats or {}
+    if status == "failed" and not (cause and fix):
+        budget = None
+        with cursor() as conn:
+            policy = roles.policy_for_run(conn.execute(
+                "SELECT run_policy, '' AS agent_model FROM agent_runs WHERE id=?",
+                (run_id,)).fetchone())
+            budget = policy.get("max_budget_usd")
+        cause, fix = diagnose(exit_code, verify_status, verify_exit_code, stats, budget)
+    if status != "failed":
+        cause = fix = ""
     with cursor() as conn:
         # The relay's token dies with the run, and a question nobody answered
         # is closed as denied so no button on the page outlives it.
@@ -125,21 +194,26 @@ def _finish(run_id: int, status: str, summary: str, exit_code: int | None,
             """UPDATE agent_runs SET status=?, summary=?, exit_code=?, finished_at=?,
                       verify_status=?, verify_exit_code=?, cost_usd=?, num_turns=?,
                       input_tokens=?, output_tokens=?, duration_ms=?,
-                      cache_read_tokens=?, cache_write_tokens=?
+                      cache_read_tokens=?, cache_write_tokens=?,
+                      fail_reason=?, fail_fix=?
                WHERE id=?""",
             (status, summary[:20000], exit_code, now(),
              verify_status, verify_exit_code,
              stats.get("cost_usd"), stats.get("num_turns"),
              stats.get("input_tokens"), stats.get("output_tokens"),
              stats.get("duration_ms"), stats.get("cache_read_tokens"),
-             stats.get("cache_write_tokens"), run_id))
+             stats.get("cache_write_tokens"), cause, fix, run_id))
         conn.execute(
             "INSERT INTO run_events (run_id, ts, kind, message) VALUES (?,?,?,?)",
             (run_id, now(), "status", f"run {status}"))
+        if cause:
+            conn.execute(
+                "INSERT INTO run_events (run_id, ts, kind, message) VALUES (?,?,?,?)",
+                (run_id, now(), "error", f"{cause} {fix}"))
         # A failure is told here, whatever path led to it. A success with a card
         # is told by advance_card, which knows whether a person is next or
         # another stage is; one without a card has nobody else to tell.
-        if status == "failed":
+        if status == "failed" and tell:
             notify.emit(conn, "failed", run_id)
         elif status == "succeeded":
             card = conn.execute("SELECT card_id FROM agent_runs WHERE id=?",
@@ -256,6 +330,7 @@ def result_stats(raw: str) -> dict[str, Any] | None:
     out = usage.get("output_tokens")
     read = usage.get("cache_read_input_tokens")
     wrote = usage.get("cache_creation_input_tokens")
+    subtype = ev.get("subtype")
     return {
         "cost_usd": ev.get("total_cost_usd"),
         "num_turns": ev.get("num_turns"),
@@ -264,6 +339,11 @@ def result_stats(raw: str) -> dict[str, Any] | None:
         "output_tokens": out if isinstance(out, int) else None,
         "cache_read_tokens": read if isinstance(read, int) else None,
         "cache_write_tokens": wrote if isinstance(wrote, int) else None,
+        # How the CLI itself says it stopped: 'success', or an error_* such as
+        # error_max_budget_usd. The exit code alone says "1", which is the
+        # difference between a run that was not worth reading and one that
+        # only needed a bigger budget.
+        "subtype": subtype if isinstance(subtype, str) else "",
     }
 
 
@@ -890,6 +970,21 @@ def branch_exists(git_dir: Path, branch: str) -> bool:
          f"refs/heads/{branch}"], capture_output=True).returncode == 0
 
 
+def _branch_carries_work(git_dir: Path, repo: sqlite3.Row, run: sqlite3.Row,
+                         branch: str) -> bool:
+    """Whether a run that committed nothing still left a branch worth checking.
+
+    An implement pass that finds the work already there — an earlier run
+    timed out after committing — changes nothing, and the old rule skipped
+    the check and sent the branch to review unverified. What goes to review
+    is the branch, so the branch is what gets checked. Only for the coding
+    stages: a spec never commits, and a review follows a check already run.
+    """
+    if (run["stage"] or "") not in ("implement", ""):
+        return False
+    return gitcmd.commits_ahead(git_dir, repo["default_branch"], branch) >= 1
+
+
 def advance_card(run_id: int, card_id: int | None, branch: str) -> None:
     """Land a successful run's card by the stage it was sent to.
 
@@ -907,18 +1002,12 @@ def advance_card(run_id: int, card_id: int | None, branch: str) -> None:
     if not card_id:
         return
     pull = handed = None
-    note = ""
+    note = which = ""
+    logs: list[tuple[str, str]] = []      # written after the transaction closes
     with cursor() as conn:
-        card = conn.execute("SELECT * FROM cards WHERE id=?", (card_id,)).fetchone()
+        card, repo, board = _card_context(conn, card_id)
         if card is None:
             return
-        repo = conn.execute(
-            """SELECT r.*, u.username AS owner_name FROM repos r
-               JOIN boards b ON b.repo_id = r.id
-               JOIN users u ON u.id = r.owner_id
-               WHERE b.id=?""", (card["board_id"],)).fetchone()
-        board = conn.execute("SELECT * FROM boards WHERE id=?",
-                             (card["board_id"],)).fetchone()
         finished = conn.execute(
             """SELECT r.*, a.name AS agent_name FROM agent_runs r
                JOIN agents a ON a.id = r.agent_id WHERE r.id=?""",
@@ -934,30 +1023,33 @@ def advance_card(run_id: int, card_id: int | None, branch: str) -> None:
             note = ("spec posted on the issue" if posted
                     else "spec finished — no linked issue to post it on")
         elif stage == "implement":
-            reviewer = pipeline.stage_agent(board, "review")
+            git_dir = gitcmd.repo_path(repo["owner_name"], repo["name"])
             stalled = False
-            if reviewer:
+            if gitcmd.commits_ahead(git_dir, repo["default_branch"], branch) < 1:
+                # Nothing on the branch: nothing to review and nothing to pull.
+                # Not a retry either — "nothing to do" is an answer, and the
+                # same question would get it again.
+                pipeline.land(conn, card_id, "backlog", branch)
+                note = "the agent changed nothing — waiting for you"
+                stalled = True
+            elif pipeline.stage_agent(board, "review"):
                 try:
-                    handed = pipeline.dispatch_stage(
-                        conn, repo, board, card, "review",
-                        pipeline.system_actor(repo["owner_id"]), reviewer, branch)
+                    handed, _ = pipeline.auto_dispatch(conn, repo, board, card,
+                                                       "review", branch, counted=False)
                 except pipeline.BudgetExceeded as exc:
                     # Not a pull without a review: the branch waits in Backlog
                     # until a person raises the budget or opens the pull by hand.
-                    log_event(run_id, "error", f"could not hand on to review: {exc}")
+                    logs.append(("error", f"could not hand on to review: {exc}"))
                     pipeline.land(conn, card_id, "backlog", branch)
                     note = "the monthly budget is spent — review not run, waiting for you"
                     stalled = True
-                except ValueError as exc:
-                    log_event(run_id, "error", f"could not hand on to review: {exc}")
+                else:
+                    if handed is None:
+                        logs.append(("error", "could not hand on to review"))
             if handed is None and not stalled:
                 pull = pipeline.open_pull_for_card(conn, repo, card, finished)
                 pipeline.land(conn, card_id, "review", branch)
                 note = "no reviewer set — waiting for you"
-            else:
-                audit(conn, pipeline.system_actor(repo["owner_id"]),
-                      "card.autodispatch", repo["id"],
-                      f"#{card['number']} -> run #{handed['id']} (review)")
         elif stage == "review":
             verdict = pipeline.review_verdict(finished["summary"] or "")
             head = {"approve": "## Review — approved",
@@ -965,37 +1057,98 @@ def advance_card(run_id: int, card_id: int | None, branch: str) -> None:
                         verdict, "## Review — no verdict given")
             pipeline.report_to_issue(conn, repo, card, finished, head)
             if verdict == "approve":
-                implemented = _last_run(conn, card_id, "implement") or finished
+                implemented = pipeline.last_run(conn, card_id, "implement") or finished
                 pull = pipeline.open_pull_for_card(conn, repo, card, implemented,
                                                    review=finished)
                 pipeline.land(conn, card_id, "review", branch)
                 note = "approved by the reviewer"
             else:
-                pipeline.land(conn, card_id, "backlog", branch)
-                note = ("the reviewer asked for changes" if verdict == "changes"
-                        else "the review gave no verdict — back in Backlog")
+                # Back to the implementer, with the findings on the issue —
+                # by itself when the repository's loop allows it, else by a
+                # person. A missing verdict goes the same way: the reviewer's
+                # text is still the best brief the next pass has.
+                why = ""
+                try:
+                    handed, which = pipeline.auto_dispatch(
+                        conn, repo, board, card, "implement", branch)
+                except pipeline.BudgetExceeded:
+                    why = "the monthly budget is spent — waiting for you"
+                else:
+                    why = "" if handed is not None else which
+                if handed is None:
+                    pipeline.land(conn, card_id, "backlog", branch)
+                    note = ("the reviewer asked for changes" if verdict == "changes"
+                            else "the review gave no verdict")
+                    note += f" — {why}" if why else " — back in Backlog"
         else:
             pipeline.land(conn, card_id, "review", branch)
             note = ""
 
+    for kind, message in logs:
+        log_event(run_id, kind, message)
     if pull is not None:
         log_event(run_id, "pull", f"opened pull #{pull['number']} for {branch}")
     if handed is not None:
-        log_event(run_id, "system", f"handed on to review as run #{handed['id']}")
+        target = "review" if stage == "implement" else "implement"
+        log_event(run_id, "system", f"handed on to {target} as run #{handed['id']}"
+                  + (f" ({which})" if which else ""))
     else:
         _needs_eyes(run_id, note)
 
 
-def _last_run(conn: sqlite3.Connection, card_id: int,
-              stage: str) -> sqlite3.Row | None:
-    """The newest successful run of a stage on this card. The pull is opened
-    for the implementer's work, so it is the implementer's summary and check
-    that the pull reports, not the reviewer's."""
-    return conn.execute(
-        """SELECT r.*, a.name AS agent_name FROM agent_runs r
-           JOIN agents a ON a.id = r.agent_id
-           WHERE r.card_id=? AND r.status='succeeded' AND r.stage=?
-           ORDER BY r.id DESC LIMIT 1""", (card_id, stage)).fetchone()
+def _card_context(conn: sqlite3.Connection, card_id: int) -> tuple[
+        sqlite3.Row | None, sqlite3.Row | None, sqlite3.Row | None]:
+    """The card, its repository (with owner_name) and its board."""
+    card = conn.execute("SELECT * FROM cards WHERE id=?", (card_id,)).fetchone()
+    if card is None:
+        return None, None, None
+    repo = conn.execute(
+        """SELECT r.*, u.username AS owner_name FROM repos r
+           JOIN boards b ON b.repo_id = r.id
+           JOIN users u ON u.id = r.owner_id
+           WHERE b.id=?""", (card["board_id"],)).fetchone()
+    board = conn.execute("SELECT * FROM boards WHERE id=?",
+                         (card["board_id"],)).fetchone()
+    return card, repo, board
+
+
+def hand_back(run_id: int, card_id: int | None, branch: str, *,
+              again: bool) -> None:
+    """Where a run that did not succeed leaves its card, and the one message
+    about it.
+
+    `again` says a fresh run could fix this: the agent ran out of time, money
+    or turns, exited badly, or its check failed — and the failure is on the
+    issue by now, so the next pass starts from it. With the repository's loop
+    on and passes left, the stage runs again on the same branch. Otherwise,
+    and for a failure a retry cannot change (setup, sandbox, the worker
+    itself), the card waits in Backlog. Either way the phone hears once,
+    and hears where the card went.
+    """
+    handed = None
+    note = ""
+    stage = ""
+    if card_id and again:
+        with cursor() as conn:
+            card, repo, board = _card_context(conn, card_id)
+            stage = card["stage"] if card is not None else ""
+            # Not a spec: it asks a person things, and a second one asks the
+            # same things. The coding stages are the ones a retry can fix.
+            if repo is not None and stage in ("implement", "review"):
+                try:
+                    handed, note = pipeline.auto_dispatch(
+                        conn, repo, board, card, stage, branch)
+                except pipeline.BudgetExceeded:
+                    note = "the monthly budget is spent — waiting for you"
+    if handed is not None:
+        note = f"{stage} runs again as run #{handed['id']} ({note})"
+        log_event(run_id, "system", note)
+    else:
+        land_card(run_id, card_id, branch, "backlog")
+        if note:
+            log_event(run_id, "system", note)
+    with cursor() as conn:
+        notify.emit(conn, "failed", run_id, note)
 
 
 def _needs_eyes(run_id: int, note: str = "") -> None:
@@ -1046,21 +1199,21 @@ def report_failure(run_id: int, card_id: int | None, note: str,
         return
     try:
         with cursor() as conn:
-            card = conn.execute("SELECT * FROM cards WHERE id=?", (card_id,)).fetchone()
+            card, repo, _ = _card_context(conn, card_id)
             if card is None or not card["issue_id"]:
                 return
-            repo = conn.execute(
-                """SELECT r.*, u.username AS owner_name FROM repos r
-                   JOIN boards b ON b.repo_id = r.id
-                   JOIN users u ON u.id = r.owner_id WHERE b.id=?""",
-                (card["board_id"],)).fetchone()
             run = conn.execute(
                 """SELECT r.*, a.name AS agent_name FROM agent_runs r
                    JOIN agents a ON a.id = r.agent_id WHERE r.id=?""",
                 (run_id,)).fetchone()
             if repo is None or run is None:
                 return
-            parts = [note]
+            parts = []
+            # The diagnosis first: it is the one line the next pass, human or
+            # agent, needs before the rest.
+            if run["fail_reason"]:
+                parts.append(f"{run['fail_reason']} {run['fail_fix']}".strip())
+            parts.append(note)
             if (run["summary"] or "").strip() and run["summary"].strip() != note:
                 parts.append(run["summary"].strip())
             if check:
@@ -1082,7 +1235,9 @@ def _force_fail(run_id: int, summary: str) -> None:
     in Doing with no explanation. Closing it badly beats not closing it.
     """
     try:
-        _finish(run_id, "failed", summary, None, "error")
+        _finish(run_id, "failed", summary, None, "error",
+                cause="gatekeep could not finish this run.",
+                fix="Check the server log, then run again.")
     except Exception:                     # noqa: BLE001 - the database itself is unhappy
         try:
             # Same summary and finished_at as the normal path, so a run closed
@@ -1120,7 +1275,9 @@ def _execute(run: sqlite3.Row) -> None:
                JOIN users u ON u.id = r.owner_id WHERE r.id=?""",
             (run["repo_id"],)).fetchone()
     if repo is None:
-        _finish(run_id, "failed", "run has no repository to work in", None)
+        _finish(run_id, "failed", "run has no repository to work in", None,
+                cause="This run has no repository to work in.",
+                fix="Open the run from a card on a repository's board.")
         return
 
     # Whose Claude Code this spends, settled before anything is built: a run
@@ -1132,7 +1289,9 @@ def _execute(run: sqlite3.Row) -> None:
         account, problem = None, str(exc)
     if problem:
         log_event(run_id, "error", problem)
-        _finish(run_id, "failed", problem, None)
+        _finish(run_id, "failed", problem, None,
+                cause=_sentence(problem),
+                fix="Sign in to Claude Code under Account, then run again.")
         land_card(run_id, run["card_id"], branch, "backlog")
         return
     away = account if account is not None and not hostaccount.is_self(account) else None
@@ -1159,11 +1318,15 @@ def _execute(run: sqlite3.Row) -> None:
                      else f"(from {repo['default_branch']})"))
     except subprocess.CalledProcessError as exc:
         _finish(run_id, "failed",
-                f"could not create a worktree: {exc.stderr.strip()[:400]}", None)
+                f"could not create a worktree: {exc.stderr.strip()[:400]}", None,
+                cause="gatekeep could not create a worktree for this run.",
+                fix="Check the repository on disk and the server log, then run again.")
         return
     except OSError as exc:
         # A missing git binary raises FileNotFoundError, not CalledProcessError.
-        _finish(run_id, "failed", f"could not create a worktree: {exc}", None)
+        _finish(run_id, "failed", f"could not create a worktree: {exc}", None,
+                cause="gatekeep could not create a worktree for this run.",
+                fix="Check that git is installed and the server log, then run again.")
         return
 
     with cursor() as conn:
@@ -1225,7 +1388,10 @@ def _execute(run: sqlite3.Row) -> None:
                         else "the setup command could not run" if sstatus == "error"
                         else f"setup failed (exit {scode})")
                 _finish(run_id, "failed", f"{note} — the agent never started.",
-                        None, "error", scode)
+                        None, "error", scode,
+                        cause=f"The repository's setup command did not pass ({note}) "
+                              "and the agent never started.",
+                        fix="Fix the setup command under Agents, then run again.")
                 report_failure(run_id, run["card_id"],
                                f"The repository's setup command did not pass: {note}. "
                                f"The agent never started.", check=True)
@@ -1239,7 +1405,9 @@ def _execute(run: sqlite3.Row) -> None:
                 # run that quietly was not is the wrong kind of surprise.
                 note = "the run sandbox is on but bwrap is not usable on this host"
                 log_event(run_id, "error", note)
-                _finish(run_id, "failed", note, None, "error")
+                _finish(run_id, "failed", note, None, "error",
+                        cause="The run sandbox is on but bwrap is not usable on this host.",
+                        fix="Install bubblewrap or turn GATEKEEP_RUN_SANDBOX off, then run again.")
                 land_card(run_id, run["card_id"], branch, "backlog")
                 return
             sandbox = sandbox_argv(worktree, git_dir, [prompt_file, relay_file])
@@ -1269,25 +1437,28 @@ def _execute(run: sqlite3.Row) -> None:
                               policy.get("write_scope", "code"))
         _record_commit(run_id, sha)
 
+        # From here every failure is one the next pass can act on, so the
+        # report goes on the issue first and the card is handed back after:
+        # a retried run reads the issue, and a person reads the same thing.
         if code in (EXIT_TIMEOUT, EXIT_TURNS):
             note = summary or f"agent stopped (exit {code})"
-            _finish(run_id, "failed", note, code, "skipped", stats=stats)
+            _finish(run_id, "failed", note, code, "skipped", stats=stats, tell=False)
             report_failure(run_id, run["card_id"],
                            "The agent hit its time limit." if code == EXIT_TIMEOUT
                            else "The agent hit its turn budget.")
-            land_card(run_id, run["card_id"], branch, "backlog")
+            hand_back(run_id, run["card_id"], branch, again=True)
             return
 
         if code != 0:
             _finish(run_id, "failed", summary or f"agent exited with code {code}",
-                    code, stats=stats)
+                    code, stats=stats, tell=False)
             report_failure(run_id, run["card_id"],
                            f"The agent exited with code {code} before finishing.")
-            land_card(run_id, run["card_id"], branch, "backlog")
+            hand_back(run_id, run["card_id"], branch, again=True)
             return
 
         verify_cmd = (repo["verify_cmd"] or "").strip()
-        if not sha:
+        if not sha and not (verify_cmd and _branch_carries_work(git_dir, repo, run, branch)):
             _finish(run_id, "succeeded",
                     summary or "Agent finished without changing any files.",
                     code, "skipped", stats=stats)
@@ -1311,18 +1482,22 @@ def _execute(run: sqlite3.Row) -> None:
                     else "the verify command could not run" if vstatus == "error"
                     else f"verify failed (exit {vcode})")
             _finish(run_id, "failed", f"{note} — {branch} is still there to look at.",
-                    code, vstatus, vcode, stats)
+                    code, vstatus, vcode, stats, tell=False)
             report_failure(run_id, run["card_id"],
                            f"The repository's check did not pass: {note}. "
                            f"The work is on `{branch}`.", check=True)
-            land_card(run_id, run["card_id"], branch, "backlog")
+            # A failed check is the agent's to fix. A check that timed out or
+            # could not start is the command's, and the same command would do
+            # the same thing again.
+            hand_back(run_id, run["card_id"], branch, again=vstatus == "failed")
     except Exception as exc:              # noqa: BLE001 - a raise here would strand the run
         # 'error', not 'failed': the worker broke, which is not the repo's check
         # returning a verdict. Conflating them would put a red "check failed"
         # badge on a card whose tests were never run.
         log_event(run_id, "error", f"worker error: {exc}")
         _finish(run_id, "failed", f"worker error: {exc}", code, "error",
-                stats=stats)
+                stats=stats, cause=_sentence(f"gatekeep could not finish this run: {exc}"),
+                fix="Check the server log, then run again.")
         land_card(run_id, run["card_id"], branch, "backlog")
     finally:
         if away is not None:
@@ -1362,7 +1537,9 @@ def reconcile_orphans() -> int:
     note = "the worker stopped before this run finished"
     for row in rows:
         log_event(row["id"], "error", note)
-        _finish(row["id"], "failed", note, None, "error")
+        _finish(row["id"], "failed", note, None, "error",
+                cause="The worker stopped before this run finished.",
+                fix="Run again; the branch is kept.")
         land_card(row["id"], row["card_id"], row["branch"] or "", "hold")
     if rows:
         print(f"[gatekeep] reconciled {len(rows)} run(s) orphaned by a restart")

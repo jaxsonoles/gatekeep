@@ -67,4 +67,4 @@ The task a run receives is the card, its issue, and the issue's comments, all fe
 
 ### The review handoff
 
-After an implement run lands and passes verify, gatekeep opens a review run on its own. It is attributed to gatekeep rather than to you or to the previous agent, because nobody pressed anything. It happens once per implement run, the reviewer's role cannot write, and a rejected review waits for you. This is the only run gatekeep ever opens by itself.
+After an implement run lands and passes verify, gatekeep opens a review run on its own. It is attributed to gatekeep rather than to you or to the previous agent, because nobody pressed anything. It happens once per implement run, the reviewer's role cannot write, and a rejected review waits for you. This is the only run gatekeep opens by itself unless the repository's **Loop until it lands** is on; then a failed implement or review runs again and a rejected review goes back to the implementer, attributed the same way, at most three times per card. The run log names the pass, and the activity feed records each one.

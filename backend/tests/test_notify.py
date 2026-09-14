@@ -569,6 +569,47 @@ class TestTheWorkerTellsYou:
         notify.deliver()
         assert "check failed (exit 7)" in bot.last()["text"]
 
+    def test_a_failed_run_says_why_and_what_to_try(
+            self, linked, bot, repo, agent, tmp_path, monkeypatch):
+        """Two sentences, gatekeep's own — the agent's words still stay home."""
+        self._cli(tmp_path, monkeypatch, "echo boom >&2\nexit 3\n")
+        self._dispatch(linked, repo, agent)
+        worker.execute(worker.claim_next())
+        notify.deliver()
+        lines = bot.last()["text"].split("\n")
+        assert "The agent exited with code 3 before it finished." in lines
+        assert "Open the run log for the last error, then run again." in lines
+        assert "boom" not in bot.last()["text"]
+
+    def test_a_failed_check_says_which_exit(
+            self, linked, bot, repo, agent, tmp_path, monkeypatch):
+        res = linked.put(f"/api/repos/{repo['full_name']}/verify-cmd",
+                         json={"verify_cmd": "exit 7"})
+        assert res.status_code == 200, res.text
+        self._cli(tmp_path, monkeypatch,
+                  "printf 'x\\n' > STUB.md\necho '{\"type\":\"result\",\"result\":\"ok\"}'\n")
+        self._dispatch(linked, repo, agent)
+        worker.execute(worker.claim_next())
+        notify.deliver()
+        # Escaped like every other repo-derived value on the way to Telegram.
+        assert "check failed with exit 7." in bot.last()["text"]
+        assert "&#x27;" in bot.last()["text"]
+
+    def test_a_run_from_before_the_diagnosis_still_reads_as_before(
+            self, linked, bot, repo, agent, tmp_path, monkeypatch):
+        self._cli(tmp_path, monkeypatch, "exit 3\n")
+        run, _ = self._dispatch(linked, repo, agent)
+        worker.execute(worker.claim_next())
+        with cursor() as conn:
+            conn.execute("UPDATE agent_runs SET fail_reason='', fail_fix='' WHERE id=?",
+                         (run["id"],))
+            conn.execute("DELETE FROM notifications WHERE run_id=?", (run["id"],))
+            notify.emit(conn, "failed", run["id"])
+        notify.deliver()
+        text = bot.last()["text"]
+        assert "agent exited with code 3" in text
+        assert "" not in text.split("\n"), "no blank line where the sentences would go"
+
     def test_a_run_without_a_card_is_told_when_it_finishes(
             self, linked, bot, repo, agent, tmp_path, monkeypatch):
         self._cli(tmp_path, monkeypatch, "echo '{\"type\":\"result\",\"result\":\"ok\"}'\n")

@@ -69,9 +69,9 @@ export function RepoAgentsPage() {
     }
   }
 
-  // Its own endpoint, not the repo PATCH: these four flags are what bound an
+  // Its own endpoint, not the repo PATCH: these five flags are what bound an
   // agent token, so a token must not be able to reach them.
-  async function toggle(field: 'agent_write' | 'agent_approval' | 'auto_approve' | 'auto_mode', value: boolean) {
+  async function toggle(field: 'agent_write' | 'agent_approval' | 'auto_approve' | 'auto_mode' | 'auto_loop', value: boolean) {
     await api.put(`/api/repos/${repo.owner}/${repo.name}/agent-policy`, { [field]: value })
     reload()
   }
@@ -144,6 +144,20 @@ export function RepoAgentsPage() {
                 still reach is bounded only by the worktree, the sandbox and the
                 role's tool policy, not by a command list. Turn this on only for a
                 repository you already trust.
+              </span>
+            </label>
+          </div>
+          <div className="checkline" style={{ marginBottom: 0 }}>
+            <input type="checkbox" id="al" checked={repo.auto_loop}
+              onChange={(e) => toggle('auto_loop', e.target.checked)} />
+            <label htmlFor="al" className="body">
+              <b>Loop until it lands</b>
+              <span>
+                When a run fails or the reviewer asks for changes, gatekeep sends
+                the card back to the implementer itself, with the reason on the
+                issue, instead of parking it in Backlog for you. Capped at a few
+                automatic passes per card; a card that still has not landed after
+                that waits for you. Only the pull request needs your eyes.
               </span>
             </label>
           </div>

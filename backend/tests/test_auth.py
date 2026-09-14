@@ -294,6 +294,33 @@ class TestHumanOnlyControls:
         assert res.status_code == 200
         assert user.get(f"/api/repos/{repo['full_name']}").json()["auto_mode"] is False
 
+    def test_the_owner_sets_the_loop_and_it_is_audited(self, user, repo):
+        res = user.put(f"/api/repos/{repo['full_name']}/agent-policy",
+                       json={"auto_loop": True})
+        assert res.status_code == 200 and res.json()["auto_loop"] is True
+        feed = user.get(f"/api/repos/{repo['full_name']}/activity").json()["events"]
+        entry = next(e for e in feed if e["action"] == "repo.agent_policy")
+        assert entry["actor_kind"] == "user" and "auto_loop on" in entry["detail"]
+
+    def test_agent_cannot_turn_the_loop_on(self, user, repo, agent_token, as_agent):
+        """The loop opens runs nobody pressed for. A token that could turn it
+        on would be granting itself the next run, and the one after."""
+        token = agent_token(list(ALL_SCOPES))
+        res = user.put(f"/api/repos/{repo['full_name']}/agent-policy",
+                       json={"auto_loop": True}, headers=as_agent(token))
+        assert res.status_code == 403
+        assert user.get(f"/api/repos/{repo['full_name']}").json()["auto_loop"] is False
+        res = user.patch(f"/api/repos/{repo['full_name']}",
+                         json={"auto_loop": True}, headers=as_agent(token))
+        assert res.status_code == 200
+        assert user.get(f"/api/repos/{repo['full_name']}").json()["auto_loop"] is False
+
+    def test_a_non_owner_cannot_turn_the_loop_on(self, user, repo, second_user):
+        res = second_user.put(f"/api/repos/{repo['full_name']}/agent-policy",
+                              json={"auto_loop": True})
+        assert res.status_code == 403
+        assert user.get(f"/api/repos/{repo['full_name']}").json()["auto_loop"] is False
+
     def test_agent_cannot_create_a_role(self, user, agent_token, as_agent):
         """A role holds the system prompt and tool policy a run executes under.
         An agent that can write one has widened its own authority."""

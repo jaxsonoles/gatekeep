@@ -1090,3 +1090,236 @@ class TestTheQueue:
             assert user.get("/api/runs?status=running").json()["runs"] == []
         finally:
             w.stop()
+
+
+def set_loop(user, repo, on=True):
+    res = user.put(f"/api/repos/{repo['full_name']}/agent-policy",
+                   json={"auto_loop": on})
+    assert res.status_code == 200, res.text
+    assert res.json()["auto_loop"] is on
+
+
+def auto_runs_of(user, repo, number) -> int:
+    with cursor() as conn:
+        return conn.execute("SELECT auto_runs FROM cards WHERE id=?",
+                            (card_of(user, repo, number)["id"],)).fetchone()[0]
+
+
+def run_events(user, run_id) -> list[str]:
+    return [e["message"] for e in user.get(f"/api/runs/{run_id}").json()["events"]]
+
+
+class TestTheLoop:
+    """Off, every non-success waits for a person; the tests above pin that.
+    On, gatekeep hands the card back itself: a failed stage runs again, a
+    rejected review goes to the implementer, and a cap stops it. The cap is
+    the whole safety story, so it gets the most attention here."""
+
+    @pytest.fixture()
+    def reviewer(self, user):
+        return new_agent(user)
+
+    def _start(self, user, repo, agent, reviewer, coder_cli):
+        set_loop(user, repo)
+        set_pipeline(user, repo, implement=agent["id"], review=reviewer["id"])
+        issue = open_issue(user, repo)
+        send(user, repo, issue["card_number"], "implement")
+        worker.execute(worker.claim_next())          # implement lands, review queued
+        return issue
+
+    def test_changes_requested_re_implements_without_a_press(
+            self, user, repo, agent, reviewer, coder_cli, talker_cli):
+        issue = self._start(user, repo, agent, reviewer, coder_cli)
+        talker_cli("Verdict: request changes\n\nMissing a test for the empty case.")
+        review_id = card_of(user, repo, issue["card_number"])["run_id"]
+        worker.execute(worker.claim_next())          # the review
+
+        card = card_of(user, repo, issue["card_number"])
+        assert card["stage"] == "implement"
+        assert card["run_status"] == "queued"
+        assert card_column(user, repo, issue["card_number"]) == "ready"
+        assert auto_runs_of(user, repo, issue["card_number"]) == 1
+        run = user.get(f"/api/runs/{card['run_id']}").json()["run"]
+        assert run["agent_id"] == agent["id"]
+        assert run["branch"] == card["branch"], "the same branch: the work accumulates"
+        assert "Missing a test for the empty case." in run["task"]
+        assert "automatic pass 1 of" in run["task"]
+        assert any("handed on to implement" in m for m in run_events(user, review_id))
+        feed = user.get(f"/api/repos/{repo['full_name']}/activity").json()["events"]
+        assert any(e["action"] == "card.autodispatch" and "automatic pass 1" in e["detail"]
+                   for e in feed)
+
+    def test_the_loop_converges_to_a_pull(
+            self, user, repo, agent, reviewer, coder_cli, talker_cli, monkeypatch):
+        issue = self._start(user, repo, agent, reviewer, coder_cli)
+        talker_cli("Verdict: request changes\n\nMissing a test.")
+        worker.execute(worker.claim_next())          # review: changes -> implement queued
+        monkeypatch.setattr(config, "AGENT_CLI", str(coder_cli))
+        worker.execute(worker.claim_next())          # implement again -> review queued, free
+        assert auto_runs_of(user, repo, issue["card_number"]) == 1, \
+            "the review after an implement never counts"
+        talker_cli("Verdict: approve")
+        worker.execute(worker.claim_next())          # review approves -> pull
+        assert len(pulls_of(user, repo)) == 1
+        assert card_column(user, repo, issue["card_number"]) == "review"
+        assert worker.claim_next() is None
+
+    def test_a_failed_check_runs_implement_again(self, user, repo, agent, coder_cli):
+        set_loop(user, repo)
+        set_verify(user, repo, "echo 'FAIL: the empty case'; exit 3")
+        set_pipeline(user, repo, implement=agent["id"])
+        issue = open_issue(user, repo)
+        send(user, repo, issue["card_number"], "implement")
+        first = card_of(user, repo, issue["card_number"])["run_id"]
+        worker.execute(worker.claim_next())
+
+        card = card_of(user, repo, issue["card_number"])
+        assert card["run_id"] != first and card["run_status"] == "queued"
+        assert auto_runs_of(user, repo, issue["card_number"]) == 1
+        run = user.get(f"/api/runs/{card['run_id']}").json()["run"]
+        assert "FAIL: the empty case" in run["task"], "the check's output is the brief"
+        assert "The repository's check failed with exit 3." in run["task"]
+        assert any("implement runs again as run" in m for m in run_events(user, first))
+
+    def test_a_crashed_agent_runs_again(self, user, repo, agent, tmp_path, monkeypatch):
+        _cli(tmp_path, monkeypatch, "exit 2\n", "crasher")
+        set_loop(user, repo)
+        set_pipeline(user, repo, implement=agent["id"])
+        issue = open_issue(user, repo)
+        send(user, repo, issue["card_number"], "implement")
+        worker.execute(worker.claim_next())
+        assert card_of(user, repo, issue["card_number"])["run_status"] == "queued"
+
+    def test_the_cap_holds_and_a_press_resets_it(
+            self, user, repo, agent, tmp_path, monkeypatch):
+        """A card that cannot converge costs LOOP_PASSES extra runs, then waits."""
+        _cli(tmp_path, monkeypatch, "exit 2\n", "crasher")
+        set_loop(user, repo)
+        set_pipeline(user, repo, implement=agent["id"])
+        issue = open_issue(user, repo)
+        send(user, repo, issue["card_number"], "implement")
+        assert drain(limit=20) == config.LOOP_PASSES + 1
+        assert card_column(user, repo, issue["card_number"]) == "backlog"
+        assert auto_runs_of(user, repo, issue["card_number"]) == config.LOOP_PASSES
+        assert worker.claim_next() is None
+        last = card_of(user, repo, issue["card_number"])["run_id"]
+        assert any("automatic passes are spent" in m for m in run_events(user, last))
+
+        send(user, repo, issue["card_number"], "implement")
+        assert auto_runs_of(user, repo, issue["card_number"]) == 0
+        assert drain(limit=20) == config.LOOP_PASSES + 1
+
+    def test_the_loop_is_off_by_default(self, user, repo, agent, tmp_path, monkeypatch):
+        _cli(tmp_path, monkeypatch, "exit 2\n", "crasher")
+        set_pipeline(user, repo, implement=agent["id"])
+        issue = open_issue(user, repo)
+        send(user, repo, issue["card_number"], "implement")
+        assert drain(limit=20) == 1
+        assert card_column(user, repo, issue["card_number"]) == "backlog"
+
+    def test_a_failed_spec_is_not_retried(self, user, repo, agent, tmp_path, monkeypatch):
+        """A spec asks a person things; a second one asks the same things."""
+        _cli(tmp_path, monkeypatch, "exit 2\n", "crasher")
+        set_loop(user, repo)
+        set_pipeline(user, repo, spec=agent["id"])
+        issue = open_issue(user, repo)
+        send(user, repo, issue["card_number"], "spec")
+        assert drain(limit=20) == 1
+        assert card_column(user, repo, issue["card_number"]) == "backlog"
+
+    def test_a_setup_failure_is_not_retried(self, user, repo, agent, coder_cli):
+        set_loop(user, repo)
+        res = user.put(f"/api/repos/{repo['full_name']}/setup-cmd",
+                       json={"setup_cmd": "exit 1"})
+        assert res.status_code == 200, res.text
+        set_pipeline(user, repo, implement=agent["id"])
+        issue = open_issue(user, repo)
+        send(user, repo, issue["card_number"], "implement")
+        assert drain(limit=20) == 1
+        assert card_column(user, repo, issue["card_number"]) == "backlog"
+
+    def test_a_check_that_timed_out_is_not_retried(
+            self, user, repo, agent, coder_cli, monkeypatch):
+        monkeypatch.setattr(config, "VERIFY_TIMEOUT_SECONDS", 1)
+        set_loop(user, repo)
+        set_verify(user, repo, "sleep 5")
+        set_pipeline(user, repo, implement=agent["id"])
+        issue = open_issue(user, repo)
+        send(user, repo, issue["card_number"], "implement")
+        assert drain(limit=20) == 1
+        assert card_of(user, repo, issue["card_number"])["verify_status"] == "timeout"
+        assert card_column(user, repo, issue["card_number"]) == "backlog"
+
+    def test_a_failed_review_runs_again(
+            self, user, repo, agent, reviewer, coder_cli, tmp_path, monkeypatch):
+        """The dogfood case: a reviewer that ran out of budget mid-review is a
+        run with no verdict, and re-reviewing is cheaper than a person."""
+        issue = self._start(user, repo, agent, reviewer, coder_cli)
+        _cli(tmp_path, monkeypatch,
+             "echo '{\"type\":\"result\",\"subtype\":\"error_max_budget_usd\","
+             "\"is_error\":true,\"total_cost_usd\":2.07,\"num_turns\":27}'\nexit 1\n",
+             "broke")
+        first = card_of(user, repo, issue["card_number"])["run_id"]
+        worker.execute(worker.claim_next())
+        card = card_of(user, repo, issue["card_number"])
+        assert card["stage"] == "review" and card["run_status"] == "queued"
+        assert card["run_id"] != first
+        assert auto_runs_of(user, repo, issue["card_number"]) == 1
+        detail = user.get(f"/api/runs/{first}").json()["run"]
+        assert "budget" in detail["fail_reason"]
+        assert pulls_of(user, repo) == []
+
+    def test_the_reviewer_is_told_what_the_check_said(
+            self, user, repo, agent, reviewer, coder_cli):
+        set_verify(user, repo, "true")
+        set_pipeline(user, repo, implement=agent["id"], review=reviewer["id"])
+        issue = open_issue(user, repo)
+        send(user, repo, issue["card_number"], "implement")
+        worker.execute(worker.claim_next())
+        run = user.get(f"/api/runs/{card_of(user, repo, issue['card_number'])['run_id']}"
+                       ).json()["run"]
+        assert "check:" in run["task"] and "check passed" in run["task"]
+
+    def test_an_implement_that_changed_nothing_is_not_reviewed(
+            self, user, repo, agent, reviewer, talker_cli):
+        """A review of an empty branch is a run that reads nothing and costs
+        the same. The card waits for a person instead."""
+        talker_cli("nothing to do")
+        set_loop(user, repo)
+        set_pipeline(user, repo, implement=agent["id"], review=reviewer["id"])
+        issue = open_issue(user, repo)
+        send(user, repo, issue["card_number"], "implement")
+        assert drain(limit=20) == 1
+        assert card_column(user, repo, issue["card_number"]) == "backlog"
+        assert pulls_of(user, repo) == []
+
+    def test_an_unchanged_branch_that_carries_commits_is_still_checked(
+            self, user, repo, agent, coder_cli, talker_cli):
+        """Run 46 of the dogfood week: the second implement pass found the work
+        already committed, changed nothing, and the branch went to review
+        with its check skipped. What goes to review is the branch."""
+        set_pipeline(user, repo, implement=agent["id"])
+        issue = open_issue(user, repo)
+        send(user, repo, issue["card_number"], "implement")
+        drain()
+        assert len(pulls_of(user, repo)) == 1
+        set_verify(user, repo, "exit 9")
+        talker_cli("already done")
+        send(user, repo, issue["card_number"], "implement")
+        drain()
+        card = card_of(user, repo, issue["card_number"])
+        assert card["verify_status"] == "failed"
+        assert card_column(user, repo, issue["card_number"]) == "backlog"
+
+    def test_the_failure_report_opens_with_the_cause(
+            self, user, repo, agent, tmp_path, monkeypatch):
+        _cli(tmp_path, monkeypatch, "exit 2\n", "crasher")
+        set_pipeline(user, repo, implement=agent["id"])
+        issue = open_issue(user, repo)
+        send(user, repo, issue["card_number"], "implement")
+        drain()
+        report = next(c for c in comments_on(user, repo, issue["number"])
+                      if c["body"].startswith("## Run failed"))
+        body = report["body"].split("\n\n")
+        assert body[1] == ("The agent exited with code 2 before it finished. "
+                           "Open the run log for the last error, then run again.")

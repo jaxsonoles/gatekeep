@@ -789,3 +789,80 @@ class TestClaiming:
                         headers=as_agent(token)).json()
         assert out["run"]["status"] == "awaiting_approval"
         assert worker.claim_next() is None
+
+
+class TestDiagnosis:
+    """A failed run says why in one sentence and what to try in another —
+    gatekeep's sentences, from what it recorded, so they can go to a phone."""
+
+    @pytest.mark.parametrize("args, word", [
+        ((3, "", None, {}), "code 3"),
+        ((worker.EXIT_TIMEOUT, "", None, {}), "out of time"),
+        ((worker.EXIT_TURNS, "", None, {}), "turn budget"),
+        ((1, "", None, {"subtype": "error_max_budget_usd"}), "$2.00 budget"),
+        ((1, "", None, {"subtype": "error_max_turns"}), "turn budget"),
+        ((0, "failed", 7, {}), "exit 7"),
+        ((0, "timeout", 124, {}), "did not finish"),
+        ((0, "error", None, {}), "could not be started"),
+        ((None, "", None, {}), "could not be started"),
+    ])
+    def test_every_failure_has_a_cause_and_a_fix(self, args, word):
+        cause, fix = worker.diagnose(*args, budget=2.0)
+        assert word in cause, cause
+        for sentence in (cause, fix):
+            assert sentence.endswith(".") and len(sentence) <= worker.SENTENCE + 1
+
+    def test_the_checks_verdict_beats_the_exit_code(self):
+        cause, _ = worker.diagnose(3, "failed", 7, {"subtype": "error_max_budget_usd"})
+        assert "check failed" in cause
+
+    def test_a_long_cause_is_cut_not_dropped(self):
+        assert worker._sentence("x" * 500).endswith("….")
+        assert len(worker._sentence("x" * 500)) == worker.SENTENCE + 1
+
+    def _run(self, user, repo, agent, tmp_path, monkeypatch, body):
+        script = tmp_path / "agent"
+        script.write_text("#!/usr/bin/env bash\n" + body)
+        script.chmod(script.stat().st_mode | stat.S_IEXEC)
+        monkeypatch.setattr(config, "AGENT_CLI", str(script))
+        base = f"/api/repos/{repo['full_name']}/board"
+        card = user.post(f"{base}/cards", json={"title": "diagnose me"}).json()
+        run = user.post(f"{base}/cards/{card['number']}/dispatch",
+                        json={"agent_id": agent["id"]}).json()["run"]
+        worker.execute(worker.claim_next())
+        return user.get(f"/api/runs/{run['id']}").json()
+
+    def test_a_budget_exhausted_run_is_named_as_such(
+            self, user, repo, agent, tmp_path, monkeypatch):
+        """Runs 48 and 53 of the dogfood week ended 'exited with code 1'. The
+        CLI had said exactly what happened on its result event."""
+        detail = self._run(
+            user, repo, agent, tmp_path, monkeypatch,
+            "echo '{\"type\":\"result\",\"subtype\":\"error_max_budget_usd\","
+            "\"is_error\":true,\"total_cost_usd\":2.07,\"num_turns\":27}'\nexit 1\n")
+        run = detail["run"]
+        assert run["status"] == "failed" and run["exit_code"] == 1
+        assert run["fail_reason"] == "The agent hit its $5.00 budget before it finished."
+        assert run["fail_fix"].startswith("Raise the role's budget")
+        assert run["cost_usd"] == 2.07
+        assert any(e["message"].startswith(run["fail_reason"]) for e in detail["events"])
+
+    def test_a_succeeded_run_carries_no_diagnosis(self, user, repo, agent, stub_cli):
+        base = f"/api/repos/{repo['full_name']}/board"
+        card = user.post(f"{base}/cards", json={"title": "fine"}).json()
+        run = user.post(f"{base}/cards/{card['number']}/dispatch",
+                        json={"agent_id": agent["id"]}).json()["run"]
+        worker.execute(worker.claim_next())
+        run = user.get(f"/api/runs/{run['id']}").json()["run"]
+        assert run["status"] == "succeeded"
+        assert run["fail_reason"] == "" and run["fail_fix"] == ""
+
+    def test_a_setup_that_never_started_the_agent_says_so(
+            self, user, repo, agent, tmp_path, monkeypatch):
+        res = user.put(f"/api/repos/{repo['full_name']}/setup-cmd",
+                       json={"setup_cmd": "exit 4"})
+        assert res.status_code == 200, res.text
+        run = self._run(user, repo, agent, tmp_path, monkeypatch, "exit 0\n")["run"]
+        assert "setup command did not pass" in run["fail_reason"]
+        assert "never started" in run["fail_reason"]
+        assert "setup command" in run["fail_fix"]
