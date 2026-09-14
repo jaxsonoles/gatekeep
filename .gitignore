@@ -1,6 +1,9 @@
 # runtime data — bare repos and the sqlite database live here
 data/
 
+# disposable checkouts made by the coding-agent harness
+.claude/worktrees/
+
 # python
 backend/.venv/
 __pycache__/

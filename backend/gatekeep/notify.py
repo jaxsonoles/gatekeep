@@ -27,7 +27,7 @@ import secrets
 import sqlite3
 import threading
 import time
-from typing import Any
+from typing import Any, NamedTuple
 
 from . import config, pin, telegram
 from .auth import Actor, audit
@@ -51,6 +51,26 @@ LINK_SECONDS = 15 * 60
 # nothing else — no host, no accounts.
 STRANGER_REPLY = ("This bot only sends notifications from gatekeep. "
                   "Connect it from your gatekeep account page.")
+
+
+class ActionSpec(NamedTuple):
+    label: str
+    prefix: str
+    needs_pin: bool
+
+
+# Every place in this file that needs an action's label, its callback-data
+# prefix, or whether it spends a PIN reads this table. Nothing derives a
+# prefix from action[0] any more — a prefix is chosen here and is unique.
+ACTIONS: dict[str, ActionSpec] = {
+    "approve": ActionSpec("Approve", "a", True),
+    "deny":    ActionSpec("Deny",    "d", False),
+    "refuse":  ActionSpec("Deny",    "r", False),
+}
+
+
+def _pin_actions() -> list[str]:
+    return [name for name, spec in ACTIONS.items() if spec.needs_pin]
 
 
 class NotifyError(Exception):
@@ -198,9 +218,11 @@ def retire_approvals(conn: sqlite3.Connection, user_id: int) -> None:
     """Every Approve button this account has outstanding stops working. Called
     by pin.py when the PIN is cleared or locks: a button that would only ask
     for a PIN that no longer opens anything is better gone."""
+    pin_actions = _pin_actions()
+    placeholders = ",".join("?" * len(pin_actions))
     conn.execute(
-        """UPDATE notify_actions SET used_at=? WHERE user_id=? AND action='approve'
-           AND used_at IS NULL""", (now(), user_id))
+        f"""UPDATE notify_actions SET used_at=? WHERE user_id=? AND action IN ({placeholders})
+           AND used_at IS NULL""", (now(), user_id, *pin_actions))
 
 
 def user_json(conn: sqlite3.Connection, user_id: int) -> dict[str, Any]:
@@ -445,8 +467,8 @@ def _keyboard(conn: sqlite3.Connection, row: sqlite3.Row) -> dict[str, Any] | No
         for a in conn.execute(
                 """SELECT action, token FROM notify_actions WHERE notification_id=?
                    AND used_at IS NULL ORDER BY id""", (row["id"],)):
-            label = "Approve" if a["action"] == "approve" else "Deny"
-            buttons.append({"text": label, "callback_data": f"{a['action'][0]}:{a['token']}"})
+            spec = ACTIONS[a["action"]]
+            buttons.append({"text": spec.label, "callback_data": f"{spec.prefix}:{a['token']}"})
     rows = [buttons] if buttons else []
     if row["url"]:
         rows.append([{"text": "Open in gatekeep", "url": row["url"]}])
@@ -631,7 +653,7 @@ def _handle_callback(cq: dict[str, Any]) -> None:
         # Same answer for a token that never existed, one that expired, one
         # already used, and one pressed by the wrong Telegram account: nothing
         # about a run is confirmed to anyone but its owner.
-        if (action is None or kind != action["action"][0]
+        if (action is None or kind != ACTIONS[action["action"]].prefix
                 or action["telegram_user_id"] != sender.get("id")):
             _answer(token, callback_id, "Not available.")
             return
@@ -676,10 +698,12 @@ def _handle_callback(cq: dict[str, Any]) -> None:
         if not isinstance(chat_id, int):
             _answer(token, callback_id, "Not available.")
             return
+        pin_actions = _pin_actions()
+        placeholders = ",".join("?" * len(pin_actions))
         conn.execute(
-            """UPDATE notify_actions SET pin_expires_at=NULL
-               WHERE user_id=? AND action='approve' AND used_at IS NULL AND id!=?""",
-            (action["user_id"], action["id"]))
+            f"""UPDATE notify_actions SET pin_expires_at=NULL
+               WHERE user_id=? AND action IN ({placeholders}) AND used_at IS NULL AND id!=?""",
+            (action["user_id"], *pin_actions, action["id"]))
         prompt = _reply(token, chat_id,
                         f"Reply with your gatekeep PIN to approve run #{action['run_id']}.",
                         reply_markup={"force_reply": True, "selective": True,
@@ -688,6 +712,17 @@ def _handle_callback(cq: dict[str, Any]) -> None:
             "UPDATE notify_actions SET pin_expires_at=?, prompt_message_id=? WHERE id=?",
             (_in(config.NOTIFY_PIN_SECONDS), prompt, action["id"]))
     _answer(token, callback_id, "Reply with your PIN.")
+
+
+def _pending_wait(conn: sqlite3.Connection, user_id: int) -> sqlite3.Row | None:
+    """The newest outstanding PIN prompt for this user, whichever PIN-bearing
+    action it is parked under."""
+    pin_actions = _pin_actions()
+    placeholders = ",".join("?" * len(pin_actions))
+    return conn.execute(
+        f"""SELECT * FROM notify_actions WHERE user_id=? AND action IN ({placeholders})
+            AND used_at IS NULL AND pin_expires_at > ? ORDER BY id DESC LIMIT 1""",
+        (user_id, *pin_actions, now())).fetchone()
 
 
 def _handle_text(chat: dict[str, Any], sender: dict[str, Any], msg: dict[str, Any]) -> None:
@@ -704,10 +739,7 @@ def _handle_text(chat: dict[str, Any], sender: dict[str, Any], msg: dict[str, An
         if ch is None:
             _reply(token, chat["id"], STRANGER_REPLY)
             return
-        pending = conn.execute(
-            """SELECT * FROM notify_actions WHERE user_id=? AND action='approve'
-               AND used_at IS NULL AND pin_expires_at > ? ORDER BY id DESC LIMIT 1""",
-            (ch["user_id"], now())).fetchone()
+        pending = _pending_wait(conn, ch["user_id"])
         if pending is None:
             _reply(token, chat["id"],
                    "Nothing is waiting for a PIN. Tap Approve on a request first.")

@@ -230,7 +230,69 @@ class TestHumanOnlyControls:
         entry = next(e for e in feed if e["action"] == "repo.agent_policy")
         assert entry["actor_kind"] == "user" and "agent_approval off" in entry["detail"]
 
+    def test_the_owner_sets_auto_approve_and_it_is_audited(self, user, repo):
+        res = user.put(f"/api/repos/{repo['full_name']}/agent-policy",
+                       json={"auto_approve": True})
+        assert res.status_code == 200 and res.json()["auto_approve"] is True
+        feed = user.get(f"/api/repos/{repo['full_name']}/activity").json()["events"]
+        entry = next(e for e in feed if e["action"] == "repo.agent_policy")
+        assert entry["actor_kind"] == "user" and "auto_approve on" in entry["detail"]
 
+    def test_agent_cannot_turn_auto_approve_on(
+            self, user, repo, agent_token, as_agent):
+        """The same reason it cannot clear the approval gate: turning this on
+        would let a token decide its own calls go unasked."""
+        token = agent_token(list(ALL_SCOPES))
+        res = user.put(f"/api/repos/{repo['full_name']}/agent-policy",
+                       json={"auto_approve": True}, headers=as_agent(token))
+        assert res.status_code == 403
+        assert user.get(f"/api/repos/{repo['full_name']}").json()["auto_approve"] is False
+
+    def test_a_non_owner_cannot_turn_auto_approve_on(self, user, repo, second_user):
+        res = second_user.put(f"/api/repos/{repo['full_name']}/agent-policy",
+                              json={"auto_approve": True})
+        assert res.status_code == 403
+        assert user.get(f"/api/repos/{repo['full_name']}").json()["auto_approve"] is False
+
+    def test_auto_approve_is_not_reachable_through_the_general_patch(
+            self, user, repo, agent_token, as_agent):
+        token = agent_token(["repo:write"])
+        res = user.patch(f"/api/repos/{repo['full_name']}",
+                         json={"auto_approve": True}, headers=as_agent(token))
+        assert res.status_code == 200
+        assert user.get(f"/api/repos/{repo['full_name']}").json()["auto_approve"] is False
+
+    def test_the_owner_sets_auto_mode_and_it_is_audited(self, user, repo):
+        res = user.put(f"/api/repos/{repo['full_name']}/agent-policy",
+                       json={"auto_mode": True})
+        assert res.status_code == 200 and res.json()["auto_mode"] is True
+        feed = user.get(f"/api/repos/{repo['full_name']}/activity").json()["events"]
+        entry = next(e for e in feed if e["action"] == "repo.agent_policy")
+        assert entry["actor_kind"] == "user" and "auto_mode on" in entry["detail"]
+
+    def test_agent_cannot_turn_auto_mode_on(
+            self, user, repo, agent_token, as_agent):
+        """The same reason it cannot turn auto_approve on: turning this on
+        would let a token decide every one of its own calls goes unasked."""
+        token = agent_token(list(ALL_SCOPES))
+        res = user.put(f"/api/repos/{repo['full_name']}/agent-policy",
+                       json={"auto_mode": True}, headers=as_agent(token))
+        assert res.status_code == 403
+        assert user.get(f"/api/repos/{repo['full_name']}").json()["auto_mode"] is False
+
+    def test_a_non_owner_cannot_turn_auto_mode_on(self, user, repo, second_user):
+        res = second_user.put(f"/api/repos/{repo['full_name']}/agent-policy",
+                              json={"auto_mode": True})
+        assert res.status_code == 403
+        assert user.get(f"/api/repos/{repo['full_name']}").json()["auto_mode"] is False
+
+    def test_auto_mode_is_not_reachable_through_the_general_patch(
+            self, user, repo, agent_token, as_agent):
+        token = agent_token(["repo:write"])
+        res = user.patch(f"/api/repos/{repo['full_name']}",
+                         json={"auto_mode": True}, headers=as_agent(token))
+        assert res.status_code == 200
+        assert user.get(f"/api/repos/{repo['full_name']}").json()["auto_mode"] is False
 
     def test_agent_cannot_create_a_role(self, user, agent_token, as_agent):
         """A role holds the system prompt and tool policy a run executes under.

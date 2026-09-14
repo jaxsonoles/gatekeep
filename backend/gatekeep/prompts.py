@@ -45,6 +45,40 @@ def open_prompt(conn: sqlite3.Connection, run_id: int, tool_name: str,
     return conn.execute("SELECT * FROM run_prompts WHERE id=?", (cur.lastrowid,)).fetchone()
 
 
+def auto_allow(conn: sqlite3.Connection, run: sqlite3.Row, tool_name: str,
+               tool_input: Any, *, reason: str = "safe-list") -> sqlite3.Row:
+    """Settle a call without asking, the moment it arrives. Nobody decided, so
+    the actor is gatekeep — audited and logged the same as a person's answer
+    would be, so what a run did without asking is still answerable afterwards.
+
+    `reason` distinguishes the two ways a call ends up here: `"safe-list"` is
+    autoapprove.classify recognising this one call; `"auto_mode"` is the repo
+    settling every call. Same event, different wording and a different audit
+    action, so a reviewer can tell which one let a given call through."""
+    text = json.dumps(tool_input, indent=2, ensure_ascii=False, sort_keys=True)
+    if len(text) > MAX_INPUT_CHARS:
+        text = text[:MAX_INPUT_CHARS] + "\n… truncated …"
+    ts = now()
+    cur = conn.execute(
+        """INSERT INTO run_prompts (run_id, tool_name, input, decision, via,
+                                    answered_at, created_at)
+           VALUES (?,?,?,'allow','auto',?,?)""",
+        (run["id"], tool_name[:80], text, ts, ts))
+    action, wording = {
+        "safe-list": ("run.prompt.auto", "matched the safe list, nobody was asked"),
+        "auto_mode": ("run.prompt.auto_mode", "auto mode is on, nobody was asked"),
+    }[reason]
+    conn.execute(
+        "INSERT INTO run_events (run_id, ts, kind, message) VALUES (?,?,?,?)",
+        (run["id"], now(), "prompt",
+         f"{tool_name[:80]}({summary(tool_input)}) allowed automatically — {wording}"))
+    owner_id = conn.execute("SELECT owner_id FROM repos WHERE id=?",
+                            (run["repo_id"],)).fetchone()["owner_id"]
+    audit(conn, Actor(kind="system", id=0, name="gatekeep", user_id=owner_id),
+          action, run["repo_id"], f"run #{run['id']}: {tool_name[:80]}")
+    return conn.execute("SELECT * FROM run_prompts WHERE id=?", (cur.lastrowid,)).fetchone()
+
+
 def summary(tool_input: Any, limit: int = 120) -> str:
     """The one argument worth a glance, the way the run log shows a tool."""
     if isinstance(tool_input, dict):

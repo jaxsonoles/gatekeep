@@ -312,11 +312,21 @@ class TestWhatIsSent:
         assert len(bot.sent()) == before
 
 
+def test_action_prefixes_are_unique():
+    prefixes = [spec.prefix for spec in notify.ACTIONS.values()]
+    assert len(prefixes) == len(set(prefixes))
+
+
 class TestDenyFromThePhone:
     def _request(self, linked, bot, repo, agent, agent_token, as_agent):
         run = _gated_run(linked, repo, agent, agent_token, as_agent)
         notify.deliver()
         return run, bot.last()
+
+    def test_deny_label_and_prefix_come_from_the_table(
+            self, linked, bot, repo, agent, agent_token, as_agent):
+        run, sent = self._request(linked, bot, repo, agent, agent_token, as_agent)
+        assert _tap(bot, sent, "Deny").startswith(f"{notify.ACTIONS['deny'].prefix}:")
 
     def test_deny_is_one_tap(self, linked, bot, repo, agent, agent_token, as_agent):
         run, sent = self._request(linked, bot, repo, agent, agent_token, as_agent)
