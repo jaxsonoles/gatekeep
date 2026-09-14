@@ -275,6 +275,13 @@ When on, it polls for queued runs and, one at a time:
   `--disable-slash-commands`, so it sees none of the MCP servers, plugins or
   skills configured on the host. That is most of the token bill on a long run,
   and it is the reason a card body cannot steer an agent into your mail.
+- **A run can be boxed in.** `GATEKEEP_RUN_SANDBOX=1` runs a same-account
+  run's CLI under bubblewrap: system toolchains read-only, `~/.claude` and the
+  worktree writable, the run's own repository readable, nothing else — no home,
+  no repo store, no database, no other run. Network shared, so the CLI reaches
+  Anthropic and the relay reaches gatekeep. `GATEKEEP_PREVIEW_SANDBOX_RO_BINDS`
+  names toolchains that live under `$HOME`. On without a working bwrap, runs
+  are refused, never run open. Off by default.
 - **A tool the mode does not cover asks you, and only you answer.** The one
   MCP server a run gets is gatekeep's own relay, named as the CLI's
   `--permission-prompt-tool`. It posts the call to gatekeep and waits; the run's

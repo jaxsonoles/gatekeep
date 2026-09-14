@@ -12,7 +12,11 @@ The worker is the loop inside gatekeep that executes queued runs, oldest first, 
 6. runs the repository's verify command, if there is one;
 7. hands the card on by stage, and deletes the worktree.
 
-The whole thing runs with `acceptEdits`: the agent writes files without prompting but cannot reach the genuinely dangerous tools. Nothing from the host comes along. Every run starts with no MCP servers, no plugins and no skills from the machine, so a card cannot steer an agent into your mail, and the token bill stays with the task.
+The whole thing runs with `acceptEdits`: the agent writes files without prompting but cannot reach the genuinely dangerous tools. Nothing from the host comes along.
+
+### The run sandbox
+
+With `GATEKEEP_RUN_SANDBOX=1` on the server, a run on your own account executes inside a bubblewrap box, and the Server page's worker panel says **sandbox on**. Inside it the agent sees the system's toolchains read-only, its checkout writable, this repository's history readable, and its own Claude Code login under `~/.claude`. The rest of your home, the repository store, gatekeep's database and every other run do not exist in there. The network is the machine's, so the agent still reaches Anthropic and the tool prompts still reach you. The run log's first line says **(sandboxed)** when it applied. A tool that lives under your home, such as `uv` or `nvm`, is invisible inside until the server names it in `GATEKEEP_PREVIEW_SANDBOX_RO_BINDS`, the same list previews use; a run that cannot find its tools fails and says so. If the setting is on and bubblewrap is not usable, runs are refused rather than started open. The setup and verify commands run outside the box, as you; a run for another account is not boxed by gatekeep, because it already runs as that account in that account's own home. Every run starts with no MCP servers, no plugins and no skills from the machine, so a card cannot steer an agent into your mail, and the token bill stays with the task.
 
 ### Tool prompts
 

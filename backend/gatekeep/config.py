@@ -122,6 +122,17 @@ VERIFY_TIMEOUT_SECONDS = int(os.environ.get("GATEKEEP_VERIFY_TIMEOUT", "600"))
 # not a reason to reach for bypassPermissions.
 PERMISSION_MODE = os.environ.get("GATEKEEP_PERMISSION_MODE", "acceptEdits")
 
+# Run the CLI of a same-account run inside bubblewrap. Inside: the system's
+# toolchains read-only, this account's ~/.claude and the worktree writable,
+# the CLI itself and the run's own repository readable, and nothing else — no
+# home, no repo store, no database, no other run. Off by default because a
+# toolchain that lives under $HOME (uv, nvm, cargo) is invisible inside until
+# it is named in GATEKEEP_PREVIEW_SANDBOX_RO_BINDS, and a run that cannot
+# find its tools fails loudly. On, and a host without a working bwrap refuses
+# the run rather than running it open. Another account's run is not affected:
+# it already runs as that account, in that account's own home.
+RUN_SANDBOX = os.environ.get("GATEKEEP_RUN_SANDBOX", "") not in ("", "0", "false", "no", "off")
+
 # The permission relay: a tool the permission mode does not cover asks the
 # run's owner instead of being denied on the spot. Off restores the old
 # answer, which is no. How long a question waits counts against the run's

@@ -89,6 +89,9 @@ def state(conn: sqlite3.Connection) -> dict[str, Any]:
         "running_run_ids": running,
         "slots": config.WORKER_SLOTS,
         "queued": queued,
+        # 'on' only when a run would actually get one: the setting and a
+        # working bwrap. 'refusing' is the setting without the binary.
+        "sandbox": ("on" if sandbox_usable() else "refusing") if config.RUN_SANDBOX else "off",
     }
 
 # Stripped before the CLI starts: these would switch it off subscription auth.
@@ -352,6 +355,58 @@ def relay_config(run_id: int, token: str) -> str:
     }}})
 
 
+def sandbox_argv(worktree: Path, git_dir: Path, files: list[Path]) -> list[str]:
+    """The bwrap invocation a same-account run executes under.
+
+    On top of `preview.bwrap_base` (system toolchains read-only, fresh /proc,
+    /dev and /tmp, nothing else from /), a run needs four more things and gets
+    exactly those:
+
+    * a home that is *this* account's path but empty, with `~/.claude` and
+      `~/.claude.json` bound writable — the CLI's login and state — and the
+      CLI itself readable wherever it is installed;
+    * the run's own repository: the bare repo read-only, so git inside the
+      worktree can read history, and its `worktrees/<run>` entry writable,
+      because git keeps the checkout's index and HEAD there;
+    * the worktree, writable, at its own absolute path, as the cwd;
+    * the files beside the worktree the CLI is started with (the role's
+      instructions, the relay config), each read-only on its own.
+
+    The network is the host's, as a preview's is: the CLI reaches Anthropic
+    and the relay reaches gatekeep over loopback. What is missing is the
+    point — the rest of the home, the repo store, the database, other runs.
+    """
+    from . import preview  # preview imports BANNED_ENV from here; not at the top
+
+    home = os.environ.get("HOME") or str(Path.home())
+    argv = preview.bwrap_base() + [
+        "--tmpfs", home, "--setenv", "HOME", home,
+        "--bind-try", f"{home}/.claude", f"{home}/.claude",
+        "--bind-try", f"{home}/.claude.json", f"{home}/.claude.json",
+        "--ro-bind-try", f"{home}/.local/bin", f"{home}/.local/bin",
+        "--ro-bind-try", f"{home}/.local/share/claude", f"{home}/.local/share/claude",
+    ]
+    binary = shutil.which(config.AGENT_CLI, path=agent_env().get("PATH"))
+    if binary:
+        real = os.path.realpath(binary)
+        for p in {binary, real}:
+            argv += ["--ro-bind-try", p, p]
+    argv += ["--ro-bind", str(git_dir), str(git_dir)]
+    entry = git_dir / "worktrees" / worktree.name
+    if entry.is_dir():
+        argv += ["--bind", str(entry), str(entry)]
+    argv += ["--bind", str(worktree), str(worktree), "--chdir", str(worktree)]
+    for f in files:
+        if f is not None:
+            argv += ["--ro-bind-try", str(f), str(f)]
+    return argv + [*preview.BWRAP_NAMESPACES, "--"]
+
+
+def sandbox_usable() -> bool:
+    from . import preview
+    return preview.sandbox_available()
+
+
 def build_command(task: str, policy: dict[str, Any],
                   prompt_file: Path | None = None,
                   mcp_config: Path | None = None) -> list[str]:
@@ -435,7 +490,8 @@ _IDLE = object()          # the queue had nothing this tick, which is not EOF
 def run_cli(run_id: int, worktree: Path, task: str, policy: dict[str, Any],
             prompt_file: Path | None = None,
             account: HostAccount | None = None,
-            mcp_config: Path | None = None) -> tuple[int, str, dict[str, Any]]:
+            mcp_config: Path | None = None,
+            sandbox: list[str] | None = None) -> tuple[int, str, dict[str, Any]]:
     """Drive the CLI, streaming its output into run_events.
 
     Returns (exit_code, summary, stats).
@@ -463,12 +519,14 @@ def run_cli(run_id: int, worktree: Path, task: str, policy: dict[str, Any],
         bits.append(f"--max-budget-usd {policy['max_budget_usd']}")
     if account is not None:
         bits.append(f"(as {account.name})")
+    if sandbox:
+        bits.append("(sandboxed)")
     log_event(run_id, "system", f"$ {config.AGENT_CLI} -p … " + " ".join(bits))
 
     try:
         if account is None:
             proc = subprocess.Popen(
-                cmd, cwd=str(worktree), env=agent_env(),
+                (sandbox or []) + cmd, cwd=str(worktree), env=agent_env(),
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                 errors="replace", bufsize=1, start_new_session=True)
         else:
@@ -1157,8 +1215,23 @@ def _execute(run: sqlite3.Row) -> None:
                 land_card(run_id, run["card_id"], branch, "backlog")
                 return
 
+        sandbox: list[str] | None = None
+        if away is None and config.RUN_SANDBOX:
+            if not sandbox_usable():
+                # Refused, never run open: the setting says sandboxed, and a
+                # run that quietly was not is the wrong kind of surprise.
+                note = "the run sandbox is on but bwrap is not usable on this host"
+                log_event(run_id, "error", note)
+                _finish(run_id, "failed", note, None, "error")
+                land_card(run_id, run["card_id"], branch, "backlog")
+                return
+            sandbox = sandbox_argv(worktree, git_dir, [prompt_file, relay_file])
+            log_event(run_id, "system",
+                      "sandboxed: the worktree and ~/.claude are writable, the "
+                      "toolchains and this repository readable, nothing else exists")
+
         code, summary, stats = run_cli(run_id, workdir, run["task"], policy,
-                                       prompt_file, away, relay_file)
+                                       prompt_file, away, relay_file, sandbox)
         if away is not None:
             size = homecopy.bring_back(away, copy_name, base_sha, worktree)
             if size:
