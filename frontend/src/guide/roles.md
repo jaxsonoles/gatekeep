@@ -40,6 +40,8 @@ Creating or editing a role needs a signed-in person, for the same reason minting
 
 **Import** on the Roles page takes a Claude Code subagent file, pasted whole, from `~/.claude/agents` or a project's `.claude/agents`, and makes a role of it. It arrives able to commit nothing and pre-approving nothing, because the file never said what gatekeep should let it write and gatekeep does not guess. Read it, then widen it yourself.
 
+**Download** on any role's page, yours or a shared one, saves it as that same kind of file, so a role moves between installs by hand: download here, paste into Import there. What arrives is closed the way every import is.
+
 ### Sharing and copying
 
 **Community Tools** on a role's page publishes it for the other accounts here. What they take is a copy, in their own library, and your later edits do not reach it. A copy arrives closed the same way an import does: it commits nothing and its pre-approved list is dropped, whatever the original said, because that list decides what a run never stops to ask about and the author should not decide that for you. **Copy to my roles** on a shared role does the same in the other direction.

@@ -98,6 +98,14 @@ WORKER_POLL_SECONDS = float(os.environ.get("GATEKEEP_WORKER_POLL", "3"))
 # Where run worktrees are built. Disposable — removed after every run.
 WORK_DIR = Path(os.environ.get("GATEKEEP_WORK_DIR", DATA_DIR / "work")).resolve()
 
+# Where each run's raw stream-json is kept, gzipped, one file per run. The run
+# log is a reduction of this; this is what a person debugs a run with. Capped
+# per run so a tool that prints a filesystem cannot fill the disk.
+TRANSCRIPT_DIR = Path(os.environ.get("GATEKEEP_TRANSCRIPT_DIR",
+                                     DATA_DIR / "transcripts")).resolve()
+TRANSCRIPT_MAX_BYTES = int(os.environ.get("GATEKEEP_TRANSCRIPT_MAX_BYTES",
+                                          str(32 * 1024 * 1024)))
+
 AGENT_CLI = os.environ.get("GATEKEEP_AGENT_CLI", "claude")
 RUN_TIMEOUT_SECONDS = int(os.environ.get("GATEKEEP_RUN_TIMEOUT", "1800"))
 
@@ -259,6 +267,7 @@ def host_is_loopback(host: str | None = None) -> bool:
 def ensure_dirs() -> None:
     REPOS_DIR.mkdir(parents=True, exist_ok=True)
     WORK_DIR.mkdir(parents=True, exist_ok=True)
+    TRANSCRIPT_DIR.mkdir(parents=True, exist_ok=True)
     PREVIEW_DIR.mkdir(parents=True, exist_ok=True)
     CHAT_DIR.mkdir(parents=True, exist_ok=True)
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)

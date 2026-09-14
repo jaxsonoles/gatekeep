@@ -55,6 +55,10 @@ function SharedRole({ role }: { role: AgentRole }) {
         </div>
         <span className="grow" />
         <ScopeBadge scope={role.write_scope} />
+        <a className="btn" href={`/api/roles/${role.id}/export`} download={`${role.slug}.md`}
+          title="The role as a file, in the format Import reads">
+          <Icon name="copy" size={13} /> Download
+        </a>
         <button className="btn primary" onClick={adopt} disabled={busy}>
           {busy ? <Spinner /> : <><Icon name="copy" size={13} /> Copy to my roles</>}
         </button>
@@ -146,6 +150,10 @@ function RoleEditor({ role, onSaved }: { role: AgentRole; onSaved: () => void })
         </div>
         <span className="grow" />
         <ScopeBadge scope={draft.write_scope} />
+        <a className="btn" href={`/api/roles/${role.id}/export`} download={`${role.slug}.md`}
+          title="The role as a file, in the format Import reads">
+          <Icon name="copy" size={13} /> Download
+        </a>
         <button className="btn primary" disabled={busy || !dirty} onClick={save}>
           {busy ? <Spinner /> : saved && !dirty ? 'Saved' : 'Save'}
         </button>

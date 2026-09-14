@@ -691,3 +691,173 @@ class TestSpendRollsUp:
     def test_the_spend_table_has_a_day_window(self, user):
         spend = user.get("/api/claude/inspect").json()["spend"]
         assert set(spend) == {"day", "week", "month", "all"}
+
+
+class TestTheTranscriptIsKept:
+    """The run log is a reduction. The question afterwards is always what the
+    agent saw, and that was in a tool result the log threw away."""
+
+    def _tooling_cli(self, tmp_path, monkeypatch):
+        return _cli(tmp_path, monkeypatch,
+                    "echo '{\"type\":\"system\",\"subtype\":\"init\",\"model\":\"m\","
+                    "\"tools\":[\"Read\",\"Write\"]}'\n"
+                    "echo '{\"type\":\"assistant\",\"message\":{\"content\":"
+                    "[{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"Read\","
+                    "\"input\":{\"file_path\":\"README.md\"}}]}}'\n"
+                    "echo '{\"type\":\"user\",\"message\":{\"content\":"
+                    "[{\"type\":\"tool_result\",\"tool_use_id\":\"t1\","
+                    "\"content\":\"# hello from the readme\"}]}}'\n"
+                    "printf 'x\\n' > OUT.md\n"
+                    "echo '{\"type\":\"result\",\"result\":\"done\",\"num_turns\":1}'\n",
+                    "tooling")
+
+    def test_tool_calls_come_back_paired_with_their_results(
+            self, user, repo, agent, tmp_path, monkeypatch):
+        self._tooling_cli(tmp_path, monkeypatch)
+        issue = open_issue(user, repo, "read something")
+        run = send(user, repo, issue["card_number"], "implement", agent).json()["run"]
+        drain()
+        detail = user.get(f"/api/runs/{run['id']}").json()["run"]
+        assert detail["transcript_path"]
+        assert (config.TRANSCRIPT_DIR / detail["transcript_path"]).is_file()
+
+        got = user.get(f"/api/runs/{run['id']}/transcript").json()
+        assert got["tool_calls"] == 1 and not got["truncated"]
+        call = next(e for e in got["entries"] if e["kind"] == "tool")
+        assert call["name"] == "Read" and "README.md" in call["input"]
+        assert call["result"] == "# hello from the readme"
+        assert got["entries"][0]["kind"] == "system"
+        assert got["entries"][-1]["kind"] == "result"
+
+    def test_it_is_a_persons_to_read_and_only_the_owners(
+            self, user, repo, agent, agent_token, as_agent, second_user, coder_cli):
+        issue = open_issue(user, repo, "private reading")
+        run = send(user, repo, issue["card_number"], "implement", agent).json()["run"]
+        drain()
+        token = agent_token(list(ALL_SCOPES))
+        assert user.get(f"/api/runs/{run['id']}/transcript",
+                        headers=as_agent(token)).status_code == 403
+        assert second_user.get(f"/api/runs/{run['id']}/transcript").status_code == 404
+        assert user.get(f"/api/runs/{run['id']}/transcript").status_code == 200
+
+    def test_a_run_from_before_has_none_and_says_so(self, user, repo, agent, coder_cli):
+        issue = open_issue(user, repo, "old run")
+        run = send(user, repo, issue["card_number"], "implement", agent).json()["run"]
+        drain()
+        with cursor() as conn:
+            conn.execute("UPDATE agent_runs SET transcript_path='' WHERE id=?", (run["id"],))
+        assert user.get(f"/api/runs/{run['id']}/transcript").status_code == 404
+
+    def test_a_chatty_run_is_cut_at_the_cap_not_the_disk(
+            self, user, repo, agent, tmp_path, monkeypatch):
+        monkeypatch.setattr(config, "TRANSCRIPT_MAX_BYTES", 4000)
+        _cli(tmp_path, monkeypatch,
+             "for i in $(seq 1 60); do\n"
+             "  echo '{\"type\":\"assistant\",\"message\":{\"content\":"
+             "[{\"type\":\"text\",\"text\":\"'$(printf 'y%.0s' $(seq 1 100))'\"}]}}'\n"
+             "done\n"
+             "echo '{\"type\":\"result\",\"result\":\"ok\"}'\n", "chatty")
+        issue = open_issue(user, repo, "talks a lot")
+        run = send(user, repo, issue["card_number"], "implement", agent).json()["run"]
+        drain()
+        detail = user.get(f"/api/runs/{run['id']}").json()
+        got = user.get(f"/api/runs/{run['id']}/transcript").json()
+        assert got["truncated"]
+        assert 0 < len(got["entries"]) < 60
+        assert any("transcript cut" in e["message"] for e in detail["events"])
+
+
+class TestRunAgain:
+    def test_it_sends_the_card_to_the_same_stage_on_the_same_branch(
+            self, user, repo, agent, coder_cli):
+        issue = open_issue(user, repo, "twice")
+        first = send(user, repo, issue["card_number"], "implement", agent).json()["run"]
+        drain()
+        res = user.post(f"/api/runs/{first['id']}/again")
+        assert res.status_code == 201, res.text
+        second = res.json()["run"]
+        assert second["id"] != first["id"]
+        assert second["card_id"] == first["card_id"]
+        assert second["stage"] == "implement" and second["branch"] == first["branch"]
+        assert second["status"] == "queued", "a person pressed it, so it is the approval"
+        events = user.get(f"/api/runs/{first['id']}").json()["events"]
+        assert any(f"as run #{second['id']}" in e["message"] for e in events)
+
+    def test_a_stopped_run_continues_from_its_branch(
+            self, user, repo, agent, coder_cli):
+        issue = open_issue(user, repo, "stopped")
+        first = send(user, repo, issue["card_number"], "implement", agent).json()["run"]
+        drain()
+        with cursor() as conn:
+            conn.execute("UPDATE agent_runs SET status='cancelled' WHERE id=?", (first["id"],))
+        second = user.post(f"/api/runs/{first['id']}/again").json()["run"]
+        assert second["branch"] == first["branch"]
+
+    def test_a_run_still_going_cannot_be_sent_again(self, user, repo, agent):
+        issue = open_issue(user, repo, "in flight")
+        run = send(user, repo, issue["card_number"], "implement", agent).json()["run"]
+        assert user.post(f"/api/runs/{run['id']}/again").status_code == 409
+
+    def test_it_is_human_only(self, user, repo, agent, agent_token, as_agent, coder_cli):
+        issue = open_issue(user, repo, "not yours to press")
+        run = send(user, repo, issue["card_number"], "implement", agent).json()["run"]
+        drain()
+        token = agent_token(list(ALL_SCOPES))
+        assert user.post(f"/api/runs/{run['id']}/again",
+                         headers=as_agent(token)).status_code == 403
+
+
+class TestCompareWithThePreviousRun:
+    def test_the_run_names_the_last_one_that_landed_a_commit(
+            self, user, repo, agent, coder_cli, tmp_path, monkeypatch):
+        issue = open_issue(user, repo, "two commits")
+        first = send(user, repo, issue["card_number"], "implement", agent).json()["run"]
+        drain()
+        assert user.get(f"/api/runs/{first['id']}").json()["previous"] is None
+        # A second pass that changes something new; the same file again would
+        # be no commit, and a run with no commit has nothing to compare.
+        _cli(tmp_path, monkeypatch,
+             "printf 'more\\n' > src/second.py\n"
+             "echo '{\"type\":\"result\",\"result\":\"Added more.\"}'\n", "coder2")
+        second = user.post(f"/api/runs/{first['id']}/again").json()["run"]
+        drain()
+        got = user.get(f"/api/runs/{second['id']}").json()
+        assert got["previous"]["id"] == first["id"]
+        assert got["previous"]["commit_sha"]
+        compare = user.get(
+            f"/api/repos/{repo['full_name']}/compare"
+            f"?base={got['previous']['commit_sha']}&head={got['run']['commit_sha']}")
+        assert compare.status_code == 200
+
+
+class TestRoleExport:
+    def test_a_role_downloads_as_the_file_import_reads(self, user):
+        roles = user.get("/api/roles").json()["roles"]
+        review = next(r for r in roles if r["slug"] == "review")
+        res = user.get(f"/api/roles/{review['id']}/export")
+        assert res.status_code == 200
+        assert res.headers["content-disposition"].endswith('"review.md"')
+        text = res.text
+        assert text.startswith("---\nname: ")
+        assert "gatekeep-write-scope: none" in text
+
+        back = user.post("/api/roles/import", json={"text": text, "slug": "review-copy"})
+        assert back.status_code == 201, back.text
+        copy = back.json()
+        assert copy["system_prompt"] == review["system_prompt"]
+        assert copy["disallowed_tools"] == review["disallowed_tools"]
+        assert copy["max_budget_usd"] == review["max_budget_usd"]
+        # The database outlives this test, and the seeding tests expect a
+        # library of built-ins only.
+        assert user.delete(f"/api/roles/{copy['id']}").status_code == 204
+
+    def test_export_is_human_only(self, user, agent_token, as_agent):
+        roles = user.get("/api/roles").json()["roles"]
+        token = agent_token(list(ALL_SCOPES))
+        assert user.get(f"/api/roles/{roles[0]['id']}/export",
+                        headers=as_agent(token)).status_code == 403
+
+    def test_an_unshared_role_of_someone_else_does_not_exist(self, user, second_user):
+        roles = user.get("/api/roles").json()["roles"]
+        mine = next(r for r in roles if r["slug"] == "spec")
+        assert second_user.get(f"/api/roles/{mine['id']}/export").status_code == 404

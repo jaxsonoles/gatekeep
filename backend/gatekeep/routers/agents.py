@@ -12,7 +12,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field, field_validator
 
-from .. import community, notify, runs
+from .. import community, config, notify, pipeline, runs, transcript
 from .. import roles as rolelib
 from ..auth import (ALL_SCOPES, Actor, audit, current_actor, mint_token,
                     require_human)
@@ -485,7 +485,81 @@ def get_run(run_id: int, actor: Actor = Depends(current_actor),
     events = conn.execute(
         "SELECT * FROM run_events WHERE run_id=? AND id > ? ORDER BY id",
         (run_id, after)).fetchall()
-    return {"run": dict(run), "events": [dict(e) for e in events]}
+    # The newest earlier run on the same card that landed a commit: what this
+    # run's work can be diffed against, beyond the default branch.
+    previous = None
+    if run["card_id"] and run["commit_sha"]:
+        previous = conn.execute(
+            """SELECT id, commit_sha FROM agent_runs
+               WHERE card_id=? AND id<? AND commit_sha != ''
+               ORDER BY id DESC LIMIT 1""", (run["card_id"], run_id)).fetchone()
+    return {"run": dict(run), "events": [dict(e) for e in events],
+            "previous": dict(previous) if previous else None}
+
+
+@router.get("/runs/{run_id}/transcript")
+def get_transcript(run_id: int, actor: Actor = Depends(require_human),
+                   conn: sqlite3.Connection = Depends(get_db, scope="function"),
+                   offset: int = Query(default=0, ge=0),
+                   limit: int = Query(default=200, ge=1, le=500)):
+    """The raw stream, reduced to tool calls with their results.
+
+    A person's, not a token's: a transcript carries the contents of every
+    file the agent read, which is more than any scope was meant to hand out.
+    """
+    run = _own_run(conn, actor, run_id)
+    if not run["transcript_path"]:
+        raise HTTPException(status_code=404, detail="no transcript was kept for this run")
+    path = config.TRANSCRIPT_DIR / run["transcript_path"]
+    if path.parent != config.TRANSCRIPT_DIR or not path.is_file():
+        raise HTTPException(status_code=404, detail="the transcript file is gone")
+    try:
+        items, truncated = transcript.entries(path)
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"could not read it: {exc}") from exc
+    return {"entries": items[offset:offset + limit], "total": len(items),
+            "offset": offset, "truncated": truncated,
+            "tool_calls": sum(1 for e in items if e["kind"] == "tool")}
+
+
+@router.post("/runs/{run_id}/again", status_code=201)
+def run_again(run_id: int, actor: Actor = Depends(require_human),
+              conn: sqlite3.Connection = Depends(get_db, scope="function")):
+    """Send the run's card to the same stage with the same agent, now.
+
+    The same act as pressing the stage button: a new run, the card's current
+    task with everything posted since, the agent's policy as it stands today.
+    A stopped run's branch is kept, so this is also how one is continued.
+    Human-only because it spends, like every dispatch a person makes.
+    """
+    run = _own_run(conn, actor, run_id)
+    if run["status"] not in TERMINAL:
+        raise HTTPException(status_code=409, detail="the run is still in flight")
+    if not run["card_id"]:
+        raise HTTPException(status_code=400,
+                            detail="this run was not opened from a card, so there "
+                                   "is nothing to send again")
+    card = conn.execute("SELECT * FROM cards WHERE id=?", (run["card_id"],)).fetchone()
+    if card is None:
+        raise HTTPException(status_code=404, detail="the card is gone")
+    repo = conn.execute(
+        """SELECT r.*, u.username AS owner_name FROM repos r
+           JOIN boards b ON b.repo_id = r.id
+           JOIN users u ON u.id = r.owner_id WHERE b.id=?""",
+        (card["board_id"],)).fetchone()
+    board = conn.execute("SELECT * FROM boards WHERE id=?",
+                         (card["board_id"],)).fetchone()
+    if repo is None or board is None or repo["owner_id"] != actor.user_id:
+        raise HTTPException(status_code=404, detail="run not found")
+    try:
+        new = pipeline.dispatch_stage(conn, repo, board, card, run["stage"] or "",
+                                      actor, run["agent_id"], run["branch"])
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    conn.execute(
+        "INSERT INTO run_events (run_id, ts, kind, message) VALUES (?,?,?,?)",
+        (run_id, now(), "system", f"sent again by {actor.name} as run #{new['id']}"))
+    return {"run": dict(new)}
 
 
 @router.post("/runs/{run_id}/events", status_code=201)

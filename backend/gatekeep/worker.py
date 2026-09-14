@@ -43,7 +43,7 @@ from pathlib import Path
 from typing import Any
 
 from . import (claudecode, config, gitcmd, homecopy, hostaccount, notify, pipeline,
-               roles)
+               roles, transcript)
 from .auth import Actor, audit
 from .db import cursor, now, set_setting, setting
 from .hostaccount import AccountError, HostAccount
@@ -452,6 +452,7 @@ def run_cli(run_id: int, worktree: Path, task: str, policy: dict[str, Any],
     budget = policy.get("max_turns") or 0
     deadline = time.time() + timeout
     checked_at = 0.0
+    kept = transcript.Writer(run_id)
 
     def stop(code: int, message: str) -> tuple[int, str, dict[str, Any]]:
         _kill_group(proc)
@@ -469,6 +470,7 @@ def run_cli(run_id: int, worktree: Path, task: str, policy: dict[str, Any],
             if line is not _IDLE:
                 line = line.strip()
                 if line:
+                    kept.write(line)
                     found = summarize_line(line)
                     if found:
                         log_event(run_id, found[0], found[1])
@@ -504,6 +506,9 @@ def run_cli(run_id: int, worktree: Path, task: str, policy: dict[str, Any],
         _kill_group(proc)
         log_event(run_id, "error", f"worker error: {exc}")
         return 1, str(exc), stats
+    finally:
+        kept.close()
+        _record_transcript(run_id, kept)
 
     if budget and turns > budget:
         return stop(EXIT_TURNS, f"stopped at the {budget}-turn budget")
@@ -867,6 +872,19 @@ def _last_run(conn: sqlite3.Connection, card_id: int,
 def _needs_eyes(run_id: int, note: str = "") -> None:
     with cursor() as conn:
         notify.emit(conn, "review", run_id, note)
+
+
+def _record_transcript(run_id: int, kept: transcript.Writer) -> None:
+    if kept.failed:
+        log_event(run_id, "error", f"transcript not kept: {kept.failed}")
+    if not kept.kept:
+        return
+    with cursor() as conn:
+        conn.execute("UPDATE agent_runs SET transcript_path=? WHERE id=?",
+                     (kept.path.name, run_id))
+    if kept.truncated:
+        log_event(run_id, "system",
+                  f"transcript cut at {config.TRANSCRIPT_MAX_BYTES} bytes")
 
 
 def _record_commit(run_id: int, sha: str | None) -> None:

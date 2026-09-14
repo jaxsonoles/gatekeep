@@ -439,6 +439,24 @@ export interface Run {
   cache_write_tokens: number | null
   /** The commit the run landed on its branch; '' when it left none. */
   commit_sha: string
+  /** The raw stream, kept on the server; '' for a run from before, or one
+   *  whose transcript could not be written. */
+  transcript_path: string
+  card_id: number | null
+}
+
+/** One step of a transcript: what the agent said, or a tool call paired with
+ *  what it got back. `result` is null when the stream ended before it came. */
+export interface TranscriptEntry {
+  kind: 'system' | 'text' | 'tool' | 'result'
+  model?: string; tools?: string[]
+  text?: string
+  name?: string; input?: string; result?: string | null; is_error?: boolean
+  cost_usd?: number | null; num_turns?: number | null
+}
+export interface Transcript {
+  entries: TranscriptEntry[]; total: number; offset: number
+  truncated: boolean; tool_calls: number
 }
 
 /** What a list of runs cost together: `priced` is how many of `runs` reported

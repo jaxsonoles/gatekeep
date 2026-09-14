@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
-import { Link, useParams } from 'react-router-dom'
-import { api, Commit, DiffFile, DiffStats, Repo, Run, RunEvent } from '../lib/api'
+import { Link, useNavigate, useParams } from 'react-router-dom'
+import { api, Commit, DiffFile, DiffStats, Repo, Run, RunEvent, Transcript, TranscriptEntry } from '../lib/api'
 import { usePinGate } from '../lib/pin'
 import { useAsync } from '../lib/useAsync'
 import { fullDate, timeAgo } from '../lib/format'
@@ -9,15 +9,17 @@ import { Alert, Avatar, Empty, Icon, Loading, RunBadge, VerifyBadge } from '../c
 import { StageBadge } from '../components/Pipeline'
 
 type Compare = { files: DiffFile[]; stats: DiffStats; commits: Commit[] }
+type Previous = { id: number; commit_sha: string } | null
+type RunPage = { run: Run; events: RunEvent[]; previous?: Previous }
 
 export function RunDetailPage() {
   const { runId } = useParams()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const { withPin } = usePinGate()
+  const navigate = useNavigate()
 
-  const data = useAsync(
-    () => api.get<{ run: Run; events: RunEvent[] }>(`/api/runs/${runId}`), [runId])
+  const data = useAsync(() => api.get<RunPage>(`/api/runs/${runId}`), [runId])
 
   const run = data.data?.run
   const slug = run?.repo_owner && run?.repo_name ? `${run.repo_owner}/${run.repo_name}` : null
@@ -36,6 +38,18 @@ export function RunDetailPage() {
         `&head=${encodeURIComponent(run!.branch)}`)
       : Promise.resolve(null)),
     [landed, base, run?.branch])
+
+  // The same act as pressing the stage button again: a new run on the same
+  // card, stage and branch, so a stopped run is continued the same way.
+  async function again() {
+    setBusy(true); setError(null)
+    try {
+      const made = await api.post<{ run: Run }>(`/api/runs/${runId}/again`)
+      navigate(`/runs/${made.run.id}`)
+    }
+    catch (e: any) { setError(e.message) }
+    finally { setBusy(false) }
+  }
 
   async function act(path: string) {
     setBusy(true); setError(null)
@@ -67,8 +81,7 @@ export function RunDetailPage() {
     if (!live) return
     const id = setInterval(async () => {
       try {
-        const next = await api.get<{ run: Run; events: RunEvent[] }>(
-          `/api/runs/${runId}?after=${lastId}`)
+        const next = await api.get<RunPage>(`/api/runs/${runId}?after=${lastId}`)
         // Filtered on id as well as asked for by id: a backend from before
         // the cursor answers with the whole log, and must not double it.
         data.setData((prev) => {
@@ -84,10 +97,14 @@ export function RunDetailPage() {
   if (data.loading && !data.data) return <Loading />
   if (data.error || !data.data || !run) return <Alert>{data.error ?? 'Run not found'}</Alert>
   const { events } = data.data
+  const previous = data.data.previous ?? null
 
   // A short one-line task is fully said by the heading; only show it again
   // verbatim when there is more to it than the heading fits.
-  const title = run.task.split('\n')[0]
+  // A task from a card opens with a "# Ticket" envelope; the card line under
+  // it is the heading a person wants.
+  const lines = run.task.split('\n').filter((l) => l.trim())
+  const title = lines[0]?.trim() === '# Ticket' ? (lines[1] ?? lines[0]) : lines[0] ?? ''
   const hasBody = run.task.includes('\n') || run.task.length > 140
 
   return (
@@ -126,6 +143,12 @@ export function RunDetailPage() {
           {live && run.status !== 'awaiting_approval' && (
             <button className="btn danger" disabled={busy} onClick={() => act('deny')}>
               <Icon name="x" size={13} /> Stop run
+            </button>
+          )}
+          {!live && run.card_id != null && (
+            <button className="btn" disabled={busy} onClick={again}
+              title="A new run on the same card, stage and branch, with everything posted since">
+              <Icon name="run" size={13} /> {run.status === 'cancelled' ? 'Continue' : 'Run again'}
             </button>
           )}
           {landed && (
@@ -262,6 +285,10 @@ export function RunDetailPage() {
             )}
           </div>
 
+          {!live && run.transcript_path && slug && (
+            <TranscriptPanel runId={run.id} />
+          )}
+
           {landed && diff.data && diff.data.files.length > 0 && (
             <div>
               <div className="section-head" style={{ marginBottom: 10 }}>
@@ -270,6 +297,10 @@ export function RunDetailPage() {
               </div>
               <DiffView files={diff.data.files} />
             </div>
+          )}
+
+          {previous && run.commit_sha && slug && (
+            <SincePrevious slug={slug} previous={previous} head={run.commit_sha} />
           )}
         </div>
 
@@ -358,6 +389,120 @@ export function RunDetailPage() {
 
 
 /** Token counts run to six figures; the exact number is never the point. */
+/** What this run changed on top of the last run that landed on the same
+ *  card: the second pass, not the whole branch again. */
+function SincePrevious({ slug, previous, head }: {
+  slug: string; previous: { id: number; commit_sha: string }; head: string
+}) {
+  const [open, setOpen] = useState(false)
+  const diff = useAsync(
+    () => (open
+      ? api.get<Compare>(`/api/repos/${slug}/compare?base=${previous.commit_sha}&head=${head}`)
+      : Promise.resolve(null)),
+    [open, slug, previous.commit_sha, head])
+  return (
+    <div>
+      <div className="section-head" style={{ marginBottom: 10 }}>
+        <span className="h2">Since run <Link to={`/runs/${previous.id}`}>#{previous.id}</Link></span>
+        {diff.data && <DiffSummary stats={diff.data.stats} />}
+        <span className="grow" />
+        <button className="btn ghost sm" onClick={() => setOpen((o) => !o)}>
+          {open ? 'Hide' : 'Show what this run added'}
+        </button>
+      </div>
+      {open && diff.loading && <Loading label="Comparing" />}
+      {open && diff.error && <Alert>{diff.error}</Alert>}
+      {open && diff.data && (diff.data.files.length === 0
+        ? <Empty title="Nothing changed since that run" />
+        : <DiffView files={diff.data.files} />)}
+    </div>
+  )
+}
+
+/** The raw stream, reduced to tool calls with what they got back. Loaded on
+ *  request: it is the biggest thing about a run, and most visits never need it. */
+function TranscriptPanel({ runId }: { runId: number }) {
+  const [open, setOpen] = useState(false)
+  const data = useAsync(
+    () => (open ? api.get<Transcript>(`/api/runs/${runId}/transcript?limit=500`)
+                : Promise.resolve(null)),
+    [open, runId])
+  return (
+    <div className="panel">
+      <div className="panel-head">
+        <span className="h2">Transcript</span>
+        {data.data && (
+          <span className="tiny faint">
+            {data.data.tool_calls} tool call{data.data.tool_calls === 1 ? '' : 's'}
+            {data.data.truncated && ' · cut at the size cap'}
+            {data.data.total > data.data.entries.length && ` · first ${data.data.entries.length} of ${data.data.total}`}
+          </span>
+        )}
+        <span className="grow" />
+        <button className="btn ghost sm" onClick={() => setOpen((o) => !o)}>
+          {open ? 'Hide' : 'Show'}
+        </button>
+      </div>
+      {open && data.loading && <Loading label="Reading the transcript" />}
+      {open && data.error && <div className="panel-body"><Alert>{data.error}</Alert></div>}
+      {open && data.data && (
+        <div className="itemlist">
+          {data.data.entries.map((e, i) => <TranscriptRow key={i} entry={e} />)}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function TranscriptRow({ entry }: { entry: TranscriptEntry }) {
+  const [open, setOpen] = useState(false)
+  if (entry.kind === 'system') {
+    return (
+      <div className="itemrow tiny faint" style={{ padding: '6px 14px' }}>
+        session started{entry.model ? ` · ${entry.model}` : ''} · {entry.tools?.length ?? 0} tools
+      </div>
+    )
+  }
+  if (entry.kind === 'text') {
+    return (
+      <div className="itemrow" style={{ padding: '8px 14px' }}>
+        <span className="rail-label" style={{ width: 60, flex: 'none' }}>said</span>
+        <pre className="tiny" style={{ margin: 0, whiteSpace: 'pre-wrap' }}>{entry.text}</pre>
+      </div>
+    )
+  }
+  if (entry.kind === 'result') {
+    return (
+      <div className="itemrow" style={{ padding: '8px 14px' }}>
+        <span className="rail-label" style={{ width: 60, flex: 'none' }}>result</span>
+        <pre className="tiny" style={{ margin: 0, whiteSpace: 'pre-wrap' }}>{entry.text}</pre>
+      </div>
+    )
+  }
+  const first = (entry.input ?? '').split('\n').find((l) => l.includes(':')) ?? ''
+  return (
+    <div className="itemrow" style={{ padding: '8px 14px', alignItems: 'flex-start' }}>
+      <span className="rail-label" style={{ width: 60, flex: 'none' }}>tool</span>
+      <div className="grow" style={{ minWidth: 0 }}>
+        <button className="btn ghost sm mono" onClick={() => setOpen((o) => !o)}
+          style={{ padding: '0 4px' }}>
+          {open ? '▾' : '▸'} {entry.name}
+          <span className="faint"> {first.trim().slice(0, 100)}</span>
+          {entry.is_error && <span className="badge amber" style={{ marginLeft: 6 }}>error</span>}
+        </button>
+        {open && (
+          <div className="stack" style={{ gap: 6, marginTop: 6 }}>
+            <pre className="codeblock tiny" style={{ margin: 0 }}>{entry.input}</pre>
+            <pre className="codeblock tiny" style={{ margin: 0 }}>
+              {entry.result == null ? '(no result came back)' : entry.result || '(empty)'}
+            </pre>
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+
 function tokens(n: number): string {
   return n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n)
 }
