@@ -598,6 +598,29 @@ class TestTheWorkerCanAlwaysStop:
         detail = user.get(f"/api/runs/{run['id']}").json()["run"]
         assert detail["exit_code"] == worker.EXIT_CANCELLED
 
+    def test_a_stopped_run_frees_the_repository_for_the_next(
+            self, user, repo, agent, tmp_path, monkeypatch):
+        """claim_next skips a repository with a run going, so a stop that
+        left the row at 'running' would park every card behind it."""
+        self._stub(tmp_path, monkeypatch, "sleep 60\n", "long-agent")
+        monkeypatch.setattr(config, "RUN_TIMEOUT_SECONDS", 120)
+        first = self._run(user, repo, agent)
+        second = self._run(user, repo, agent)
+        claimed = worker.claim_next()
+        assert claimed["id"] == first["id"]
+        assert worker.claim_next() is None, "two runs in one repository"
+
+        def press_stop():
+            time.sleep(1.5)
+            user.post(f"/api/runs/{first['id']}/deny")
+
+        threading.Thread(target=press_stop, daemon=True).start()
+        worker.execute(claimed)
+        detail = user.get(f"/api/runs/{first['id']}").json()["run"]
+        assert detail["status"] == "cancelled"
+        following = worker.claim_next()
+        assert following is not None and following["id"] == second["id"]
+
     def test_the_turn_budget_stops_a_rambling_run(
             self, user, repo, agent, tmp_path, monkeypatch):
         """There is no --max-turns in the CLI, so the worker counts turns

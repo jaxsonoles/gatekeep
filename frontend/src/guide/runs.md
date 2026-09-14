@@ -49,7 +49,7 @@ A run's page has:
 | succeeded | The agent finished and the commit, if any, landed on the branch. |
 | failed | It errored, timed out, was stopped, or the verify command rejected it. |
 
-**Stop run** ends a queued or running run. The kill reaches the whole process group, so a stuck run always stops. What it had done is committed to the branch, and **Continue** on the stopped run opens a new one on that branch. Default limits: 30 minutes per run, and $5 for a run whose role sets no budget.
+**Stop run** ends a queued or running run. The kill reaches the whole process group, so a stuck run always stops. What it had done is committed to the branch, the card goes back to Backlog, and the worker takes the next queued run within a few seconds. **Continue** on the stopped run opens a new one on that branch. Default limits: 30 minutes per run, and $5 for a run whose role sets no budget.
 
 **Run again** on any finished run does what pressing the stage button again would: a new run on the same card, at the same stage, with the same agent and everything posted on the issue since. There is no pause: a run is one Claude Code process, so stopping and continuing is how you interrupt one.
 
