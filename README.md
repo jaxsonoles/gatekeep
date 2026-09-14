@@ -761,6 +761,19 @@ shows what the original has spent or how many credentials it holds. Its role
 comes along only if the owner published that too, closed the same way; an agent
 whose role was kept private arrives with no role rather than a borrowed one.
 
+### Sharing a setup
+
+The fourth tab, **Setups**, is a repository's pipeline as a recipe: its board
+columns, the role behind each stage with its instructions, the notes for
+agents and the monthly budget. **Publish the pipeline as a Setup** on the
+repository's Settings tab lists it; a private repository's cannot be. **Copy
+setup** puts it onto a repository of yours whose board has no cards yet: the
+columns are copied, each stage gets a fresh agent on a closed copy of the role
+(`roles.close_role`, the same pass an import gets), and the notes and budget
+come across. The setup, verify and start commands never do — a command is
+shell a person runs on their own machine, and rule 13 stands: gatekeep's
+sentence, never someone else's.
+
 ### Quick-starting someone else's tool
 
 A published tool gets a **Quick start** button for everyone, and pressing it

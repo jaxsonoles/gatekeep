@@ -1,6 +1,6 @@
 import { ReactNode, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
-import { AgentRole, api, Repo, SharedAgent } from '../lib/api'
+import { AgentRole, api, Repo, SharedAgent, SharedSetup } from '../lib/api'
 import { useAsync } from '../lib/useAsync'
 import { timeAgo } from '../lib/format'
 import { Alert, Avatar, Empty, Icon, Loading, ScopeBadge, Spinner } from '../components/ui'
@@ -9,18 +9,20 @@ import { RepoCard } from '../components/RepoCard'
 /** What can be shared. Three different things, one catalog: a repo is handed
  *  over by cloning it, a role and an agent by copying them into your own
  *  library — which is why both of those arrive closed rather than as written. */
-type Tab = 'repos' | 'roles' | 'agents'
+type Tab = 'repos' | 'roles' | 'agents' | 'setups'
 
 const TABS: { id: Tab; label: string; icon: string }[] = [
   { id: 'repos', label: 'Repositories', icon: 'repo' },
   { id: 'roles', label: 'Roles', icon: 'role' },
   { id: 'agents', label: 'Agents', icon: 'agent' },
+  { id: 'setups', label: 'Setups', icon: 'board' },
 ]
 
 interface Catalog<T> { topics: { name: string; count: number }[]; yours?: T[] }
 interface RepoCatalog extends Catalog<Repo> { repos: Repo[] }
 interface RoleCatalog extends Catalog<AgentRole> { roles: AgentRole[] }
 interface AgentCatalog extends Catalog<SharedAgent> { agents: SharedAgent[] }
+interface SetupCatalog extends Catalog<SharedSetup> { setups: SharedSetup[] }
 
 export function CommunityPage() {
   const [params, setParams] = useSearchParams()
@@ -44,8 +46,9 @@ export function CommunityPage() {
           <h1 className="h1">Community Tools</h1>
           <p className="lede-text">
             What other people on this gatekeep chose to share — the repositories they
-            built, the roles they worked out, and the agents they wired up.
-            Everyone here has an account, so you know who made each one.
+            built, the roles they worked out, the agents they wired up, and the
+            setups they run them with. Everyone here has an account, so you know
+            who made each one.
           </p>
         </div>
       </div>
@@ -61,6 +64,7 @@ export function CommunityPage() {
       {tab === 'repos' && <Repos q={q} topic={topic} onTopic={setTopic} />}
       {tab === 'roles' && <Roles q={q} topic={topic} onTopic={setTopic} />}
       {tab === 'agents' && <Agents q={q} topic={topic} onTopic={setTopic} />}
+      {tab === 'setups' && <Setups q={q} topic={topic} onTopic={setTopic} />}
 
       <p className="tiny faint" style={{ marginTop: 18 }}>
         <Icon name="shield" size={11} /> Shared means readable, not vetted. Read
@@ -364,6 +368,150 @@ function AdoptAgent({ agent, onAdopted }: { agent: SharedAgent; onAdopted: () =>
           : 'Copy the configuration into your account. Its role is not shared, so the copy arrives with none.'}>
         {busy ? <Spinner /> : <><Icon name="copy" size={13} /> Copy to my agents</>}
       </button>
+    </div>
+  )
+}
+
+
+/* ---------- setups ---------- */
+
+/** A repository's pipeline as a recipe. Adopting copies its columns, closed
+ *  copies of its stage roles with fresh agents, its notes and its budget onto
+ *  a repository of yours whose board is still empty — never its commands. */
+function Setups({ q, topic, onTopic }: { q: string; topic: string; onTopic: (t: string) => void }) {
+  const catalog = useAsync(() => {
+    const p = new URLSearchParams()
+    if (q) p.set('q', q)
+    if (topic) p.set('topic', topic)
+    return api.get<SetupCatalog>(`/api/setups?${p}`)
+  }, [q, topic])
+  const mine = useAsync(() => api.get<{ repos: Repo[] }>('/api/repos?scope=mine'), [])
+
+  if (catalog.loading && !catalog.data) return <Loading />
+  if (catalog.error) return <Alert>{catalog.error}</Alert>
+  if (!catalog.data) return null
+  const yours = catalog.data.yours ?? []
+  const { title, hint } = emptyText('setup', Boolean(q || topic), yours.length)
+  const targets = mine.data?.repos ?? []
+
+  return (
+    <>
+      <Topics topics={catalog.data.topics} topic={topic} onTopic={onTopic} />
+      <div className="panel">
+        {catalog.data.setups.length === 0 ? <Empty title={title} hint={hint} /> : (
+          <div className="itemlist">
+            {catalog.data.setups.map((s) => (
+              <SetupRow key={s.repo_id} setup={s} targets={targets} onTopic={onTopic} />
+            ))}
+          </div>
+        )}
+      </div>
+      {!q && !topic && yours.length > 0 && (
+        <Yours what="setups">
+          {yours.map((s) => <SetupRow key={s.repo_id} setup={s} targets={targets} onTopic={onTopic} />)}
+        </Yours>
+      )}
+    </>
+  )
+}
+
+function SetupRow({ setup, targets, onTopic }: {
+  setup: SharedSetup; targets: Repo[]; onTopic: (t: string) => void
+}) {
+  const [target, setTarget] = useState<number>(0)
+  const [busy, setBusy] = useState(false)
+  const [note, setNote] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [open, setOpen] = useState(false)
+  const detail = useAsync(
+    () => (open ? api.get<SharedSetup>(`/api/setups/${setup.repo_id}`) : Promise.resolve(null)),
+    [open, setup.repo_id])
+  const stages = (['spec', 'implement', 'review'] as const).map((st) => ({ st, s: setup.stages[st] }))
+  const flags = [setup.has_setup_cmd && 'setup', setup.has_verify_cmd && 'verify', setup.has_preview_cmd && 'start']
+    .filter(Boolean) as string[]
+
+  async function adopt() {
+    if (!target) return
+    setBusy(true); setError(null); setNote(null)
+    try {
+      const made = await api.post<{ columns: number; agents: string[]; roles: string[]; stages_unset: string[] }>(
+        `/api/setups/${setup.repo_id}/adopt`, { target_repo_id: target })
+      setNote(`Copied: ${made.columns} columns, ${made.agents.length} agent${made.agents.length === 1 ? '' : 's'} on closed roles. Commands are yours to set.`)
+    } catch (e: any) { setError(e.message ?? 'Could not copy it') }
+    finally { setBusy(false) }
+  }
+
+  return (
+    <div className="itemrow" style={{ alignItems: 'flex-start' }}>
+      <Icon name="board" />
+      <div className="grow" style={{ minWidth: 0 }}>
+        <div className="row wrap" style={{ gap: 8 }}>
+          <Link className="title" to={`/${setup.full_name}`}>{setup.full_name}</Link>
+          {!setup.mine && <span className="tiny faint">by <Avatar name={setup.owner} /> {setup.owner}</span>}
+        </div>
+        {setup.description && <div className="meta">{setup.description}</div>}
+        <div className="row wrap tiny muted" style={{ gap: 10, marginTop: 6 }}>
+          <span>{setup.columns.map((c) => c.name).join(' → ')}</span>
+          {flags.length > 0 && <span>· {flags.join(', ')} command{flags.length === 1 ? '' : 's'} set (not shared)</span>}
+          {setup.budget_usd_month > 0 && <span>· ${setup.budget_usd_month.toFixed(0)}/month</span>}
+        </div>
+        <div className="row wrap tiny" style={{ gap: 10, marginTop: 4 }}>
+          {stages.map(({ st, s }) => (
+            <span key={st} className="row" style={{ gap: 4 }}>
+              <span className="mono faint">{st}:</span>
+              {s ? (
+                <>
+                  <span className="mono">{s.agent_name}</span>
+                  {s.role ? <><span className="faint">as {s.role.slug}</span><ScopeBadge scope={s.role.write_scope} /></>
+                          : <span className="faint">no role</span>}
+                </>
+              ) : <span className="faint">unset</span>}
+            </span>
+          ))}
+        </div>
+        {setup.topics.length > 0 && (
+          <div className="row wrap" style={{ gap: 4, marginTop: 6 }}>
+            {setup.topics.map((t) => (
+              <button key={t} className="chip" onClick={() => onTopic(t)}>{t}</button>
+            ))}
+          </div>
+        )}
+        {open && detail.data && (
+          <div className="stack" style={{ gap: 8, marginTop: 8 }}>
+            {detail.data.agent_notes && (
+              <div>
+                <div className="rail-label">Notes for agents</div>
+                <pre className="codeblock tiny" style={{ margin: 0 }}>{detail.data.agent_notes}</pre>
+              </div>
+            )}
+            {stages.map(({ st }) => detail.data!.stages[st]?.role?.system_prompt && (
+              <div key={st}>
+                <div className="rail-label">{st} role · {detail.data!.stages[st]!.role!.slug}</div>
+                <pre className="codeblock tiny" style={{ margin: 0 }}>{detail.data!.stages[st]!.role!.system_prompt}</pre>
+              </div>
+            ))}
+          </div>
+        )}
+        {note && <Alert kind="ok">{note}</Alert>}
+        {error && <Alert>{error}</Alert>}
+      </div>
+      <div className="stack" style={{ gap: 6, alignItems: 'flex-end' }}>
+        <button className="btn ghost sm" onClick={() => setOpen((o) => !o)}>
+          {open ? 'Hide' : 'Read it'}
+        </button>
+        <div className="row" style={{ gap: 6 }}>
+          <select className="input tiny" value={target} onChange={(e) => setTarget(Number(e.target.value))}>
+            <option value={0}>onto…</option>
+            {targets.filter((r) => r.id !== setup.repo_id).map((r) => (
+              <option key={r.id} value={r.id}>{r.name}</option>
+            ))}
+          </select>
+          <button className="btn sm primary" disabled={busy || !target} onClick={adopt}
+            title="Copies columns, closed roles with fresh agents, notes and budget onto an empty board">
+            {busy ? <Spinner /> : <><Icon name="copy" size={12} /> Copy setup</>}
+          </button>
+        </div>
+      </div>
     </div>
   )
 }

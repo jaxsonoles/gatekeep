@@ -16,6 +16,28 @@ export function RepoSettingsPage() {
   const [topics, setTopics] = useState(repo.topics.join(', '))
   const [pubBusy, setPubBusy] = useState(false)
   const [pubSaved, setPubSaved] = useState(false)
+  const [setupPublished, setSetupPublished] = useState(repo.setup_published ?? false)
+  const [setupTopics, setSetupTopics] = useState((repo.setup_topics ?? []).join(', '))
+  const [setupBusy, setSetupBusy] = useState(false)
+  const [setupSaved, setSetupSaved] = useState(false)
+
+  // Its own publish, like the repo's: this one shows the stage roles'
+  // instructions to every account here and lets them copy the pipeline.
+  async function saveSetupPublish() {
+    setSetupBusy(true); setError(null); setSetupSaved(false)
+    try {
+      await api.put(`/api/setups/${repo.owner}/${repo.name}/publish`, {
+        published: setupPublished,
+        topics: setupTopics.split(',').map((t) => t.trim()).filter(Boolean),
+      })
+      setSetupSaved(true)
+      reload()
+    } catch (e: any) {
+      setError(e.message)
+    } finally {
+      setSetupBusy(false)
+    }
+  }
 
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -146,6 +168,39 @@ export function RepoSettingsPage() {
           </div>
           <button className="btn primary" onClick={savePublish} disabled={pubBusy}>
             {pubBusy ? <Spinner /> : 'Save'}
+          </button>
+        </div>
+      </div>
+
+      <div className="panel">
+        <div className="panel-head"><Icon name="board" size={13} /> <b>Share the setup</b></div>
+        <div className="panel-body">
+          {setupSaved && (
+            <Alert kind="ok">
+              {setupPublished
+                ? 'Listed under Setups in Community Tools. Others can read the roles on your stages and copy the pipeline onto a repository of theirs.'
+                : 'Unlisted. Your pipeline is yours again.'}
+            </Alert>
+          )}
+          <div className="checkline">
+            <input id="setup-pub" type="checkbox" checked={setupPublished} disabled={repo.is_private}
+              onChange={(e) => { setSetupPublished(e.target.checked); setSetupSaved(false) }} />
+            <label htmlFor="setup-pub" className="body">
+              <b>Publish the pipeline as a Setup</b>
+              <span>
+                {repo.is_private
+                  ? 'A private repository’s setup cannot be published — make it internal first.'
+                  : 'Shares the board’s columns, the roles behind each stage with their instructions, the notes for agents and the monthly budget. Never the setup, verify or start commands. What others take is a copy, with the roles closed.'}
+              </span>
+            </label>
+          </div>
+          <div className="field">
+            <label htmlFor="setup-tp">Topics</label>
+            <input id="setup-tp" className="input mono" value={setupTopics} placeholder="python, fastapi, tdd"
+              onChange={(e) => { setSetupTopics(e.target.value); setSetupSaved(false) }} />
+          </div>
+          <button className="btn primary" onClick={saveSetupPublish} disabled={setupBusy}>
+            {setupBusy ? <Spinner /> : 'Save'}
           </button>
         </div>
       </div>
