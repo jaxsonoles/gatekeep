@@ -1,16 +1,37 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
-import { api, DiffFile, DiffStats, Commit, Pull } from '../../lib/api'
+import { api, DiffFile, DiffStats, Commit, MergeMethod, MergeStatus, Pull } from '../../lib/api'
 import { useAsync } from '../../lib/useAsync'
 import { useRepo } from '../../components/RepoLayout'
 import { DiffSummary, DiffView } from '../../components/DiffView'
 import { Markdown } from '../../components/Markdown'
-import { Alert, Avatar, Icon, Loading, StateBadge } from '../../components/ui'
+import { Alert, Avatar, Dropdown, Icon, Loading, StateBadge } from '../../components/ui'
 import { timeAgo } from '../../lib/format'
 
 interface PullPayload {
   pull: Pull
   diff: { files: DiffFile[]; stats: DiffStats; commits: Commit[] } | null
+  /** Null once the pull is no longer open. */
+  merge: MergeStatus | null
+}
+
+const METHODS: { id: MergeMethod; label: string; hint: string }[] = [
+  { id: 'merge', label: 'Create a merge commit',
+    hint: 'All commits from this branch are added to the base branch with a merge commit.' },
+  { id: 'squash', label: 'Squash and merge',
+    hint: 'The commits from this branch are combined into one commit on the base branch.' },
+  { id: 'rebase', label: 'Rebase and merge',
+    hint: 'The commits from this branch are replayed onto the base branch, one by one.' },
+]
+
+const METHOD_KEY = 'gatekeep.mergeMethod'
+
+function rememberedMethod(): MergeMethod {
+  try {
+    const v = localStorage.getItem(METHOD_KEY)
+    if (v === 'merge' || v === 'squash' || v === 'rebase') return v
+  } catch { /* storage may be unavailable */ }
+  return 'merge'
 }
 
 export function PullDetailPage() {
@@ -33,7 +54,7 @@ export function PullDetailPage() {
 
   if (data.loading) return <Loading />
   if (data.error || !data.data) return <Alert>{data.error ?? 'Pull request not found'}</Alert>
-  const { pull, diff } = data.data
+  const { pull, diff, merge } = data.data
 
   return (
     <>
@@ -61,26 +82,22 @@ export function PullDetailPage() {
         </div>
       )}
 
-      {pull.state === 'open' && (
-        <div className="panel" style={{ marginBottom: 18 }}>
-          <div className="panel-body row wrap">
-            <Icon name="pull" />
-            <span className="grow tiny muted">
-              Fast-forward merge moves <span className="mono">{pull.base_branch}</span> to the tip of{' '}
-              <span className="mono">{pull.head_branch}</span>.
-            </span>
-            <button className="btn" disabled={busy}
-              onClick={() => act(() => api.patch(path, { state: 'closed' }))}>Close</button>
-            <button className="btn primary" disabled={busy}
-              onClick={() => act(() => api.post(`${path}/merge`))}>
-              <Icon name="check" size={13} /> Merge pull request
-            </button>
-          </div>
-        </div>
+      {pull.state === 'open' && merge && (
+        <MergeBox pull={pull} merge={merge} busy={busy}
+          onMerge={(body) => act(() => api.post(`${path}/merge`, body))}
+          onClose={() => act(() => api.patch(path, { state: 'closed' }))} />
       )}
 
       {pull.state === 'merged' && (
-        <Alert kind="ok">Merged {timeAgo(pull.merged_at)} into {pull.base_branch}.</Alert>
+        <Alert kind="ok">
+          Merged {timeAgo(pull.merged_at)} into <span className="mono">{pull.base_branch}</span>
+          {pull.merge_sha && (
+            <> as <Link className="mono" to={`${base}/commit/${pull.merge_sha}`}>
+              {pull.merge_sha.slice(0, 7)}</Link></>
+          )}
+          {pull.merge_method === 'squash' && ' (squashed)'}
+          {pull.merge_method === 'rebase' && ' (rebased)'}.
+        </Alert>
       )}
 
       {diff ? (
@@ -120,5 +137,121 @@ export function PullDetailPage() {
         </Alert>
       )}
     </>
+  )
+}
+
+/** The box under the description that GitHub has: what merging would meet,
+ *  which way to land it, and a confirm step with the commit text in it. */
+function MergeBox({ pull, merge, busy, onMerge, onClose }: {
+  pull: Pull
+  merge: MergeStatus
+  busy: boolean
+  onMerge: (body: { method: MergeMethod; commit_title: string; commit_message: string }) => void
+  onClose: () => void
+}) {
+  const [method, setMethod] = useState<MergeMethod>(rememberedMethod)
+  const [confirming, setConfirming] = useState(false)
+  const [title, setTitle] = useState('')
+  const [message, setMessage] = useState('')
+
+  // The commit text follows the method until the person starts editing it.
+  useEffect(() => {
+    setTitle(merge.defaults[method].title)
+    setMessage(merge.defaults[method].message)
+  }, [method, merge])
+
+  function choose(m: MergeMethod) {
+    setMethod(m)
+    try { localStorage.setItem(METHOD_KEY, m) } catch { /* fine */ }
+  }
+
+  const chosen = METHODS.find((m) => m.id === method)!
+  const canMerge = merge.mergeable && merge.ahead > 0
+  const status = merge.ahead === 0
+    ? { tone: 'warn', icon: 'alert', head: 'There is nothing to merge',
+        text: <>This branch has no commits that <span className="mono">{pull.base_branch}</span> does not already have.</> }
+    : merge.conflicts.length > 0
+    ? { tone: 'err', icon: 'x', head: 'This branch has conflicts that must be resolved',
+        text: <>Bring <span className="mono">{pull.head_branch}</span> up to date with{' '}
+          <span className="mono">{pull.base_branch}</span>, resolve the conflicts and push.
+          The conflicting {merge.conflicts.length === 1 ? 'file is' : 'files are'}{' '}
+          {merge.conflicts.map((f, i) => (
+            <span key={f}>{i > 0 && ', '}<span className="mono">{f}</span></span>
+          ))}.</> }
+    : !merge.mergeable
+    ? { tone: 'err', icon: 'x', head: 'This branch cannot be merged',
+        text: <>The two branches share no history.</> }
+    : { tone: 'ok', icon: 'check', head: 'This branch has no conflicts with the base branch',
+        text: merge.behind > 0
+          ? <>It is {merge.behind} {merge.behind === 1 ? 'commit' : 'commits'} behind{' '}
+              <span className="mono">{pull.base_branch}</span>. Merging can be performed automatically.</>
+          : <>Merging can be performed automatically.</> }
+
+  return (
+    <div className="panel mergebox" style={{ marginBottom: 18 }}>
+      <div className={`mergebox-status ${status.tone}`}>
+        <span className="mergebox-icon"><Icon name={status.icon} size={14} /></span>
+        <div className="grow">
+          <b>{status.head}</b>
+          <div className="tiny muted">{status.text}</div>
+        </div>
+      </div>
+
+      {!confirming ? (
+        <div className="panel-body row wrap mergebox-actions">
+          <div className="btn-split">
+            <button className="btn primary" disabled={busy || !canMerge}
+              onClick={() => setConfirming(true)}>
+              <Icon name="merge" size={13} /> {chosen.label}
+            </button>
+            <Dropdown align="left" width={360} trigger={(toggle) => (
+              <button className="btn primary caret" disabled={busy || !canMerge}
+                aria-label="Choose how to merge" onClick={toggle}>
+                <Icon name="caret" size={12} />
+              </button>
+            )}>
+              {(close) => METHODS.map((m) => (
+                <button key={m.id} className={`menu-item mergebox-method${m.id === method ? ' on' : ''}`}
+                  onClick={() => { choose(m.id); close() }}>
+                  <span className="check">{m.id === method && <Icon name="check" size={13} />}</span>
+                  <span>
+                    <span style={{ display: 'block' }}>{m.label}</span>
+                    <span className="tiny muted" style={{ display: 'block', fontWeight: 400 }}>{m.hint}</span>
+                  </span>
+                </button>
+              ))}
+            </Dropdown>
+          </div>
+          <span className="grow tiny muted">{chosen.hint}</span>
+          <button className="btn" disabled={busy} onClick={onClose}>Close pull request</button>
+        </div>
+      ) : (
+        <div className="panel-body mergebox-confirm">
+          {method !== 'rebase' ? (
+            <>
+              <input className="input" value={title} maxLength={250}
+                onChange={(e) => setTitle(e.target.value)} placeholder="Commit title" />
+              <textarea className="textarea" rows={4} value={message}
+                onChange={(e) => setMessage(e.target.value)}
+                placeholder="Add an optional extended description…" />
+            </>
+          ) : (
+            <p className="tiny muted" style={{ margin: 0 }}>
+              The {merge.ahead} {merge.ahead === 1 ? 'commit' : 'commits'} on{' '}
+              <span className="mono">{pull.head_branch}</span> will be rebased onto{' '}
+              <span className="mono">{pull.base_branch}</span>, keeping their messages and authors.
+            </p>
+          )}
+          <div className="row wrap">
+            <button className="btn primary" disabled={busy || (method !== 'rebase' && !title.trim())}
+              onClick={() => onMerge({ method, commit_title: title, commit_message: message })}>
+              <Icon name="check" size={13} />
+              {method === 'merge' ? 'Confirm merge' : method === 'squash' ? 'Confirm squash and merge' : 'Confirm rebase and merge'}
+            </button>
+            <button className="btn" disabled={busy} onClick={() => setConfirming(false)}>Cancel</button>
+          </div>
+        </div>
+      )}
+    </div>
   )
 }

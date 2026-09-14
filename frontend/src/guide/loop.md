@@ -39,7 +39,17 @@ Read the reviewer's findings on the issue. Press **Implement** again and the nex
 
 ### 6. Merge
 
-Open the pull request. It is titled after the card, authored by the agent that wrote the branch, and carries the agent's own summary and the reviewer's report. Look at the diff, then press **Merge pull request**. That moves the default branch, moves the card to Done, and closes the issue. Closing the pull request instead sends the card back to Backlog with its branch kept.
+Open the pull request. It is titled after the card, authored by the agent that wrote the branch, and carries the agent's own summary and the reviewer's report. Above the diff, a status line says whether the branch merges cleanly. Look at the diff, then press the merge button. It confirms first: for a merge commit or a squash you can edit the commit title and message; a rebase writes no commit of its own. Merging moves the default branch, moves the card to Done, and closes the issue. **Close pull request** instead sends the card back to Backlog with its branch kept.
+
+The default branch does not have to be where the branch started. If other work landed first, the merge brings both together. The arrow next to the merge button picks how, and the choice is remembered:
+
+| Method | What lands on the default branch |
+|---|---|
+| **Create a merge commit** | Every commit on the branch, joined by one merge commit. The default. |
+| **Squash and merge** | One commit holding all the branch's changes. Its title is the pull request's title and number; its message lists the commits it squashed. |
+| **Rebase and merge** | The branch's commits, replayed on the default branch one by one with their messages and authors kept. |
+
+The status line turns red when the branch touches the same lines as something that already landed. It names the conflicting files, and the merge button is disabled until they are resolved: bring the branch up to date with the default branch in a clone, fix the files, push, and the page will show green. A branch with no commits the default branch lacks cannot be merged either; there is nothing to land.
 
 ### What happens when something goes wrong
 

@@ -460,3 +460,133 @@ def diff_stats(files: list[dict[str, Any]]) -> dict[str, int]:
         "additions": sum(f["additions"] for f in files),
         "deletions": sum(f["deletions"] for f in files),
     }
+
+
+# --------------------------------------------------------------------------- #
+# merging
+# --------------------------------------------------------------------------- #
+
+MERGE_METHODS = ("merge", "squash", "rebase")
+
+
+class MergeConflict(GitError):
+    """`head` cannot land on `base` without a person choosing sides."""
+
+    def __init__(self, files: list[str]):
+        super().__init__("merge conflict in " + ", ".join(files))
+        self.files = files
+
+
+def _merge_tree(git_dir: Path, base: str, head: str,
+                merge_base: str | None = None) -> tuple[str, list[str]]:
+    """Three-way merge `head` into `base` in the object store, no worktree.
+
+    Returns the merged tree and the conflicted paths. A conflicted tree is
+    still written — with markers — but it never reaches a commit here.
+    """
+    args = ["merge-tree", "--write-tree", "--name-only"]
+    if merge_base:
+        args.append(f"--merge-base={merge_base}")
+    cmd = ["git", "--git-dir", str(git_dir), *args, base, head]
+    proc = subprocess.run(cmd, capture_output=True, check=False)
+    out = proc.stdout.decode("utf-8", "replace")
+    if proc.returncode not in (0, 1):
+        raise GitError(proc.stderr.decode("utf-8", "replace").strip()
+                       or "merge-tree failed", proc.returncode)
+    head_part = out.split("\n\n", 1)[0].splitlines()
+    tree = head_part[0].strip() if head_part else ""
+    if not tree:
+        raise GitError("merge-tree produced no tree")
+    conflicts = list(dict.fromkeys(p for p in head_part[1:] if p))
+    return tree, conflicts
+
+
+def _commit_tree(git_dir: Path, tree: str, parents: list[str], message: str,
+                 author: str, email: str, author_date: str = "",
+                 committer: str = "", committer_email: str = "") -> str:
+    env = {"GIT_AUTHOR_NAME": author, "GIT_AUTHOR_EMAIL": email,
+           "GIT_COMMITTER_NAME": committer or author,
+           "GIT_COMMITTER_EMAIL": committer_email or email}
+    if author_date:
+        env["GIT_AUTHOR_DATE"] = author_date
+    args = ["commit-tree", tree]
+    for p in parents:
+        args += ["-p", p]
+    return run(git_dir, *args, stdin=message.encode(), env=env).strip()
+
+
+def merge_status(git_dir: Path, base: str, head: str) -> dict[str, Any]:
+    """What a merge of `head` into `base` would meet, without doing it.
+
+    `merge-tree` writes the candidate tree into the object store; that is a
+    loose, unreferenced object `git gc` will drop, and the price of an answer
+    that is git's rather than a guess.
+    """
+    out: dict[str, Any] = {"mergeable": False, "conflicts": [], "ahead": 0,
+                           "behind": 0, "fast_forward": False}
+    try:
+        base_sha, head_sha = resolve(git_dir, base), resolve(git_dir, head)
+    except GitError:
+        return out
+    out["ahead"] = commits_ahead(git_dir, base_sha, head_sha)
+    out["behind"] = commits_ahead(git_dir, head_sha, base_sha)
+    if out["ahead"] == 0:
+        return out
+    mb = merge_base(git_dir, base_sha, head_sha)
+    out["fast_forward"] = mb == base_sha
+    if mb is None:
+        return out
+    try:
+        _, conflicts = _merge_tree(git_dir, base_sha, head_sha)
+    except GitError:
+        return out
+    out["conflicts"] = conflicts
+    out["mergeable"] = not conflicts
+    return out
+
+
+def merge_branch(git_dir: Path, base: str, head: str, method: str,
+                 message: str, author: str, email: str) -> str:
+    """Land `head` on `base` the way a forge does and return the new tip.
+
+    `merge` writes a merge commit with both parents, even when a fast-forward
+    would do — the history keeps the fact that this was a pull. `squash`
+    writes the merged tree as one commit on `base`. `rebase` replays each of
+    the branch's commits on `base` in order, keeping authorship and dropping
+    merge commits, with the merger as committer.
+
+    The final `update-ref` names the tip it expects, so a push that lands on
+    `base` while this runs makes the merge fail rather than overwrite it.
+    """
+    if method not in MERGE_METHODS:
+        raise GitError(f"unknown merge method: {method}")
+    base_sha, head_sha = resolve(git_dir, base), resolve(git_dir, head)
+    if commits_ahead(git_dir, base_sha, head_sha) == 0:
+        raise GitError("nothing to merge: the branch has no commits the base lacks")
+    if merge_base(git_dir, base_sha, head_sha) is None:
+        raise GitError("the branches share no history")
+
+    if method == "rebase":
+        tip = base_sha
+        shas = run(git_dir, "rev-list", "--reverse", "--no-merges",
+                   f"{base_sha}..{head_sha}").split()
+        for sha in shas:
+            an, ae, ad, body = run(
+                git_dir, "log", "-1", f"--format=%an{FS}%ae{FS}%aI{FS}%B", sha
+            ).split(FS, 3)
+            parent = run(git_dir, "rev-parse", f"{sha}^").strip()
+            tree, conflicts = _merge_tree(git_dir, tip, sha, merge_base=parent)
+            if conflicts:
+                raise MergeConflict(conflicts)
+            tip = _commit_tree(git_dir, tree, [tip], body, an, ae, ad,
+                               committer=author, committer_email=email)
+        new = tip
+    else:
+        tree, conflicts = _merge_tree(git_dir, base_sha, head_sha)
+        if conflicts:
+            raise MergeConflict(conflicts)
+        parents = [base_sha, head_sha] if method == "merge" else [base_sha]
+        new = _commit_tree(git_dir, tree, parents, message, author, email)
+
+    run(git_dir, "update-ref", f"refs/heads/{base}", new, base_sha)
+    return new

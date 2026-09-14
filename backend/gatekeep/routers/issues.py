@@ -42,6 +42,13 @@ class PullBody(BaseModel):
     base_branch: str = Field(default="", max_length=200)
 
 
+class MergeBody(BaseModel):
+    method: str = Field(default="merge", pattern="^(merge|squash|rebase)$")
+    # Both optional: empty means the same default GitHub would write.
+    commit_title: str = Field(default="", max_length=250)
+    commit_message: str = Field(default="", max_length=20000)
+
+
 def _row(r: sqlite3.Row) -> dict:
     d = dict(r)
     d["author"] = {"kind": d.pop("author_kind"), "name": d.pop("author_name"),
@@ -286,13 +293,41 @@ def get_pull(owner: str, name: str, number: int,
         diff = gitcmd.diff_refs(gd, row["base_branch"], row["head_branch"])
     except gitcmd.GitError:
         diff = None
-    return {"pull": _row(row), "diff": diff}
+    merge = None
+    if row["state"] == "open":
+        merge = gitcmd.merge_status(gd, row["base_branch"], row["head_branch"])
+        merge["defaults"] = {m: merge_message(gd, row, m)
+                             for m in gitcmd.MERGE_METHODS}
+    return {"pull": _row(row), "diff": diff, "merge": merge}
+
+
+def merge_message(gd, pull: sqlite3.Row, method: str) -> dict[str, str]:
+    """The commit text GitHub would write for this pull, as a title and a body
+    the person can edit before confirming. Rebase writes no commit of its own."""
+    number, title = pull["number"], pull["title"]
+    if method == "merge":
+        return {"title": f"Merge pull request #{number} from {pull['head_branch']}",
+                "message": title}
+    if method == "squash":
+        subjects = []
+        try:
+            subjects = [c["subject"] for c in gitcmd.diff_refs(
+                gd, pull["base_branch"], pull["head_branch"])["commits"]]
+        except gitcmd.GitError:
+            pass
+        body = "\n".join(f"* {s}" for s in reversed(subjects))
+        return {"title": f"{title} (#{number})", "message": body}
+    return {"title": "", "message": ""}
 
 
 @router.post("/pulls/{number}/merge")
-def merge_pull(owner: str, name: str, number: int,
+def merge_pull(owner: str, name: str, number: int, body: MergeBody | None = None,
                actor: Actor = Depends(current_actor),
                conn: sqlite3.Connection = Depends(get_db, scope="function")):
+    """Land the pull the way GitHub's button does: a merge commit, a squash or
+    a rebase, with the base wherever it is now. Only a conflict stops it, and
+    the answer then names the files so the person knows what to go and fix."""
+    body = body or MergeBody()
     repo = load_repo(conn, owner, name)
     check_write(repo, actor)
     row = conn.execute("SELECT * FROM pulls WHERE repo_id=? AND number=?",
@@ -303,25 +338,52 @@ def merge_pull(owner: str, name: str, number: int,
         raise HTTPException(status_code=409, detail=f"pull request is {row['state']}")
     gd = git_dir(repo)
     base, head = row["base_branch"], row["head_branch"]
+    for ref in (head, base):
+        try:
+            gitcmd.resolve(gd, ref)
+        except gitcmd.GitError as e:
+            raise HTTPException(status_code=409,
+                                detail=f"branch no longer exists: {ref}") from e
+
+    # The merge commit is the person's, the way a merge from their own clone
+    # would be. An agent merging on a pulls:write token is attributed to the
+    # account that minted it, which is also who the audit row names.
+    who = conn.execute("SELECT username, display_name, email FROM users WHERE id=?",
+                       (actor.user_id,)).fetchone()
+    author = who["display_name"] or who["username"]
+    email = who["email"] or f"{who['username']}@gatekeep.local"
+
+    # Rebase writes no commit of its own, so it takes no text. For the other
+    # two, an edited title or message replaces the default pair as one.
+    default = merge_message(gd, row, body.method)
+    edited = bool(body.commit_title.strip() or body.commit_message.strip())
+    title = (body.commit_title if edited else default["title"]).strip()
+    message = (body.commit_message if edited else default["message"]).strip()
+    title = title or default["title"]
+    title = title.splitlines()[0][:250] if title else ""
+    text = title + ("\n\n" + message if message else "") + "\n"
+
     try:
-        base_sha, head_sha = gitcmd.resolve(gd, base), gitcmd.resolve(gd, head)
-        mb = gitcmd.merge_base(gd, base_sha, head_sha)
-    except gitcmd.GitError as e:
-        raise HTTPException(status_code=400, detail=str(e)) from e
-    if mb != base_sha:
+        sha = gitcmd.merge_branch(gd, base, head, body.method, text, author, email)
+    except gitcmd.MergeConflict as e:
         raise HTTPException(
             status_code=409,
-            detail="base has moved on — only fast-forward merges are supported for now",
-        )
-    gitcmd.run(gd, "update-ref", f"refs/heads/{base}", head_sha, base_sha)
+            detail={"message": f"{head} has conflicts with {base} that must be "
+                               "resolved before it can merge",
+                    "conflicts": e.files}) from e
+    except gitcmd.GitError as e:
+        raise HTTPException(status_code=409, detail=str(e)) from e
+
     ts = now()
     conn.execute(
-        "UPDATE pulls SET state='merged', merged_at=?, updated_at=? WHERE id=?",
-        (ts, ts, row["id"]))
+        """UPDATE pulls SET state='merged', merged_at=?, updated_at=?,
+                            merge_method=?, merge_sha=? WHERE id=?""",
+        (ts, ts, body.method, sha, row["id"]))
     conn.execute("UPDATE repos SET updated_at=? WHERE id=?", (ts, repo["id"]))
-    audit(conn, actor, "pull.merge", repo["id"], f"#{number} {head} -> {base}")
+    audit(conn, actor, "pull.merge", repo["id"],
+          f"#{number} {head} -> {base} ({body.method}) {sha[:12]}")
     settle_pull(conn, repo, actor, row, "merged")
-    return {"merged": True, "sha": head_sha}
+    return {"merged": True, "sha": sha, "method": body.method}
 
 
 @router.patch("/pulls/{number}")

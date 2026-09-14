@@ -115,6 +115,9 @@ CREATE TABLE IF NOT EXISTS pulls (
     created_at  TEXT NOT NULL,
     updated_at  TEXT NOT NULL,
     merged_at   TEXT,
+    -- How it landed and the commit that did: 'merge', 'squash' or 'rebase'.
+    merge_method TEXT NOT NULL DEFAULT '',
+    merge_sha    TEXT NOT NULL DEFAULT '',
     UNIQUE (repo_id, number)
 );
 
@@ -604,6 +607,8 @@ MIGRATIONS: tuple[tuple[str, str, str], ...] = (
     ("boards", "review_agent_id", "INTEGER REFERENCES agents(id) ON DELETE SET NULL"),
     ("cards", "stage", "TEXT NOT NULL DEFAULT ''"),
     ("agent_runs", "stage", "TEXT NOT NULL DEFAULT ''"),
+    ("pulls", "merge_method", "TEXT NOT NULL DEFAULT ''"),
+    ("pulls", "merge_sha", "TEXT NOT NULL DEFAULT ''"),
 )
 
 # Indexes over migrated columns. They cannot live in SCHEMA, which runs before
