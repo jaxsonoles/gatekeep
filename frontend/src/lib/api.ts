@@ -282,6 +282,9 @@ export interface Repo {
   /** Owner-only. What this repo's runs may cost in a calendar month; 0 = no cap. */
   budget_usd_month?: number
   spent_usd_month?: number
+  /** Owner-only. Whether this repo's pipeline is listed as a Setup. */
+  setup_published?: boolean
+  setup_topics?: string[]
   /** Whether Quick start is worth offering to *this* viewer: the owner with a
    *  command set, or a visitor to a published repo on a host that can sandbox. */
   can_quick_start: boolean
@@ -383,6 +386,21 @@ export interface SharedAgent {
   role_write_scope: WriteScope | null
   /** Whether adopting brings the role along. An unpublished role stays put. */
   role_published: boolean
+}
+
+/** A repository's pipeline as a recipe, listed under Community Tools. The
+ *  commands never appear, only whether they are set. */
+export interface SharedSetup {
+  repo_id: number; name: string; owner: string; owner_accent: string; full_name: string
+  description: string; topics: string[]; published: boolean; mine: boolean
+  columns: { name: string; role: string; wip_limit: number }[]
+  stages: Record<Stage, {
+    agent_name: string; agent_model: string
+    role: { id: number; slug: string; name: string; write_scope: WriteScope; model: string
+            max_budget_usd: number; system_prompt?: string } | null
+  } | null>
+  has_setup_cmd: boolean; has_verify_cmd: boolean; has_preview_cmd: boolean
+  agent_notes: string; budget_usd_month: number; updated_at: string
 }
 
 /** What a run may leave behind. Enforced by the worker when it stages the

@@ -1,4 +1,4 @@
-gatekeep is built for more than one person on a server, and **Community** in the top bar is what the others chose to share: the repositories they built, the roles they worked out, and the agents they wired up. Everyone here has an account, so you always know who made each one.
+gatekeep is built for more than one person on a server, and **Community** in the top bar is what the others chose to share: the repositories they built, the roles they worked out, the agents they wired up, and the setups they run them with. Everyone here has an account, so you always know who made each one.
 
 ### Internal, private, and published
 
@@ -8,13 +8,15 @@ A private repository is readable by you and your tokens and nobody else. To anyo
 
 Readable is not the same as recommended. Publishing is a separate step on the repository's Settings tab, **Publish to Community Tools**, with up to eight topics to file it under. That puts it in the catalog for everyone else and shows them a **Quick start** button. A private repository cannot be published, and making a published one private delists it. Publishing is human-only because it is the step that lets another account run your start command.
 
-### The three tabs
+### The four tabs
 
 **Repositories** lists published repositories with their topics, stars and open counts. Open one to read it or to quick-start it in a sandbox.
 
 **Roles** lists shared roles. **Copy to my roles** puts a copy in your library. It arrives able to commit nothing and pre-approving nothing, whatever the original says, and the author's later edits do not reach your copy.
 
 **Agents** lists shared agent recipes. **Copy to my agents** copies the provider, model and role into your account. No token comes with it, and its role comes only if the owner shared that too; otherwise the copy arrives with no role rather than a borrowed one.
+
+**Setups** lists shared pipelines: a repository's board columns, the role behind each stage with its instructions, the notes for agents and the monthly budget. **Read it** opens the roles and notes. Pick one of your repositories under **onto…** and press **Copy setup**: the columns are copied onto its board, which must have no cards yet; each stage gets a fresh agent of yours on a closed copy of the role, committing nothing and pre-approving nothing until you widen it; the notes and budget come across. The setup, verify and start commands never do. A command is shell you would run on your own machine, so you set those yourself. To share yours, tick **Publish the pipeline as a Setup** on the repository's Settings tab; a private repository's setup cannot be published, and going private delists it.
 
 Your own published things are never listed back to you. They are already in your library, so from your side the catalog looks unchanged after you publish.
 

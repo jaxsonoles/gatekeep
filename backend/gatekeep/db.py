@@ -74,6 +74,11 @@ CREATE TABLE IF NOT EXISTS repos (
     -- Checked when a card is dispatched, never mid-run: a run that started
     -- under budget finishes.
     budget_usd_month REAL NOT NULL DEFAULT 0,
+    -- The pipeline as a recipe, listed under Community Tools. Opt-in and
+    -- human-only like `published`, and never while is_private: it shows the
+    -- stage roles' instructions to every account here.
+    setup_published INTEGER NOT NULL DEFAULT 0,
+    setup_topics    TEXT NOT NULL DEFAULT '',
     created_at     TEXT NOT NULL,
     updated_at     TEXT NOT NULL,
     UNIQUE (owner_id, name)
@@ -669,6 +674,8 @@ MIGRATIONS: tuple[tuple[str, str, str], ...] = (
     ("repos", "budget_usd_month", "REAL NOT NULL DEFAULT 0"),
     ("agent_runs", "relay_token", "TEXT NOT NULL DEFAULT ''"),
     ("notify_actions", "prompt_id", "INTEGER REFERENCES run_prompts(id) ON DELETE CASCADE"),
+    ("repos", "setup_published", "INTEGER NOT NULL DEFAULT 0"),
+    ("repos", "setup_topics", "TEXT NOT NULL DEFAULT ''"),
 )
 
 # Indexes over migrated columns. They cannot live in SCHEMA, which runs before

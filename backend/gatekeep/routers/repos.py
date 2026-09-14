@@ -243,10 +243,11 @@ def update_repo(owner: str, name: str, body: UpdateRepoBody,
                            f"refs/heads/{body.default_branch}")
             except gitcmd.GitError as e:
                 raise HTTPException(status_code=400, detail=str(e)) from e
-    if body.is_private and repo["published"]:
-        # Private and published contradict; going private wins, and the
-        # listing is dropped rather than left dangling.
+    if body.is_private and (repo["published"] or repo["setup_published"]):
+        # Private and published contradict; going private wins, and both
+        # listings are dropped rather than left dangling.
         fields.append("published = 0")
+        fields.append("setup_published = 0")
 
     if fields:
         values += [now(), repo["id"]]
