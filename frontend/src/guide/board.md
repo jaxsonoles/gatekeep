@@ -43,7 +43,7 @@ The repository's **Agents** tab holds six settings that shape every run against 
 
 **Approval gate.** On by default. A run an agent opens against this repository starts as awaiting approval and cannot advance until you approve it from the Runs page. A run you open by pressing a stage button does not wait, because you are the approval.
 
-**Verify command.** One line, run inside the run's checkout after the agent commits, as you, on this machine. A card only reaches Review if it exits zero. Leave it empty and Review means only that the agent stopped there, and the repository's header shows a **no check** badge until you set one. This is the setting that makes the Review column trustworthy while you are away, so set it on any repository with tests.
+**Verify command.** One line, run inside the run's checkout after the agent commits, as you, on this machine, with your environment but without the agent's git identity, so a test suite that makes commits names their author itself. A card only reaches Review if it exits zero. Leave it empty and Review means only that the agent stopped there, and the repository's header shows a **no check** badge until you set one. This is the setting that makes the Review column trustworthy while you are away, so set it on any repository with tests.
 
 **Setup command.** One line, run inside the run's checkout before the agent starts, as you, on this machine: install what the verify command needs. If it does not exit zero the agent never starts, the run fails with its verify marked as an error rather than a verdict, and the output is posted on the issue.
 

@@ -93,6 +93,16 @@ class TestEnvironment:
         assert env["GIT_AUTHOR_NAME"] == config.AGENT_GIT_NAME
         assert env["GIT_COMMITTER_EMAIL"] == config.AGENT_GIT_EMAIL
 
+    def test_the_check_runs_without_the_agents_git_identity(self, monkeypatch):
+        """An identity in the environment overrides the -c config a test suite
+        gives its own commits, so gatekeep's suite failed under gatekeep and
+        nowhere else (run #33). A host-level one is stripped for the same reason."""
+        monkeypatch.setenv("GIT_AUTHOR_NAME", "somebody at the console")
+        env = worker.check_env()
+        for name in worker.git_identity():
+            assert name not in env
+        assert "PATH" in env
+
     def test_the_rest_of_the_environment_survives(self, monkeypatch):
         monkeypatch.setenv("PATH_MARKER", "kept")
         assert worker.agent_env()["PATH_MARKER"] == "kept"
@@ -302,6 +312,15 @@ class TestVerifyGate:
         assert detail["status"] == "succeeded"
         assert detail["verify_status"] == "passed"
         assert detail["verify_exit_code"] == 0
+        assert self._role_of(user, repo, card) == "review"
+
+    def test_the_check_sees_no_git_identity(self, user, repo, agent, stub_cli):
+        """The repository's check decides who its own commits are by."""
+        _set_verify(user, repo, 'test -z "$GIT_AUTHOR_NAME$GIT_COMMITTER_EMAIL"')
+        run, card = self._queued_run(user, repo, agent)
+        worker.execute(worker.claim_next())
+        detail = user.get(f"/api/runs/{run['id']}").json()["run"]
+        assert detail["verify_status"] == "passed", detail
         assert self._role_of(user, repo, card) == "review"
 
     def test_a_failing_check_keeps_the_card_out_of_review(
