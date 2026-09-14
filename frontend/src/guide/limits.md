@@ -1,6 +1,6 @@
 These are the lines gatekeep holds regardless of settings, roles or who is asking. Each one has a test behind it. Knowing them tells you what you never have to check.
 
-**An agent's blast radius is one branch.** A run works in a disposable checkout and can only ever write its own branch. Nothing touches a default branch, nothing is force-pushed, and the checkout is deleted when the run ends. The default branch moves when you press **Merge pull request** and when you approve a plan for an empty repository, and at no other time.
+**An agent's blast radius is one branch.** A run works in a disposable checkout and can only ever write its own branch. With the run sandbox on, the checkout, its own login and the system's toolchains are all it can see. Nothing touches a default branch, nothing is force-pushed, and the checkout is deleted when the run ends. The default branch moves when you press **Merge pull request** and when you approve a plan for an empty repository, and at no other time.
 
 **Only a person widens what an agent can do.** Minting a token, creating an agent, creating or editing a role, naming a stage agent, approving a run, publishing to Community, setting a start command or a verify command, linking a phone and setting the bot are all human-only. No token scope reaches any of them.
 

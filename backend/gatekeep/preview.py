@@ -275,35 +275,40 @@ def sandbox_available() -> bool:
     return _sandbox_cache[binary]
 
 
-def sandbox_argv(worktree: Path) -> list[str]:
-    """The bwrap invocation a sandboxed command runs under.
-
-    Nothing is bound from `/` itself, so anything not named here — /home, the
-    data directory, /root, /mnt — does not exist inside. The worktree is bound
-    at its own absolute path, not at some /app: /proc/<pid>/cwd, stack traces
-    and log paths then read the same whether or not a preview was sandboxed.
-    """
+def bwrap_base() -> list[str]:
+    """The part of every sandbox that is the same: the system's toolchains
+    read-only, a fresh /proc, /dev and /tmp, and nothing from `/` itself — so
+    anything not named here (/home, the data directory, /root, /mnt) does not
+    exist inside. A run's sandbox (`worker.sandbox_argv`) builds on this."""
     argv = [shutil.which(config.BWRAP_BIN) or config.BWRAP_BIN]
     for d in ("/usr", "/bin", "/sbin", "/lib", "/lib64", "/lib32", "/etc", "/opt"):
         argv += ["--ro-bind-try", d, d]
     for src, dst in config.PREVIEW_SANDBOX_RO_BINDS:
         argv += ["--ro-bind-try", src, dst]
-    argv += [
-        "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp",
+    argv += ["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]
+    return argv
+
+
+# The whole tree — outer bwrap, its init, the shell, the app — shares our
+# process group, so a killpg reaches all of it. Two flags that look like
+# hardening are deliberately absent: --new-session would move the child out of
+# that group, and --die-with-parent binds to the *thread* that spawned it,
+# which under run_in_threadpool is gone within the second — the outer bwrap got
+# SIGKILLed while the server inside it lived on, the opposite of its promise.
+BWRAP_NAMESPACES = ["--unshare-pid", "--unshare-ipc", "--unshare-uts",
+                    "--unshare-cgroup-try"]
+
+
+def sandbox_argv(worktree: Path) -> list[str]:
+    """The bwrap invocation a sandboxed preview runs under: the base, an empty
+    home, and the worktree as the one writable place — bound at its own
+    absolute path, not at some /app, so /proc/<pid>/cwd, stack traces and log
+    paths read the same whether or not a preview was sandboxed."""
+    return bwrap_base() + [
         "--tmpfs", SANDBOX_HOME, "--setenv", "HOME", SANDBOX_HOME,
         "--bind", str(worktree), str(worktree), "--chdir", str(worktree),
-        "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--unshare-cgroup-try",
-        # The whole tree — outer bwrap, its init, the shell, the app — shares
-        # our process group, so _terminate's killpg reaches all of it. Two
-        # flags that look like hardening are deliberately absent: --new-session
-        # would move the child out of that group, and --die-with-parent binds
-        # to the *thread* that spawned it, which under run_in_threadpool is
-        # gone within the second — the outer bwrap got SIGKILLed while the
-        # server inside it lived on, which is the opposite of what it promises.
-        "--",
+        *BWRAP_NAMESPACES, "--",
     ]
-
-    return argv
 
 
 # --------------------------------------------------------------------------- #

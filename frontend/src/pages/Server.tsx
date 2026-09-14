@@ -81,6 +81,12 @@ function WorkerPanel() {
                   {data.slots} slot{data.slots === 1 ? '' : 's'}
                 </span>
               )}
+              {data.sandbox && (
+                <span title="GATEKEEP_RUN_SANDBOX: a same-account run's CLI inside bubblewrap"
+                  style={data.sandbox === 'refusing' ? { color: 'var(--attention)' } : undefined}>
+                  sandbox {data.sandbox === 'refusing' ? 'on, but bwrap is missing — runs are refused' : data.sandbox}
+                </span>
+              )}
             </div>
             <div className="row">
               <button className={`btn ${data.enabled ? 'danger' : 'primary'}`} disabled={busy} onClick={() => void flip()}>
