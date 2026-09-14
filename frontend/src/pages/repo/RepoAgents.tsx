@@ -69,7 +69,7 @@ export function RepoAgentsPage() {
     }
   }
 
-  // Its own endpoint, not the repo PATCH: these two flags are what bound an
+  // Its own endpoint, not the repo PATCH: these four flags are what bound an
   // agent token, so a token must not be able to reach them.
   async function toggle(field: 'agent_write' | 'agent_approval' | 'auto_approve' | 'auto_mode', value: boolean) {
     await api.put(`/api/repos/${repo.owner}/${repo.name}/agent-policy`, { [field]: value })
