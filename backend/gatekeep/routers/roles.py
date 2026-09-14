@@ -11,7 +11,7 @@ from __future__ import annotations
 import sqlite3
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field
 
 from .. import community
@@ -216,6 +216,18 @@ def get_role(role_id: int, actor: Actor = Depends(current_actor),
              conn: sqlite3.Connection = Depends(get_db, scope="function")):
     row = _readable(conn, role_id, actor)
     return role_json(row, mine=row["owner_id"] == actor.user_id)
+
+
+@router.get("/{role_id}/export")
+def export_role(role_id: int, actor: Actor = Depends(require_human),
+                conn: sqlite3.Connection = Depends(get_db, scope="function")):
+    """The role as a file: the same format Import reads, so a role travels
+    between installs by hand. Anything you can read here you can download."""
+    row = _readable(conn, role_id, actor)
+    text = rolelib.render_role_file(row)
+    return Response(content=text, media_type="text/markdown; charset=utf-8",
+                    headers={"Content-Disposition":
+                             f'attachment; filename="{row["slug"]}.md"'})
 
 
 @router.put("/{role_id}/publish")

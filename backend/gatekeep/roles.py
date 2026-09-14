@@ -125,6 +125,33 @@ def parse_role_file(text: str, slug: str) -> dict[str, Any]:
     return role
 
 
+def render_role_file(role: dict[str, Any] | sqlite3.Row) -> str:
+    """The role as the file `parse_role_file` reads: what Download hands you
+    and what Import takes back. Empty and default values are left out so the
+    file says only what the role set."""
+    get = lambda k: _get(role, k)  # noqa: E731 - a Row has no .get
+    lines = ["---", f"name: {get('name') or get('slug')}"]
+    description = " ".join((get("description") or "").split())
+    if description:
+        lines.append(f"description: {description}")
+    for key, field in (("model", "model"), ("effort", "effort"), ("tools", "tools"),
+                       ("allowed-tools", "allowed_tools"),
+                       ("disallowed-tools", "disallowed_tools")):
+        if get(field):
+            lines.append(f"{key}: {get(field)}")
+    lines.append(f"gatekeep-write-scope: {get('write_scope') or 'none'}")
+    if get("max_budget_usd"):
+        lines.append(f"gatekeep-max-budget-usd: {get('max_budget_usd')}")
+    if get("max_turns"):
+        lines.append(f"gatekeep-max-turns: {get('max_turns')}")
+    if get("timeout_seconds"):
+        lines.append(f"gatekeep-timeout: {get('timeout_seconds')}")
+    if get("restricted"):
+        lines.append("gatekeep-restricted: true")
+    lines.append("---")
+    return "\n".join(lines) + "\n\n" + (get("system_prompt") or "").strip() + "\n"
+
+
 def split_tools(value: str) -> list[str]:
     """Split a tool list on commas only.
 

@@ -230,6 +230,8 @@ CREATE TABLE IF NOT EXISTS agent_runs (
     cache_write_tokens INTEGER,
     -- The commit the run landed on its branch, '' when it left none.
     commit_sha    TEXT NOT NULL DEFAULT '',
+    -- The raw stream, kept under TRANSCRIPT_DIR; '' when none was kept.
+    transcript_path TEXT NOT NULL DEFAULT '',
     -- The resolved policy, snapshotted as JSON when the run was opened. Never
     -- filtered or joined on, so it stays one opaque column: what matters later
     -- is what this run was allowed to do, not what the role says today.
@@ -624,6 +626,7 @@ MIGRATIONS: tuple[tuple[str, str, str], ...] = (
     ("agent_runs", "cache_read_tokens", "INTEGER"),
     ("agent_runs", "cache_write_tokens", "INTEGER"),
     ("agent_runs", "commit_sha", "TEXT NOT NULL DEFAULT ''"),
+    ("agent_runs", "transcript_path", "TEXT NOT NULL DEFAULT ''"),
 )
 
 # Indexes over migrated columns. They cannot live in SCHEMA, which runs before
