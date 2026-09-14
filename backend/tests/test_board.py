@@ -83,6 +83,28 @@ class TestCards:
         assert user.patch(f"{base}/cards/{card['number']}",
                           json={"title": "x"}).status_code == 404
 
+    def test_delete_refuses_while_a_run_is_in_flight(self, user, repo, agent, board):
+        """Removing the card used to leave its run going with card_id NULL:
+        still holding the worker's only slot, and nowhere on the board to
+        stop it from. The next card sent to the repo then never started."""
+        base = f"/api/repos/{repo['full_name']}/board"
+        card = user.post(f"{base}/cards", json={"title": "busy"}).json()
+        run = user.post(f"{base}/cards/{card['number']}/dispatch",
+                        json={"agent_id": agent["id"]}).json()["run"]
+
+        res = user.delete(f"{base}/cards/{card['number']}")
+        assert res.status_code == 409
+        assert f"run #{run['id']}" in res.json()["detail"]
+        assert "stop the run" in res.json()["detail"]
+        # Nothing moved: the card is still there and the run still has it.
+        left = user.get(base).json()["cards"]
+        assert [c["id"] for c in left] == [card["id"]]
+        assert user.get(f"/api/runs/{run['id']}").json()["run"]["card_id"] == card["id"]
+
+        # Stopped, the card is free to go.
+        assert user.post(f"/api/runs/{run['id']}/deny").status_code == 200
+        assert user.delete(f"{base}/cards/{card['number']}").status_code == 200
+
     def test_unknown_column_is_rejected(self, user, repo, board):
         res = user.post(f"/api/repos/{repo['full_name']}/board/cards",
                         json={"title": "x", "column_id": 99999})

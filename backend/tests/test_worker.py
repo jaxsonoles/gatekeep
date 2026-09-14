@@ -93,6 +93,16 @@ class TestEnvironment:
         assert env["GIT_AUTHOR_NAME"] == config.AGENT_GIT_NAME
         assert env["GIT_COMMITTER_EMAIL"] == config.AGENT_GIT_EMAIL
 
+    def test_the_check_runs_without_the_agents_git_identity(self, monkeypatch):
+        """An identity in the environment overrides the -c config a test suite
+        gives its own commits, so gatekeep's suite failed under gatekeep and
+        nowhere else (run #33). A host-level one is stripped for the same reason."""
+        monkeypatch.setenv("GIT_AUTHOR_NAME", "somebody at the console")
+        env = worker.check_env()
+        for name in worker.git_identity():
+            assert name not in env
+        assert "PATH" in env
+
     def test_the_rest_of_the_environment_survives(self, monkeypatch):
         monkeypatch.setenv("PATH_MARKER", "kept")
         assert worker.agent_env()["PATH_MARKER"] == "kept"
@@ -302,6 +312,15 @@ class TestVerifyGate:
         assert detail["status"] == "succeeded"
         assert detail["verify_status"] == "passed"
         assert detail["verify_exit_code"] == 0
+        assert self._role_of(user, repo, card) == "review"
+
+    def test_the_check_sees_no_git_identity(self, user, repo, agent, stub_cli):
+        """The repository's check decides who its own commits are by."""
+        _set_verify(user, repo, 'test -z "$GIT_AUTHOR_NAME$GIT_COMMITTER_EMAIL"')
+        run, card = self._queued_run(user, repo, agent)
+        worker.execute(worker.claim_next())
+        detail = user.get(f"/api/runs/{run['id']}").json()["run"]
+        assert detail["verify_status"] == "passed", detail
         assert self._role_of(user, repo, card) == "review"
 
     def test_a_failing_check_keeps_the_card_out_of_review(
@@ -597,6 +616,29 @@ class TestTheWorkerCanAlwaysStop:
         assert time.time() - started < 30, "Stop did not reach the process"
         detail = user.get(f"/api/runs/{run['id']}").json()["run"]
         assert detail["exit_code"] == worker.EXIT_CANCELLED
+
+    def test_a_stopped_run_frees_the_repository_for_the_next(
+            self, user, repo, agent, tmp_path, monkeypatch):
+        """claim_next skips a repository with a run going, so a stop that
+        left the row at 'running' would park every card behind it."""
+        self._stub(tmp_path, monkeypatch, "sleep 60\n", "long-agent")
+        monkeypatch.setattr(config, "RUN_TIMEOUT_SECONDS", 120)
+        first = self._run(user, repo, agent)
+        second = self._run(user, repo, agent)
+        claimed = worker.claim_next()
+        assert claimed["id"] == first["id"]
+        assert worker.claim_next() is None, "two runs in one repository"
+
+        def press_stop():
+            time.sleep(1.5)
+            user.post(f"/api/runs/{first['id']}/deny")
+
+        threading.Thread(target=press_stop, daemon=True).start()
+        worker.execute(claimed)
+        detail = user.get(f"/api/runs/{first['id']}").json()["run"]
+        assert detail["status"] == "cancelled"
+        following = worker.claim_next()
+        assert following is not None and following["id"] == second["id"]
 
     def test_the_turn_budget_stops_a_rambling_run(
             self, user, repo, agent, tmp_path, monkeypatch):

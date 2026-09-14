@@ -18,7 +18,7 @@ You can rename a column, change its role, set a WIP limit, add columns with **Co
 
 ### Cards
 
-Click a card's title to open it. From there you can send it to a stage with the same buttons the issue page has, open the issue or the current run, or **Remove from the board**. Removing a card does not close the issue.
+Click a card's title to open it. From there you can send it to a stage with the same buttons the issue page has, open the issue or the current run, or **Remove from the board**. Removing a card does not close the issue. A card with a run queued or running cannot be removed: open the run from its **Run #** button and press **Stop run** first. Otherwise the run would keep going with no card to reach it from, and the worker would stay busy with it while everything behind it waited.
 
 Cards can be dragged between columns, and dropping one between two others keeps that order. Dragging is bookkeeping: only a stage button starts a run for the built-in worker. A card sitting in Ready with no run is what an external agent polling the claim endpoint takes next (see Agents and tokens).
 
@@ -43,7 +43,7 @@ The repository's **Agents** tab holds six settings that shape every run against 
 
 **Approval gate.** On by default. A run an agent opens against this repository starts as awaiting approval and cannot advance until you approve it from the Runs page. A run you open by pressing a stage button does not wait, because you are the approval.
 
-**Verify command.** One line, run inside the run's checkout after the agent commits, as you, on this machine. A card only reaches Review if it exits zero. Leave it empty and Review means only that the agent stopped there, and the repository's header shows a **no check** badge until you set one. This is the setting that makes the Review column trustworthy while you are away, so set it on any repository with tests.
+**Verify command.** One line, run inside the run's checkout after the agent commits, as you, on this machine, with your environment but without the agent's git identity, so a test suite that makes commits names their author itself. A card only reaches Review if it exits zero. Leave it empty and Review means only that the agent stopped there, and the repository's header shows a **no check** badge until you set one. This is the setting that makes the Review column trustworthy while you are away, so set it on any repository with tests.
 
 **Setup command.** One line, run inside the run's checkout before the agent starts, as you, on this machine: install what the verify command needs. If it does not exit zero the agent never starts, the run fails with its verify marked as an error rather than a verdict, and the output is posted on the issue.
 
