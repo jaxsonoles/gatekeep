@@ -275,6 +275,14 @@ When on, it polls for queued runs and, one at a time:
   `--disable-slash-commands`, so it sees none of the MCP servers, plugins or
   skills configured on the host. That is most of the token bill on a long run,
   and it is the reason a card body cannot steer an agent into your mail.
+- **A tool the mode does not cover asks you, and only you answer.** The one
+  MCP server a run gets is gatekeep's own relay, named as the CLI's
+  `--permission-prompt-tool`. It posts the call to gatekeep and waits; the run's
+  page shows the exact call with **Allow this call** and **Deny**, the phone
+  gets the tool's name and Deny. The relay's token asks and reads the answer,
+  never gives one, and dies with the run. No answer in `GATEKEEP_PROMPT_SECONDS`
+  is a deny, which is what the run always got; `GATEKEEP_PROMPT_RELAY=0` goes
+  back to that.
 
 Swap the CLI with `GATEKEEP_AGENT_CLI` if you drive something else; anything that
 speaks `-p` plus stream-json on stdout will work.

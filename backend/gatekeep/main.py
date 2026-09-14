@@ -18,8 +18,8 @@ from .gitcmd import GitError
 from . import worker as workerlib
 from .worker import Worker
 from .routers import (agents, auth, boards, claude, conversations, git_http, issues,
-                      notify as notify_router, pin as pin_router, previews, repos,
-                      roles, server, users)
+                      notify as notify_router, pin as pin_router, previews,
+                      relay as relay_router, repos, roles, server, users)
 
 
 FRONTEND_DIST = config.ROOT / "frontend" / "dist"
@@ -208,6 +208,7 @@ app.include_router(issues.router)
 app.include_router(boards.router)
 app.include_router(conversations.router)
 app.include_router(agents.router)
+app.include_router(relay_router.router)
 app.include_router(roles.router)
 app.include_router(git_http.router)
 # Before the SPA catch-all below, or /preview/{id}/… would be served index.html.

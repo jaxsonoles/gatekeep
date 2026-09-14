@@ -207,7 +207,7 @@ export interface ServerAgentState {
 
 /* ---------- notify ---------- */
 
-export type NotifyEvent = 'approval' | 'review' | 'failed'
+export type NotifyEvent = 'approval' | 'review' | 'failed' | 'prompt'
 
 /** Your own phone link. The bot is the instance's (an admin set it); the link
  *  to a phone is yours, and so are the PIN and the choice of events. */
@@ -453,6 +453,15 @@ export interface Run {
   card_id: number | null
   /** Queue order among queued runs: highest first, then oldest. */
   priority?: number
+  /** Open tool prompts waiting for a person; only on list rows. */
+  pending_prompts?: number
+}
+
+/** A running agent asking whether one tool call may go ahead. `input` is the
+ *  call's input as JSON text; the answer is one call's, never the policy's. */
+export interface RunPrompt {
+  id: number; run_id: number; tool_name: string; input: string
+  decision: '' | 'allow' | 'deny'; message: string; created_at: string
 }
 
 /** One step of a transcript: what the agent said, or a tool call paired with

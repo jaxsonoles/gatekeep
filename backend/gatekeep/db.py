@@ -243,6 +243,9 @@ CREATE TABLE IF NOT EXISTS agent_runs (
     -- Queue order among queued runs: highest first, then oldest. A person
     -- raises it with "Run next"; nothing else writes it.
     priority      INTEGER NOT NULL DEFAULT 0,
+    -- What the run's permission relay presents. Minted at start, '' at the
+    -- end; grants asking and reading the answer, never answering.
+    relay_token   TEXT NOT NULL DEFAULT '',
     -- The resolved policy, snapshotted as JSON when the run was opened. Never
     -- filtered or joined on, so it stays one opaque column: what matters later
     -- is what this run was allowed to do, not what the role says today.
@@ -259,6 +262,23 @@ CREATE TABLE IF NOT EXISTS run_events (
     kind    TEXT NOT NULL DEFAULT 'log',
     message TEXT NOT NULL
 );
+
+-- A run asking a person whether one tool call may go ahead. Opened by the
+-- relay, answered by the owner (allow on the web, deny anywhere), or closed
+-- as denied when nobody answered in time or the run ended first.
+CREATE TABLE IF NOT EXISTS run_prompts (
+    id          INTEGER PRIMARY KEY,
+    run_id      INTEGER NOT NULL REFERENCES agent_runs(id) ON DELETE CASCADE,
+    tool_name   TEXT NOT NULL,
+    input       TEXT NOT NULL DEFAULT '',        -- the call's input, as JSON text
+    decision    TEXT NOT NULL DEFAULT '',        -- '' open | allow | deny
+    message     TEXT NOT NULL DEFAULT '',        -- why, when denied
+    answered_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    answered_at TEXT,
+    via         TEXT NOT NULL DEFAULT '',        -- '' web | telegram
+    created_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_prompts_run ON run_prompts(run_id, id);
 
 -- Every write that reaches a repo lands here, whoever made it.
 CREATE TABLE IF NOT EXISTS audit_log (
@@ -505,7 +525,9 @@ CREATE TABLE IF NOT EXISTS notify_actions (
     notification_id   INTEGER NOT NULL REFERENCES notifications(id) ON DELETE CASCADE,
     user_id           INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     run_id            INTEGER NOT NULL REFERENCES agent_runs(id) ON DELETE CASCADE,
-    action            TEXT NOT NULL,               -- approve | deny
+    action            TEXT NOT NULL,               -- approve | deny | refuse
+    -- Set for a 'refuse' button: the tool prompt it denies.
+    prompt_id         INTEGER REFERENCES run_prompts(id) ON DELETE CASCADE,
     expires_at        TEXT NOT NULL,
     used_at           TEXT,
     pin_expires_at    TEXT,
@@ -645,6 +667,8 @@ MIGRATIONS: tuple[tuple[str, str, str], ...] = (
     ("cards", "blocked_by", "INTEGER REFERENCES cards(id) ON DELETE SET NULL"),
     ("repos", "setup_cmd", "TEXT NOT NULL DEFAULT ''"),
     ("repos", "budget_usd_month", "REAL NOT NULL DEFAULT 0"),
+    ("agent_runs", "relay_token", "TEXT NOT NULL DEFAULT ''"),
+    ("notify_actions", "prompt_id", "INTEGER REFERENCES run_prompts(id) ON DELETE CASCADE"),
 )
 
 # Indexes over migrated columns. They cannot live in SCHEMA, which runs before

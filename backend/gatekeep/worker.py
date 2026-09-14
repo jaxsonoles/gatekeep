@@ -32,6 +32,7 @@ from __future__ import annotations
 import json
 import os
 import queue
+import secrets
 import shutil
 import signal
 import sqlite3
@@ -43,7 +44,7 @@ from pathlib import Path
 from typing import Any
 
 from . import (claudecode, config, gitcmd, homecopy, hostaccount, notify, pipeline,
-               roles, transcript)
+               prompts, relay, roles, transcript)
 from .auth import Actor, audit
 from .db import cursor, now, set_setting, setting
 from .hostaccount import AccountError, HostAccount
@@ -113,6 +114,10 @@ def _finish(run_id: int, status: str, summary: str, exit_code: int | None,
     """
     stats = stats or {}
     with cursor() as conn:
+        # The relay's token dies with the run, and a question nobody answered
+        # is closed as denied so no button on the page outlives it.
+        prompts.expire(conn, run_id, why="the run ended")
+        conn.execute("UPDATE agent_runs SET relay_token='' WHERE id=?", (run_id,))
         conn.execute(
             """UPDATE agent_runs SET status=?, summary=?, exit_code=?, finished_at=?,
                       verify_status=?, verify_exit_code=?, cost_usd=?, num_turns=?,
@@ -331,8 +336,25 @@ def run_account(run: sqlite3.Row) -> HostAccount | None:
     return account
 
 
+def relay_config(run_id: int, token: str) -> str:
+    """The one MCP server a run gets: gatekeep's own relay, as source on the
+    command line the way hostside travels, under the system interpreter so
+    another account can run it. The URL is loopback, which is the only
+    address gatekeep binds."""
+    source = Path(relay.__file__).read_text(encoding="utf-8")
+    return json.dumps({"mcpServers": {relay.SERVER_NAME: {
+        "command": config.HOST_PYTHON,
+        "args": ["-I", "-c", source],
+        "env": {"GATEKEEP_RELAY_URL": f"http://{config.HOST}:{config.PORT}",
+                "GATEKEEP_RELAY_RUN": str(run_id),
+                "GATEKEEP_RELAY_TOKEN": token,
+                "GATEKEEP_RELAY_WAIT": str(config.PROMPT_SECONDS)},
+    }}})
+
+
 def build_command(task: str, policy: dict[str, Any],
-                  prompt_file: Path | None = None) -> list[str]:
+                  prompt_file: Path | None = None,
+                  mcp_config: Path | None = None) -> list[str]:
     """The exact command line a run executes.
 
     Three flags are unconditional and matter more than they look. Without them a
@@ -357,6 +379,11 @@ def build_command(task: str, policy: dict[str, Any],
         # A file, not argv: instructions run to hundreds of lines and argv has a
         # limit that would truncate them without saying so.
         cmd += ["--append-system-prompt-file", str(prompt_file)]
+    if mcp_config is not None:
+        # Still --strict-mcp-config: this file is the whole MCP world the run
+        # sees, and it holds one server, gatekeep's own relay.
+        cmd += ["--mcp-config", str(mcp_config),
+                "--permission-prompt-tool", relay.PROMPT_TOOL]
     # Each entry is its own argv element because a permission rule such as
     # `Bash(git diff:*)` contains a space that a joined string would split.
     for flag, key in (("--tools", "tools"),
@@ -407,7 +434,8 @@ _IDLE = object()          # the queue had nothing this tick, which is not EOF
 
 def run_cli(run_id: int, worktree: Path, task: str, policy: dict[str, Any],
             prompt_file: Path | None = None,
-            account: HostAccount | None = None) -> tuple[int, str, dict[str, Any]]:
+            account: HostAccount | None = None,
+            mcp_config: Path | None = None) -> tuple[int, str, dict[str, Any]]:
     """Drive the CLI, streaming its output into run_events.
 
     Returns (exit_code, summary, stats).
@@ -422,9 +450,11 @@ def run_cli(run_id: int, worktree: Path, task: str, policy: dict[str, Any],
     `account` is set when the run belongs to another server account; `worktree`
     is then that account's copy, and the CLI runs as it.
     """
-    cmd = build_command(task, policy, prompt_file)
+    cmd = build_command(task, policy, prompt_file, mcp_config)
     timeout = policy.get("timeout_seconds") or config.RUN_TIMEOUT_SECONDS
     bits = [f"--permission-mode {config.PERMISSION_MODE}"]
+    if mcp_config is not None:
+        bits.append("--permission-prompt-tool (asks you)")
     if policy.get("slug"):
         bits.append(f"--role {policy['slug']}")
     if policy.get("model"):
@@ -1073,6 +1103,8 @@ def _execute(run: sqlite3.Row) -> None:
     # arrived.
     subject = commit_subject(run)
     prompt_file: Path | None = None
+    relay_file: Path | None = None
+    relay_name = f"{copy_name}.mcp.json"
     code: int | None = None      # the CLI's, so the handler can report it if known
     stats: dict[str, Any] = {}
     try:
@@ -1093,6 +1125,20 @@ def _execute(run: sqlite3.Row) -> None:
                 prompt_file = config.WORK_DIR / prompt_name
                 prompt_file.write_text(policy["system_prompt"], encoding="utf-8")
 
+        if config.PROMPT_RELAY:
+            # Beside the worktree like the system prompt, and readable only
+            # as much as that is: the token in it asks, it never answers.
+            token = secrets.token_urlsafe(24)
+            with cursor() as conn:
+                conn.execute("UPDATE agent_runs SET relay_token=? WHERE id=?",
+                             (token, run_id))
+            text = relay_config(run_id, token)
+            if away is not None:
+                relay_file = homecopy.write(away, relay_name, text)
+            else:
+                relay_file = config.WORK_DIR / relay_name
+                relay_file.write_text(text, encoding="utf-8")
+
         setup_cmd = (repo["setup_cmd"] or "").strip()
         if setup_cmd:
             sstatus, scode = run_verify(run_id, workdir, setup_cmd, away, "setup")
@@ -1112,7 +1158,7 @@ def _execute(run: sqlite3.Row) -> None:
                 return
 
         code, summary, stats = run_cli(run_id, workdir, run["task"], policy,
-                                       prompt_file, away)
+                                       prompt_file, away, relay_file)
         if away is not None:
             size = homecopy.bring_back(away, copy_name, base_sha, worktree)
             if size:
@@ -1190,9 +1236,12 @@ def _execute(run: sqlite3.Row) -> None:
         land_card(run_id, run["card_id"], branch, "backlog")
     finally:
         if away is not None:
-            homecopy.cleanup(away, copy_name, prompt_name)
-        elif prompt_file is not None:
-            prompt_file.unlink(missing_ok=True)
+            homecopy.cleanup(away, copy_name, prompt_name, relay_name)
+        else:
+            if prompt_file is not None:
+                prompt_file.unlink(missing_ok=True)
+            if relay_file is not None:
+                relay_file.unlink(missing_ok=True)
         subprocess.run(["git", "--git-dir", str(git_dir), "worktree", "remove",
                         "--force", str(worktree)],
                        capture_output=True, check=False)

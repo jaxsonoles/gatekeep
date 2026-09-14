@@ -36,8 +36,10 @@ EXIT_USAGE = 13
 EXIT_TIMEOUT = 124
 EXIT_STOPPED = 130
 
-# The only names an op may create or remove under ~/.cache/gatekeep.
-_NAME = re.compile(r"^(run-[0-9]+|convo-[0-9]+-[0-9]+)(\.system-prompt|\.bundle)?$")
+# The only names an op may create or remove under ~/.cache/gatekeep. The
+# .mcp.json is the run's permission relay config (worker.relay_config).
+_NAME = re.compile(r"^(run-[0-9]+|convo-[0-9]+-[0-9]+)"
+                   r"(\.system-prompt|\.bundle|\.mcp\.json)?$")
 
 
 # --------------------------------------------------------------------------- #

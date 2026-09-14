@@ -21,6 +21,8 @@ On your account page, scroll to **Phone notifications**:
 
 ### Approving from the phone
 
+A fourth event, **A run is waiting on a tool**, is off until you tick it: the agent asked to use a tool its mode does not cover. The message names the tool and carries **Deny** only. Allowing means reading the call, and the call is on the run page, never in a message.
+
 **Deny** is one tap. **Approve** starts a run and the spend with it, so the bot asks you to reply with your PIN. Your reply is deleted from the chat as soon as it is read. Wrong guesses count against the same five as the web, and a lock holds on both. Either way the message is rewritten with the decision and loses its buttons on every device that saw it, and the audit log records the decision as you, noting it came from Telegram.
 
 A button is one tap, once, for one person. It expires after a day, works a single time, and is honoured only from the Telegram account that redeemed your link. Anything else gets "Not available" and learns nothing about the run.

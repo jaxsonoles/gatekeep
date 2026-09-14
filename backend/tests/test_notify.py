@@ -212,7 +212,7 @@ class TestLinkingAPhone:
 class TestWhatIsSent:
     def test_defaults_are_all_three(self, linked):
         assert linked.get("/api/notify").json()["events"] == {
-            "approval": True, "review": True, "failed": True}
+            "approval": True, "review": True, "failed": True, "prompt": False}
 
     def test_a_gated_run_queues_an_approval_request(
             self, linked, bot, repo, agent, agent_token, as_agent):
