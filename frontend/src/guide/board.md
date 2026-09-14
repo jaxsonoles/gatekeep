@@ -18,7 +18,7 @@ You can rename a column, change its role, set a WIP limit, add columns with **Co
 
 ### Cards
 
-Click a card's title to open it. From there you can send it to a stage with the same buttons the issue page has, open the issue or the current run, or **Remove from the board**. Removing a card does not close the issue.
+Click a card's title to open it. From there you can send it to a stage with the same buttons the issue page has, open the issue or the current run, or **Remove from the board**. Removing a card does not close the issue. A card with a run queued or running cannot be removed: open the run from its **Run #** button and press **Stop run** first. Otherwise the run would keep going with no card to reach it from, and the worker would stay busy with it while everything behind it waited.
 
 Cards can be dragged between columns, and dropping one between two others keeps that order. Dragging is bookkeeping: only a stage button starts a run for the built-in worker. A card sitting in Ready with no run is what an external agent polling the claim endpoint takes next (see Agents and tokens).
 
