@@ -115,6 +115,12 @@ PERMISSION_MODE = os.environ.get("GATEKEEP_PERMISSION_MODE", "acceptEdits")
 # not just a number on a report.
 RUN_MAX_BUDGET_USD = float(os.environ.get("GATEKEEP_RUN_MAX_BUDGET", "5.0"))
 
+# How much of an issue's comment thread a run is shown. A card that has been
+# through several stages carries every spec, review and failure report, and
+# replaying all of it forever is a bill that grows with the card's age. The
+# newest spec and the newest review always fit; older comments fall off first.
+TASK_TICKET_BYTES = int(os.environ.get("GATEKEEP_TASK_TICKET_BYTES", "32000"))
+
 # Identity stamped on commits the worker makes on an agent's behalf.
 AGENT_GIT_NAME = os.environ.get("GATEKEEP_AGENT_GIT_NAME", "gatekeep agent")
 AGENT_GIT_EMAIL = os.environ.get("GATEKEEP_AGENT_GIT_EMAIL", "agent@gatekeep.local")

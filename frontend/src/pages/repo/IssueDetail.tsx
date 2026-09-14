@@ -79,6 +79,13 @@ export function IssueDetailPage() {
                 </span>
               )}
               <span className="grow" />
+              {card && (card.card_runs ?? 0) > 0 && (
+                <span className="tiny mono muted"
+                  title="Every run this card has had, across stages">
+                  {card.card_cost_usd == null ? 'cost not reported' : `$${card.card_cost_usd.toFixed(2)}`}
+                  {' '}across {card.card_runs} run{card.card_runs === 1 ? '' : 's'}
+                </span>
+              )}
               {card?.run_id && (
                 <Link className="btn sm" to={`/runs/${card.run_id}`}>Run #{card.run_id}</Link>
               )}

@@ -51,6 +51,10 @@ class AgentPolicyBody(BaseModel):
     agent_approval: bool | None = None
 
 
+class AgentNotesBody(BaseModel):
+    agent_notes: str = Field(default="", max_length=8000)
+
+
 SCOPES = ("mine", "community", "all")
 
 
@@ -316,6 +320,28 @@ def set_agent_policy(owner: str, name: str, body: AgentPolicyBody,
         conn.execute(f"UPDATE repos SET {', '.join(fields)}, updated_at=? WHERE id=?",
                      values)
         audit(conn, actor, "repo.agent_policy", repo["id"], ", ".join(told))
+    return _summary(conn, load_repo(conn, owner, name), actor)
+
+
+@router.put("/{owner}/{name}/agent-notes")
+def set_agent_notes(owner: str, name: str, body: AgentNotesBody,
+                    actor: Actor = Depends(require_human),
+                    conn: sqlite3.Connection = Depends(get_db, scope="function")):
+    """What every run against this repository is told, by its owner.
+
+    Human-only, though it is only data: it is data every *future* run reads,
+    which is exactly where a token would put a standing steer if it could. It
+    reaches the agent fenced, like the ticket, never as instructions.
+    """
+    repo = load_repo(conn, owner, name)
+    check_read(repo, actor)          # a private repo 404s before it 403s (rule 4)
+    if actor.user_id != repo["owner_id"]:
+        raise HTTPException(status_code=403, detail="not your repository")
+    notes = body.agent_notes.strip()
+    conn.execute("UPDATE repos SET agent_notes=?, updated_at=? WHERE id=?",
+                 (notes, now(), repo["id"]))
+    audit(conn, actor, "repo.agent_notes", repo["id"],
+          f"set ({len(notes)} chars)" if notes else "cleared")
     return _summary(conn, load_repo(conn, owner, name), actor)
 
 

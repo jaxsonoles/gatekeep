@@ -333,7 +333,7 @@ function SessionRow({ s }: { s: ClaudeSession }) {
 /* ---------- gatekeep spend ---------- */
 
 function Spend({ spend }: { spend: ServerAgentState['spend'] }) {
-  const rows: [string, SpendWindow][] = [['Last 7 days', spend.week], ['Last 30 days', spend.month], ['All time', spend.all]]
+  const rows: [string, SpendWindow][] = [['Last 24 hours', spend.day], ['Last 7 days', spend.week], ['Last 30 days', spend.month], ['All time', spend.all]]
   const nothing = spend.all.runs === 0 && spend.all.conversations === 0
   return (
     <div className="panel">

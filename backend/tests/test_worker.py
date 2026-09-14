@@ -666,6 +666,8 @@ class TestAccounting:
         detail = user.get(f"/api/runs/{run['id']}").json()["run"]
         assert detail["cost_usd"] == pytest.approx(0.1234)
         assert detail["num_turns"] == 7
+        assert detail["cache_read_tokens"] == 900
+        assert detail["cache_write_tokens"] == 90
         assert detail["duration_ms"] == 4321
         assert detail["input_tokens"] == 1000, "cache reads are most of the input"
         assert detail["output_tokens"] == 42
