@@ -94,6 +94,10 @@ CORS_ORIGINS = [
 # your repos because you ran `./dev.sh serve`; you turn this on deliberately.
 WORKER_ENABLED = os.environ.get("GATEKEEP_WORKER", "") not in ("", "0", "false", "no")
 WORKER_POLL_SECONDS = float(os.environ.get("GATEKEEP_WORKER_POLL", "3"))
+# How many runs execute at once. Never two on the same repository, whatever
+# this says: a card's branch is one line of history, and two runs writing the
+# same worktree parent at once is how it stops being one.
+WORKER_SLOTS = max(1, int(os.environ.get("GATEKEEP_WORKER_SLOTS", "1")))
 
 # Where run worktrees are built. Disposable — removed after every run.
 WORK_DIR = Path(os.environ.get("GATEKEEP_WORK_DIR", DATA_DIR / "work")).resolve()

@@ -19,6 +19,36 @@ export function RepoAgentsPage() {
   const [verifyError, setVerifyError] = useState('')
   const verifyDirty = verifyCmd !== (repo.verify_cmd ?? '')
 
+  const [setupCmd, setSetupCmd] = useState(repo.setup_cmd ?? '')
+  const [budget, setBudget] = useState(String(repo.budget_usd_month ?? 0))
+  const [savingSetup, setSavingSetup] = useState(false)
+  const [savingBudget, setSavingBudget] = useState(false)
+  const [setupError, setSetupError] = useState('')
+  const [budgetError, setBudgetError] = useState('')
+  const setupDirty = setupCmd !== (repo.setup_cmd ?? '')
+  const budgetDirty = Number(budget) !== (repo.budget_usd_month ?? 0)
+
+  // Host execution before the agent starts: the same rule as the verify
+  // command, so the same endpoint shape and the same human-only gate.
+  async function saveSetupCmd() {
+    setSavingSetup(true); setSetupError('')
+    try {
+      await api.put(`/api/repos/${repo.owner}/${repo.name}/setup-cmd`, { setup_cmd: setupCmd })
+      reload()
+    } catch (e) { setSetupError(e instanceof Error ? e.message : String(e)) }
+    finally { setSavingSetup(false) }
+  }
+
+  async function saveBudget() {
+    setSavingBudget(true); setBudgetError('')
+    try {
+      await api.put(`/api/repos/${repo.owner}/${repo.name}/budget`,
+        { budget_usd_month: Number(budget) || 0 })
+      reload()
+    } catch (e) { setBudgetError(e instanceof Error ? e.message : String(e)) }
+    finally { setSavingBudget(false) }
+  }
+
   const [notes, setNotes] = useState(repo.agent_notes ?? '')
   const [savingNotes, setSavingNotes] = useState(false)
   const [notesError, setNotesError] = useState('')
@@ -113,6 +143,52 @@ export function RepoAgentsPage() {
                 Runs as you, on this machine, outside the agent's permission mode.
                 Only you can set it — no agent token can, whatever its scopes.
               </span>
+            </label>
+          </div>
+          <div className="checkline" style={{ marginBottom: 0, alignItems: 'flex-start' }}>
+            <Icon name="settings" size={13} />
+            <label className="body" style={{ width: '100%' }}>
+              <b>Setup command</b>
+              <span>
+                Run inside the run's worktree before the agent starts: install
+                what the verify command needs. If it fails, the agent never
+                starts and the card comes back to Backlog with the output.
+              </span>
+              <div className="row" style={{ gap: 8, marginTop: 8 }}>
+                <input className="input mono grow" value={setupCmd} spellCheck={false}
+                  placeholder="cd backend &amp;&amp; uv sync"
+                  onChange={(e) => setSetupCmd(e.target.value)} />
+                <button className="btn" disabled={!setupDirty || savingSetup}
+                  onClick={saveSetupCmd}>
+                  {savingSetup ? 'Saving…' : 'Save'}
+                </button>
+              </div>
+              {setupError && <Alert>{setupError}</Alert>}
+            </label>
+          </div>
+          <div className="checkline" style={{ marginBottom: 0, alignItems: 'flex-start' }}>
+            <Icon name="run" size={13} />
+            <label className="body" style={{ width: '100%' }}>
+              <b>Monthly budget</b>
+              <span>
+                What this repository's runs may cost in a calendar month, as the
+                CLI reports it. Once it is spent no card is dispatched here until
+                the month turns or you raise it. 0 means no cap.
+                {repo.spent_usd_month != null && (
+                  <> Spent so far this month: <span className="mono">${repo.spent_usd_month.toFixed(2)}</span>.</>
+                )}
+              </span>
+              <div className="row" style={{ gap: 8, marginTop: 8 }}>
+                <span className="mono">$</span>
+                <input className="input mono" type="number" min={0} step="1" value={budget}
+                  style={{ width: 120 }} onChange={(e) => setBudget(e.target.value)} />
+                <span className="tiny faint">per month</span>
+                <button className="btn" disabled={!budgetDirty || savingBudget}
+                  onClick={saveBudget}>
+                  {savingBudget ? 'Saving…' : 'Save'}
+                </button>
+              </div>
+              {budgetError && <Alert>{budgetError}</Alert>}
             </label>
           </div>
           <div className="checkline" style={{ marginBottom: 0, alignItems: 'flex-start' }}>

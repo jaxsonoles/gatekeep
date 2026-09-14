@@ -74,6 +74,9 @@ export interface WorkerState {
   source: 'setting' | 'env'
   env_default: boolean
   running_run_id: number | null
+  running_run_ids?: number[]
+  /** How many runs may execute at once; never two in one repository. */
+  slots?: number
   queued: number
 }
 
@@ -274,6 +277,11 @@ export interface Repo {
   preview_cmd?: string
   /** Owner-only. What every run against this repo is told, fenced as data. */
   agent_notes?: string
+  /** Owner-only. Run in the worktree before the agent starts. */
+  setup_cmd?: string
+  /** Owner-only. What this repo's runs may cost in a calendar month; 0 = no cap. */
+  budget_usd_month?: number
+  spent_usd_month?: number
   /** Whether Quick start is worth offering to *this* viewer: the owner with a
    *  command set, or a visitor to a published repo on a host that can sandbox. */
   can_quick_start: boolean
@@ -443,6 +451,8 @@ export interface Run {
    *  whose transcript could not be written. */
   transcript_path: string
   card_id: number | null
+  /** Queue order among queued runs: highest first, then oldest. */
+  priority?: number
 }
 
 /** One step of a transcript: what the agent said, or a tool call paired with
@@ -573,6 +583,11 @@ export interface Card {
   issue_number: number | null
   issue_state: string | null
   pull_state: string | null
+  /** Another card on this board this one waits for; dispatch is refused until
+   *  the blocker's column has the done role. */
+  blocked_by?: number | null
+  blocked_by_number?: number | null
+  blocker_role?: string | null
 }
 
 export interface BoardData {

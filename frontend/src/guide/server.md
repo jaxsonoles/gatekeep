@@ -2,7 +2,7 @@
 
 ### Worker
 
-The switch that executes runs. On means dispatched cards are picked up within a few seconds and executed with each owner's own Claude Code. Off means dispatched cards queue and wait. The panel shows how many are queued and which run is going.
+The switch that executes runs. On means dispatched cards are picked up within a few seconds and executed with each owner's own Claude Code. Off means dispatched cards queue and wait. The panel shows how many are queued, which runs are going, and how many may go at once (`GATEKEEP_WORKER_SLOTS`, one unless the server sets it; never two in one repository).
 
 **Turn the worker on** and **Turn the worker off** both ask for your PIN, because this is the switch that starts spending for every account on the server. Turning it off never interrupts a run already going. Once flipped here the setting holds across restarts and wins over anything set in the environment.
 

@@ -18,6 +18,45 @@ from .db import now, retry_on_conflict
 
 GAP = 1024.0
 
+
+class BudgetExceeded(ValueError):
+    """The repository's monthly budget is spent. A ValueError so every caller
+    that already refuses a dispatch refuses this one, and its own class so
+    the review handoff can tell it from a missing agent."""
+
+
+def month_spend(conn: sqlite3.Connection, repo_id: int) -> float:
+    """What this repository's runs have cost since the first of the month,
+    UTC, as the CLI reported it. NULL costs stay out."""
+    row = conn.execute(
+        """SELECT COALESCE(SUM(cost_usd), 0) AS spent FROM agent_runs
+           WHERE repo_id = ? AND created_at >= strftime('%Y-%m-01T00:00:00Z', 'now')""",
+        (repo_id,)).fetchone()
+    return float(row["spent"] or 0)
+
+
+def check_budget(conn: sqlite3.Connection, repo: sqlite3.Row) -> None:
+    budget = float(_get(repo, "budget_usd_month") or 0)
+    if budget <= 0:
+        return
+    spent = month_spend(conn, repo["id"])
+    if spent >= budget:
+        raise BudgetExceeded(f"this repository's monthly budget of ${budget:.2f} is "
+                             f"spent (${spent:.2f} so far this month)")
+
+
+def check_blocker(conn: sqlite3.Connection, card: sqlite3.Row) -> None:
+    blocker_id = _get(card, "blocked_by")
+    if not blocker_id:
+        return
+    blocker = conn.execute(
+        """SELECT c.number, bc.role FROM cards c
+           JOIN board_columns bc ON bc.id = c.column_id WHERE c.id = ?""",
+        (blocker_id,)).fetchone()
+    if blocker is not None and blocker["role"] != "done":
+        raise ValueError(f"card #{card['number']} is blocked by #{blocker['number']}, "
+                         f"which is not done")
+
 # A run in any other state is still in flight, and a card with one of those must
 # not be handed to a second agent.
 TERMINAL = ("succeeded", "failed", "denied", "cancelled")
@@ -362,7 +401,7 @@ def in_flight(conn: sqlite3.Connection, card: sqlite3.Row) -> bool:
 def dispatch_stage(conn: sqlite3.Connection, repo: sqlite3.Row, board: sqlite3.Row,
                    card: sqlite3.Row, stage: str, actor: Actor,
                    agent_id: int | None = None, branch: str = "",
-                   task: str = "") -> sqlite3.Row:
+                   task: str = "", narrow: dict[str, Any] | None = None) -> sqlite3.Row:
     """Send a card to a stage. The one path a run opens from the board, whether
     a person pressed Spec, pressed Implement, or gatekeep is handing a landed
     implement run on to the reviewer.
@@ -376,6 +415,8 @@ def dispatch_stage(conn: sqlite3.Connection, repo: sqlite3.Row, board: sqlite3.R
         raise ValueError(f"unknown stage {stage!r}")
     if in_flight(conn, card):
         raise ValueError(f"card #{card['number']} already has a run in flight")
+    check_blocker(conn, card)
+    check_budget(conn, repo)
     agent_id = agent_id or (stage_agent(board, stage) if stage else None) \
         or card["agent_id"]
     if not agent_id:
@@ -392,6 +433,15 @@ def dispatch_stage(conn: sqlite3.Connection, repo: sqlite3.Row, board: sqlite3.R
                  (stage, now(), card["id"]))
     card = conn.execute("SELECT * FROM cards WHERE id=?", (card["id"],)).fetchone()
     policy = policy_for_agent(conn, agent_id)
+    if narrow:
+        # A dispatch may narrow a run, never widen it: the budget is capped at
+        # what the role allows, and the model is a person's choice (the router
+        # refuses it from a token).
+        if narrow.get("model"):
+            policy["model"] = str(narrow["model"])
+        if narrow.get("max_budget_usd"):
+            cap = float(policy.get("max_budget_usd") or config.RUN_MAX_BUDGET_USD)
+            policy["max_budget_usd"] = min(float(narrow["max_budget_usd"]), cap)
     run = open_run(conn, actor, repo, card, agent_id, branch,
                    task or _task_for(conn, card, repo, branch, policy), policy)
     land(conn, card["id"], "ready", branch)

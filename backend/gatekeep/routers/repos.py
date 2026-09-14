@@ -7,7 +7,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field, field_validator
 
-from .. import community, gitcmd
+from .. import community, gitcmd, pipeline
 from ..access import check_read, check_write, git_dir, load_repo, repo_json
 from ..auth import Actor, audit, current_actor, optional_actor, require_human
 from ..db import get_db, now
@@ -53,6 +53,14 @@ class AgentPolicyBody(BaseModel):
 
 class AgentNotesBody(BaseModel):
     agent_notes: str = Field(default="", max_length=8000)
+
+
+class SetupCmdBody(BaseModel):
+    setup_cmd: str = Field(default="", max_length=500)
+
+
+class BudgetBody(BaseModel):
+    budget_usd_month: float = Field(default=0, ge=0, le=100000)
 
 
 SCOPES = ("mine", "community", "all")
@@ -105,15 +113,21 @@ def _summary(conn: sqlite3.Connection, repo: sqlite3.Row,
         """SELECT COUNT(*) FROM cards c JOIN boards b ON b.id = c.board_id
            WHERE b.repo_id = ?""", (repo["id"],)).fetchone()[0]
     empty, last = None, None
+    owner_view = (actor is not None and actor.kind == "user"
+                  and actor.user_id == repo["owner_id"])
+    spent = pipeline.month_spend(conn, repo["id"]) if owner_view and not light else None
     if not light:
         empty = not gd.exists() or gitcmd.is_empty(gd)
         if not empty:
             commits = gitcmd.log(gd, repo["default_branch"], limit=1)
             last = commits[0] if commits else None
-    return repo_json(repo, {
+    extra: dict[str, Any] = {
         "stars": stars, "open_issues": issues, "open_pulls": pulls,
         "card_count": cards, "empty": empty, "last_commit": last,
-    }, actor)
+    }
+    if spent is not None:
+        extra["spent_usd_month"] = spent
+    return repo_json(repo, extra, actor)
 
 
 
@@ -320,6 +334,41 @@ def set_agent_policy(owner: str, name: str, body: AgentPolicyBody,
         conn.execute(f"UPDATE repos SET {', '.join(fields)}, updated_at=? WHERE id=?",
                      values)
         audit(conn, actor, "repo.agent_policy", repo["id"], ", ".join(told))
+    return _summary(conn, load_repo(conn, owner, name), actor)
+
+
+@router.put("/{owner}/{name}/setup-cmd")
+def set_setup_cmd(owner: str, name: str, body: SetupCmdBody,
+                  actor: Actor = Depends(require_human),
+                  conn: sqlite3.Connection = Depends(get_db, scope="function")):
+    """The command run in the worktree before the agent starts. The same
+    thing as verify_cmd at the other end of the run, and the same rule: host
+    execution, so human-only and outside the general PATCH."""
+    repo = load_repo(conn, owner, name)
+    check_read(repo, actor)          # a private repo 404s before it 403s (rule 4)
+    if actor.user_id != repo["owner_id"]:
+        raise HTTPException(status_code=403, detail="not your repository")
+    command = body.setup_cmd.strip()
+    conn.execute("UPDATE repos SET setup_cmd=?, updated_at=? WHERE id=?",
+                 (command, now(), repo["id"]))
+    audit(conn, actor, "repo.setup_cmd", repo["id"], "set" if command else "cleared")
+    return _summary(conn, load_repo(conn, owner, name), actor)
+
+
+@router.put("/{owner}/{name}/budget")
+def set_budget(owner: str, name: str, body: BudgetBody,
+               actor: Actor = Depends(require_human),
+               conn: sqlite3.Connection = Depends(get_db, scope="function")):
+    """What this repository's runs may cost in a calendar month. Human-only:
+    a budget bounds what agents spend, so no agent may move it."""
+    repo = load_repo(conn, owner, name)
+    check_read(repo, actor)
+    if actor.user_id != repo["owner_id"]:
+        raise HTTPException(status_code=403, detail="not your repository")
+    conn.execute("UPDATE repos SET budget_usd_month=?, updated_at=? WHERE id=?",
+                 (body.budget_usd_month, now(), repo["id"]))
+    audit(conn, actor, "repo.budget", repo["id"],
+          f"${body.budget_usd_month:.2f}/month" if body.budget_usd_month else "cleared")
     return _summary(conn, load_repo(conn, owner, name), actor)
 
 

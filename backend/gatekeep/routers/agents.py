@@ -522,6 +522,26 @@ def get_transcript(run_id: int, actor: Actor = Depends(require_human),
             "tool_calls": sum(1 for e in items if e["kind"] == "tool")}
 
 
+@router.post("/runs/{run_id}/next")
+def run_next(run_id: int, actor: Actor = Depends(require_human),
+             conn: sqlite3.Connection = Depends(get_db, scope="function")):
+    """Move a queued run to the front of the queue. A person's call, and only
+    over their own runs; the worker still takes one repository at a time."""
+    run = _own_run(conn, actor, run_id)
+    if run["status"] != "queued":
+        raise HTTPException(status_code=409, detail="only a queued run can be moved")
+    top = conn.execute(
+        "SELECT COALESCE(MAX(priority), 0) AS p FROM agent_runs WHERE status='queued'"
+    ).fetchone()["p"]
+    conn.execute("UPDATE agent_runs SET priority=? WHERE id=?", (top + 1, run_id))
+    conn.execute(
+        "INSERT INTO run_events (run_id, ts, kind, message) VALUES (?,?,?,?)",
+        (run_id, now(), "status", f"moved to the front of the queue by {actor.name}"))
+    audit(conn, actor, "run.next", run["repo_id"], f"run #{run_id}")
+    return {"run": dict(conn.execute("SELECT * FROM agent_runs WHERE id=?",
+                                     (run_id,)).fetchone())}
+
+
 @router.post("/runs/{run_id}/again", status_code=201)
 def run_again(run_id: int, actor: Actor = Depends(require_human),
               conn: sqlite3.Connection = Depends(get_db, scope="function")):

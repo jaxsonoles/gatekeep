@@ -70,10 +70,17 @@ function WorkerPanel() {
             <div className="row tiny faint wrap" style={{ gap: 12, marginBottom: 12 }}>
               <span>{data.queued} queued</span>
               <span>
-                {data.running_run_id
-                  ? <>running <Link to={`/runs/${data.running_run_id}`}>#{data.running_run_id}</Link></>
+                {(data.running_run_ids ?? (data.running_run_id ? [data.running_run_id] : [])).length
+                  ? <>running {(data.running_run_ids ?? [data.running_run_id!]).map((id, i) => (
+                      <span key={id}>{i > 0 && ', '}<Link to={`/runs/${id}`}>#{id}</Link></span>
+                    ))}</>
                   : 'nothing running'}
               </span>
+              {data.slots != null && (
+                <span title="GATEKEEP_WORKER_SLOTS; never two runs in one repository">
+                  {data.slots} slot{data.slots === 1 ? '' : 's'}
+                </span>
+              )}
             </div>
             <div className="row">
               <button className={`btn ${data.enabled ? 'danger' : 'primary'}`} disabled={busy} onClick={() => void flip()}>

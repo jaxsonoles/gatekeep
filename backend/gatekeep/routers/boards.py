@@ -24,9 +24,10 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from ..access import check_read, check_write, load_repo
-from ..pipeline import (GAP, STAGES, _slug, _tail_position, _task_for,
-                        backlog_column, column_by_role, dispatch_stage,
-                        ensure_board, insert_card, open_run, policy_for_agent)
+from ..pipeline import (GAP, STAGES, BudgetExceeded, _slug, _tail_position, _task_for,
+                        backlog_column, check_blocker, check_budget, column_by_role,
+                        dispatch_stage, ensure_board, insert_card, open_run,
+                        policy_for_agent)
 from ..auth import Actor, audit, current_actor, optional_actor, require_human
 from ..db import get_db, now
 
@@ -49,6 +50,8 @@ class CardPatch(BaseModel):
     agent_id: int | None = None
     issue_id: int | None = None
     branch: str | None = Field(default=None, max_length=200)
+    # The *number* of another card on this board, 0 to clear.
+    blocked_by: int | None = Field(default=None, ge=0)
 
 
 class MoveBody(BaseModel):
@@ -84,6 +87,10 @@ class DispatchBody(BaseModel):
     agent_id: int | None = None
     branch: str = Field(default="", max_length=200)
     task: str = Field(default="", max_length=4000)
+    # A person's narrowing of this one run: the budget is capped at the role's,
+    # the model is theirs to pick. A token gets a 403 for either.
+    model: str = Field(default="", max_length=96)
+    max_budget_usd: float = Field(default=0, ge=0, le=1000)
 
 
 def card_json(r: sqlite3.Row) -> dict[str, Any]:
@@ -97,7 +104,8 @@ def _load_card(conn: sqlite3.Connection, board_id: int, number: int) -> sqlite3.
     row = conn.execute(
         """SELECT c.*, a.name AS agent_name, r.status AS run_status,
                   r.verify_status AS verify_status,
-                  i.number AS issue_number, i.state AS issue_state, p.state AS pull_state
+                  i.number AS issue_number, i.state AS issue_state, p.state AS pull_state,
+                  bl.number AS blocked_by_number, blc.role AS blocker_role
            FROM cards c
            LEFT JOIN agents a     ON a.id = c.agent_id
            LEFT JOIN agent_runs r ON r.id = c.run_id
@@ -105,6 +113,8 @@ def _load_card(conn: sqlite3.Connection, board_id: int, number: int) -> sqlite3.
            LEFT JOIN boards bo    ON bo.id = c.board_id
            LEFT JOIN pulls p      ON p.repo_id = bo.repo_id
                                  AND p.number = c.pull_number
+           LEFT JOIN cards bl     ON bl.id = c.blocked_by
+           LEFT JOIN board_columns blc ON blc.id = bl.column_id
            WHERE c.board_id=? AND c.number=?""", (board_id, number)).fetchone()
     if row is None:
         raise HTTPException(status_code=404, detail="card not found")
@@ -135,7 +145,8 @@ def get_board(owner: str, name: str, actor: Actor | None = Depends(optional_acto
     cards = conn.execute(
         """SELECT c.*, a.name AS agent_name, r.status AS run_status,
                   r.verify_status AS verify_status,
-                  i.number AS issue_number, i.state AS issue_state, p.state AS pull_state
+                  i.number AS issue_number, i.state AS issue_state, p.state AS pull_state,
+                  bl.number AS blocked_by_number, blc.role AS blocker_role
            FROM cards c
            LEFT JOIN agents a     ON a.id = c.agent_id
            LEFT JOIN agent_runs r ON r.id = c.run_id
@@ -143,6 +154,8 @@ def get_board(owner: str, name: str, actor: Actor | None = Depends(optional_acto
            LEFT JOIN boards bo    ON bo.id = c.board_id
            LEFT JOIN pulls p      ON p.repo_id = bo.repo_id
                                  AND p.number = c.pull_number
+           LEFT JOIN cards bl     ON bl.id = c.blocked_by
+           LEFT JOIN board_columns blc ON blc.id = bl.column_id
            WHERE c.board_id=? ORDER BY c.position, c.id""",
         (board["id"],)).fetchall()
     return {
@@ -211,11 +224,28 @@ def patch_card(owner: str, name: str, number: int, body: CardPatch,
         fields.append("agent_id = ?"); values.append(body.agent_id or None)
     if body.issue_id is not None:
         fields.append("issue_id = ?"); values.append(body.issue_id or None)
+    if body.blocked_by is not None:
+        blocker_id = None
+        if body.blocked_by:
+            if body.blocked_by == card["number"]:
+                raise HTTPException(status_code=400, detail="a card cannot block itself")
+            blocker = conn.execute(
+                "SELECT id FROM cards WHERE board_id=? AND number=?",
+                (board["id"], body.blocked_by)).fetchone()
+            if blocker is None:
+                raise HTTPException(status_code=400,
+                                    detail=f"no card #{body.blocked_by} on this board")
+            blocker_id = blocker["id"]
+        fields.append("blocked_by = ?"); values.append(blocker_id)
 
     if fields:
         fields.append("updated_at = ?"); values.append(now())
         values.append(card["id"])
         conn.execute(f"UPDATE cards SET {', '.join(fields)} WHERE id=?", values)
+        if body.blocked_by is not None:
+            audit(conn, actor, "card.block", repo["id"],
+                  f"#{number} " + (f"blocked by #{body.blocked_by}" if body.blocked_by
+                                   else "unblocked"))
     return card_json(_load_card(conn, board["id"], number))
 
 
@@ -388,12 +418,21 @@ def dispatch_card(owner: str, name: str, number: int, body: DispatchBody,
     if body.stage and body.stage not in STAGES:
         raise HTTPException(status_code=400,
                             detail=f"stage must be one of {', '.join(STAGES)}")
+    narrow = {"model": body.model, "max_budget_usd": body.max_budget_usd}
+    if any(narrow.values()) and actor.kind != "user":
+        raise HTTPException(status_code=403,
+                            detail="only a person can set a run's model or budget "
+                                   "at dispatch")
     try:
         run = dispatch_stage(conn, repo, board, card, body.stage, actor,
-                             body.agent_id, body.branch, body.task)
+                             body.agent_id, body.branch, body.task, narrow)
     except ValueError as exc:
-        code = 409 if "in flight" in str(exc) else 400
-        raise HTTPException(status_code=code, detail=str(exc)) from exc
+        # A conflict with the board's state, not a bad request: in flight,
+        # blocked, or over budget. The person reads the reason either way.
+        text = str(exc)
+        conflict = ("in flight" in text or "blocked by" in text
+                    or isinstance(exc, BudgetExceeded))
+        raise HTTPException(status_code=409 if conflict else 400, detail=text) from exc
     return {"run": dict(run), "card": card_json(_load_card(conn, board["id"], number))}
 
 
@@ -423,10 +462,19 @@ def claim_card(owner: str, name: str,
     ready = column_by_role(conn, board["id"], "ready")
     if ready is None:
         raise HTTPException(status_code=409, detail="this board has no 'ready' column")
+    try:
+        check_budget(conn, repo)
+    except BudgetExceeded as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
+    # A blocked card is skipped, not refused: the loop asked for work, and the
+    # next card down may be free.
     card = conn.execute(
         """SELECT * FROM cards
            WHERE column_id=? AND run_id IS NULL AND (agent_id IS NULL OR agent_id=?)
+             AND (blocked_by IS NULL OR blocked_by IN
+                  (SELECT c2.id FROM cards c2 JOIN board_columns bc ON bc.id = c2.column_id
+                   WHERE bc.role = 'done'))
            ORDER BY position, id LIMIT 1""", (ready["id"], who)).fetchone()
     if card is None:
         return {"card": None, "run": None}

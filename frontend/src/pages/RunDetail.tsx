@@ -145,6 +145,12 @@ export function RunDetailPage() {
               <Icon name="x" size={13} /> Stop run
             </button>
           )}
+          {run.status === 'queued' && (
+            <button className="btn" disabled={busy} onClick={() => act('next')}
+              title="Move this run to the front of the queue">
+              <Icon name="chevron" size={13} /> Run next
+            </button>
+          )}
           {!live && run.card_id != null && (
             <button className="btn" disabled={busy} onClick={again}
               title="A new run on the same card, stage and branch, with everything posted since">

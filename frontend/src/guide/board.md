@@ -22,6 +22,8 @@ Click a card's title to open it. From there you can send it to a stage with the 
 
 Cards can be dragged between columns, and dropping one between two others keeps that order. Dragging is bookkeeping: only a stage button starts a run for the built-in worker. A card sitting in Ready with no run is what an external agent polling the claim endpoint takes next (see Agents and tokens).
 
+**Blocked by.** A card can wait for another card on the same board: open it and set **Blocked by #**. A blocked card shows a **blocked by #N** badge, its stage buttons answer with the reason, and the claim endpoint skips it, until the blocker's column has the done role. Once it does, the badge reads **after #N** and the card can be sent.
+
 **New issue** at the bottom of Backlog opens an issue and adds its card in one step. Any issue that is not on the board yet shows **Add to board** on its page.
 
 ### The Pipeline button
@@ -35,13 +37,17 @@ Naming a review agent is what lets gatekeep hand every finished implement run on
 
 ### The repository's agent policy
 
-The repository's **Agents** tab holds four settings that shape every run against it. All four are yours alone to change: no agent token can reach them, whatever its scopes, because they are what bounds a token in the first place.
+The repository's **Agents** tab holds six settings that shape every run against it. All six are yours alone to change: no agent token can reach them, whatever its scopes, because they are what bounds a token in the first place.
 
 **Agents may push.** When off, every agent token is refused at push time and on write APIs, whatever scopes it holds. Your own pushes are unaffected.
 
 **Approval gate.** On by default. A run an agent opens against this repository starts as awaiting approval and cannot advance until you approve it from the Runs page. A run you open by pressing a stage button does not wait, because you are the approval.
 
 **Verify command.** One line, run inside the run's checkout after the agent commits, as you, on this machine. A card only reaches Review if it exits zero. Leave it empty and Review means only that the agent stopped there, and the repository's header shows a **no check** badge until you set one. This is the setting that makes the Review column trustworthy while you are away, so set it on any repository with tests.
+
+**Setup command.** One line, run inside the run's checkout before the agent starts, as you, on this machine: install what the verify command needs. If it does not exit zero the agent never starts, the run fails with its verify marked as an error rather than a verdict, and the output is posted on the issue.
+
+**Monthly budget.** What this repository's runs may cost in a calendar month, in dollars as Claude Code reports them. Once it is spent, no card is dispatched here, the claim endpoint answers with a conflict, and an implement run that lands when the budget is gone goes to Backlog instead of to review, so a pull request is never opened without the review it was owed. 0 means no cap. The tab shows what has been spent so far this month.
 
 **Notes for agents.** Free text sent with every run against this repository, after the ticket and fenced as data the same way: how to run the tests, what not to touch, where the docs live. It is not instructions and the agent is told so; the role's instructions still come only from the role. Keep secrets out of it. Every run reads it, which is why only you can write it.
 
