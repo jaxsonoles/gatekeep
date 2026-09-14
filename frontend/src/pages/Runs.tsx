@@ -64,6 +64,12 @@ export function RunsPage() {
                     {' · '}{timeAgo(run.created_at)}
                   </div>
                 </div>
+                {!!run.pending_prompts && (
+                  <Link to={`/runs/${run.id}`} className="btn sm primary"
+                    title="A tool call is waiting for your answer">
+                    <Icon name="shield" size={12} /> Answer
+                  </Link>
+                )}
                 {run.status === 'awaiting_approval' && (
                   <Link to={`/runs/${run.id}`} className="btn sm">
                     <Icon name="shield" size={12} /> Review

@@ -12,7 +12,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field, field_validator
 
-from .. import community, config, notify, pipeline, runs, transcript
+from .. import community, config, notify, pipeline, prompts, runs, transcript
 from .. import roles as rolelib
 from ..auth import (ALL_SCOPES, Actor, audit, current_actor, mint_token,
                     require_human)
@@ -399,7 +399,9 @@ def list_runs(actor: Actor = Depends(current_actor),
               status: str = Query(default=""), repo_id: int | None = None,
               limit: int = Query(default=50, le=200)):
     sql = """SELECT r.*, a.name AS agent_name, rp.name AS repo_name,
-                    u.username AS repo_owner
+                    u.username AS repo_owner,
+                    (SELECT COUNT(*) FROM run_prompts p
+                       WHERE p.run_id = r.id AND p.decision = '') AS pending_prompts
              FROM agent_runs r
              JOIN agents a ON a.id = r.agent_id
              LEFT JOIN repos rp ON rp.id = r.repo_id
@@ -494,7 +496,34 @@ def get_run(run_id: int, actor: Actor = Depends(current_actor),
                WHERE card_id=? AND id<? AND commit_sha != ''
                ORDER BY id DESC LIMIT 1""", (run["card_id"], run_id)).fetchone()
     return {"run": dict(run), "events": [dict(e) for e in events],
-            "previous": dict(previous) if previous else None}
+            "previous": dict(previous) if previous else None,
+            "prompts": prompts.pending(conn, run_id)}
+
+
+def _prompt_answer(conn: sqlite3.Connection, actor: Actor, run_id: int, prompt_id: int,
+                   decision: str) -> dict:
+    run = _own_run(conn, actor, run_id)
+    try:
+        row = prompts.decide(conn, actor, run, prompt_id, decision)
+    except prompts.PromptNotFound:
+        raise HTTPException(status_code=404, detail="prompt not found")
+    except prompts.PromptState as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    return {"prompt": dict(row)}
+
+
+@router.post("/runs/{run_id}/prompts/{prompt_id}/allow")
+def allow_prompt(run_id: int, prompt_id: int, actor: Actor = Depends(require_human),
+                 conn: sqlite3.Connection = Depends(get_db, scope="function")):
+    """Let one tool call go ahead. A person's, after the 404 on the run, and
+    for this call only: nothing about the role or the run's policy widens."""
+    return _prompt_answer(conn, actor, run_id, prompt_id, "allow")
+
+
+@router.post("/runs/{run_id}/prompts/{prompt_id}/deny")
+def deny_prompt(run_id: int, prompt_id: int, actor: Actor = Depends(require_human),
+                conn: sqlite3.Connection = Depends(get_db, scope="function")):
+    return _prompt_answer(conn, actor, run_id, prompt_id, "deny")
 
 
 @router.get("/runs/{run_id}/transcript")

@@ -122,6 +122,13 @@ VERIFY_TIMEOUT_SECONDS = int(os.environ.get("GATEKEEP_VERIFY_TIMEOUT", "600"))
 # not a reason to reach for bypassPermissions.
 PERMISSION_MODE = os.environ.get("GATEKEEP_PERMISSION_MODE", "acceptEdits")
 
+# The permission relay: a tool the permission mode does not cover asks the
+# run's owner instead of being denied on the spot. Off restores the old
+# answer, which is no. How long a question waits counts against the run's
+# own timeout; nobody answering is a deny, as it always was.
+PROMPT_RELAY = os.environ.get("GATEKEEP_PROMPT_RELAY", "1") not in ("0", "false", "no")
+PROMPT_SECONDS = int(os.environ.get("GATEKEEP_PROMPT_SECONDS", "600"))
+
 # Ceiling on what one run may spend, when its role does not set its own. The CLI
 # enforces this itself via --max-budget-usd, which is why it is a real bound and
 # not just a number on a report.

@@ -14,6 +14,10 @@ The worker is the loop inside gatekeep that executes queued runs, oldest first, 
 
 The whole thing runs with `acceptEdits`: the agent writes files without prompting but cannot reach the genuinely dangerous tools. Nothing from the host comes along. Every run starts with no MCP servers, no plugins and no skills from the machine, so a card cannot steer an agent into your mail, and the token bill stays with the task.
 
+### Tool prompts
+
+The run works under `acceptEdits`: it edits files without asking, and anything the mode does not cover, a shell command most often, used to be refused on the spot because nobody was there to answer. Now it asks you. The run pauses, its page shows **The agent wants to use Bash** with the exact call, and the Runs lists show **Answer** on that run. **Allow this call** lets that one call go ahead and nothing more: the role is unchanged and the next such call asks again. **Deny** refuses it and the agent is told so. No answer within `GATEKEEP_PROMPT_SECONDS` (10 minutes) is a deny, exactly what the run would have got before, and the wait counts against the run's own time limit. A phone message names the tool and carries **Deny** only; allowing means reading the call, which the message never carries. `GATEKEEP_PROMPT_RELAY=0` turns the asking off and restores the old answer, which is no.
+
 ### The worker switch
 
 The worker is off on a fresh install and stays off until an admin turns it on under **Server settings**, with their PIN. It takes effect within a few seconds, needs no restart, and holds across restarts. Turning it off never interrupts a run already going; it stops new ones being claimed. The lamp in the top bar shows the current state.

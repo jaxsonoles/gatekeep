@@ -35,7 +35,7 @@ from .db import cursor, now, set_setting, setting
 
 # What a person may subscribe to. Approval is the one that stops work until
 # somebody acts; the other two are things that have already happened.
-EVENTS = ("approval", "review", "failed")
+EVENTS = ("approval", "review", "failed", "prompt")
 DEFAULT_EVENTS = ",".join(EVENTS)
 
 SETTING_TOKEN = "telegram.bot_token"
@@ -299,6 +299,10 @@ def compose(run: sqlite3.Row, event: str, base_url: str, note: str = "") -> tupl
         bits.append(_outcome(run))
         if _money(run["cost_usd"]):
             bits.append(_money(run["cost_usd"]))
+    elif event == "prompt":
+        # The tool's name and nothing of its input: the command is the agent's
+        # words. Deny from here; allowing means reading it, on the page.
+        head = "✋ <b>Waiting on a tool</b>"
     else:
         head = "🔔 <b>gatekeep</b>"
     lines = [f"{head} · {e(repo)}", e(subject), " · ".join(bits) + f" · run #{run['id']}"]
@@ -308,7 +312,8 @@ def compose(run: sqlite3.Row, event: str, base_url: str, note: str = "") -> tupl
     return "\n".join(lines), url
 
 
-def emit(conn: sqlite3.Connection, event: str, run_id: int, note: str = "") -> int | None:
+def emit(conn: sqlite3.Connection, event: str, run_id: int, note: str = "",
+         prompt_id: int | None = None) -> int | None:
     """Queue a message about a run for its owner, if they asked for this kind.
     Returns the outbox row id, or None when nothing will be sent.
 
@@ -346,6 +351,15 @@ def emit(conn: sqlite3.Connection, event: str, run_id: int, note: str = "") -> i
                    VALUES (?,?,?,?,?,?,?)""",
                 (secrets.token_urlsafe(18), nid, run["owner_id"], run_id, action,
                  expires, ts))
+    elif event == "prompt" and prompt_id is not None:
+        # One button: Deny. It works only as long as the question is open,
+        # which is at most the relay's wait.
+        conn.execute(
+            """INSERT INTO notify_actions (token, notification_id, user_id, run_id,
+                                           action, prompt_id, expires_at, created_at)
+               VALUES (?,?,?,?,?,?,?,?)""",
+            (secrets.token_urlsafe(18), nid, run["owner_id"], run_id, "refuse",
+             prompt_id, _in(config.PROMPT_SECONDS), ts))
     _wake()
     return nid
 
@@ -392,9 +406,42 @@ def settle(conn: sqlite3.Connection, run_id: int, line: str) -> None:
         _wake()
 
 
+def settle_prompt(conn: sqlite3.Connection, prompt_id: int, line: str) -> None:
+    """A tool prompt was answered or closed: its button stops working and the
+    message that carried it shows the outcome."""
+    ts = now()
+    rows = conn.execute(
+        "SELECT notification_id FROM notify_actions WHERE prompt_id=? AND used_at IS NULL",
+        (prompt_id,)).fetchall()
+    conn.execute("UPDATE notify_actions SET used_at=? WHERE prompt_id=? AND used_at IS NULL",
+                 (ts, prompt_id))
+    stamp = time.strftime("%H:%M UTC", time.gmtime())
+    edited = False
+    for r in rows:
+        conn.execute(
+            """UPDATE notifications SET status='failed', error='decided before it was sent'
+               WHERE id=? AND kind='message' AND status='pending'""", (r["notification_id"],))
+        sent = conn.execute(
+            """SELECT * FROM notifications WHERE id=? AND kind='message'
+               AND status='sent' AND message_id IS NOT NULL""",
+            (r["notification_id"],)).fetchone()
+        if sent is None:
+            continue
+        conn.execute(
+            """INSERT INTO notifications (user_id, run_id, event, kind, text, url, next_at,
+                                          chat_id, message_id, edit_of, created_at)
+               VALUES (?,?,?,'edit',?,?,?,?,?,?,?)""",
+            (sent["user_id"], sent["run_id"], "prompt",
+             f"{sent['text']}\n\n<i>{html.escape(line)} · {stamp}</i>", sent["url"], ts,
+             sent["chat_id"], sent["message_id"], sent["id"], ts))
+        edited = True
+    if edited:
+        _wake()
+
+
 def _keyboard(conn: sqlite3.Connection, row: sqlite3.Row) -> dict[str, Any] | None:
     buttons: list[dict[str, str]] = []
-    if row["kind"] == "message" and row["event"] == "approval":
+    if row["kind"] == "message" and row["event"] in ("approval", "prompt"):
         for a in conn.execute(
                 """SELECT action, token FROM notify_actions WHERE notification_id=?
                    AND used_at IS NULL ORDER BY id""", (row["id"],)):
@@ -592,7 +639,24 @@ def _handle_callback(cq: dict[str, Any]) -> None:
         if actor is None:
             _answer(token, callback_id, "Not available.")
             return
-        from . import runs
+        from . import prompts, runs
+        if action["action"] == "refuse":
+            run = conn.execute("SELECT * FROM agent_runs WHERE id=?",
+                               (action["run_id"],)).fetchone()
+            try:
+                if run is None:
+                    raise prompts.PromptNotFound("gone")
+                prompts.decide(conn, actor, run, action["prompt_id"], "deny",
+                               via="telegram", message="denied from the phone")
+            except prompts.PromptState as exc:
+                settle_prompt(conn, action["prompt_id"], "Already decided")
+                _answer(token, callback_id, str(exc).capitalize() + ".")
+                return
+            except prompts.PromptNotFound:
+                _answer(token, callback_id, "Not available.")
+                return
+            _answer(token, callback_id, "Denied.")
+            return
         if action["action"] == "deny":
             try:
                 runs.decide(conn, actor, action["run_id"], "deny", via="telegram")

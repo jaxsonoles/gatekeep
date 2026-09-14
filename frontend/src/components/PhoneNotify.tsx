@@ -12,6 +12,8 @@ const EVENTS: { id: NotifyEvent; label: string; hint: string }[] = [
     hint: 'A card landed in review, or an agent opened a pull request.' },
   { id: 'failed', label: 'A run failed',
     hint: 'It stopped, timed out, or the repository’s check rejected it.' },
+  { id: 'prompt', label: 'A run is waiting on a tool',
+    hint: 'The agent asked to use a tool the mode does not cover. The message names the tool and carries Deny; allowing means reading the call, on the run page.' },
 ]
 
 /** Your phone. One bot per instance, one phone per account: Connect hands you

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { api, Commit, DiffFile, DiffStats, Repo, Run, RunEvent, Transcript, TranscriptEntry } from '../lib/api'
+import { api, Commit, DiffFile, DiffStats, Repo, Run, RunEvent, RunPrompt, Transcript, TranscriptEntry } from '../lib/api'
 import { usePinGate } from '../lib/pin'
 import { useAsync } from '../lib/useAsync'
 import { fullDate, timeAgo } from '../lib/format'
@@ -10,7 +10,7 @@ import { StageBadge } from '../components/Pipeline'
 
 type Compare = { files: DiffFile[]; stats: DiffStats; commits: Commit[] }
 type Previous = { id: number; commit_sha: string } | null
-type RunPage = { run: Run; events: RunEvent[]; previous?: Previous }
+type RunPage = { run: Run; events: RunEvent[]; previous?: Previous; prompts?: RunPrompt[] }
 
 export function RunDetailPage() {
   const { runId } = useParams()
@@ -87,7 +87,9 @@ export function RunDetailPage() {
         data.setData((prev) => {
           const seen = prev ? prev.events[prev.events.length - 1]?.id ?? 0 : 0
           const fresh = next.events.filter((e) => e.id > seen)
-          return prev ? { run: next.run, events: [...prev.events, ...fresh] } : next
+          return prev
+            ? { ...prev, run: next.run, events: [...prev.events, ...fresh], prompts: next.prompts }
+            : next
         })
       } catch { /* the next tick tries again */ }
     }, 3000)
@@ -98,6 +100,17 @@ export function RunDetailPage() {
   if (data.error || !data.data || !run) return <Alert>{data.error ?? 'Run not found'}</Alert>
   const { events } = data.data
   const previous = data.data.previous ?? null
+  const prompts = data.data.prompts ?? []
+
+  async function answer(prompt: RunPrompt, decision: 'allow' | 'deny') {
+    setBusy(true); setError(null)
+    try {
+      await api.post(`/api/runs/${runId}/prompts/${prompt.id}/${decision}`)
+      data.reload()
+    }
+    catch (e: any) { setError(e.message) }
+    finally { setBusy(false) }
+  }
 
   // A short one-line task is fully said by the heading; only show it again
   // verbatim when there is more to it than the heading fits.
@@ -167,6 +180,29 @@ export function RunDetailPage() {
       </div>
 
       {error && <Alert>{error}</Alert>}
+
+      {prompts.map((p) => (
+        <div className="panel flagged" key={p.id}>
+          <div className="panel-head"><Icon name="shield" /> <b>The agent wants to use {p.tool_name}</b></div>
+          <div className="panel-body">
+            <p className="tiny muted" style={{ marginTop: 0 }}>
+              This call is outside what the permission mode allows on its own, so the run is
+              paused until you answer. Allow is for this one call only; it changes nothing
+              about the role. No answer within the wait is a deny.
+            </p>
+            <pre className="codeblock tiny" style={{ margin: '0 0 10px' }}>{p.input}</pre>
+            <div className="row">
+              <button className="btn primary" disabled={busy} onClick={() => answer(p, 'allow')}>
+                <Icon name="check" size={13} /> Allow this call
+              </button>
+              <button className="btn danger" disabled={busy} onClick={() => answer(p, 'deny')}>
+                <Icon name="x" size={13} /> Deny
+              </button>
+              <span className="tiny faint">asked {timeAgo(p.created_at)}</span>
+            </div>
+          </div>
+        </div>
+      ))}
 
       {run.status === 'awaiting_approval' && (
         <div className="panel flagged">
