@@ -17,6 +17,7 @@ import { RolesPage } from './pages/Roles'
 import { RoleDetailPage } from './pages/RoleDetail'
 import { RunsPage } from './pages/Runs'
 import { RunDetailPage } from './pages/RunDetail'
+import { AutomationsPage } from './pages/Automations'
 import { PeoplePage } from './pages/People'
 import { ServerPage } from './pages/Server'
 import { ServerAgentPage } from './pages/ServerAgent'
@@ -133,6 +134,7 @@ export function App() {
         <Route path="roles/:roleId" element={<RoleDetailPage />} />
         <Route path="runs" element={<RunsPage />} />
         <Route path="runs/:runId" element={<RunDetailPage />} />
+        <Route path="automations" element={<AutomationsPage />} />
         <Route path="server-agent" element={<ServerAgentPage />} />
       </Route>
 

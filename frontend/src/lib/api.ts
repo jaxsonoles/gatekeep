@@ -417,6 +417,43 @@ export interface SharedSetup {
   agent_notes: string; budget_usd_month: number; updated_at: string
 }
 
+/** What an automation can fire into. Never 'review' — that hop is gatekeep's
+ *  own, made once per implement run (rule 22). */
+export type AutomationStage = 'spec' | 'implement'
+
+/** How an automation decides when to fire: a clock, an event in its own
+ *  repository, or nothing but Run now. */
+export type TriggerKind = 'daily' | 'event' | 'manual'
+
+/** The closed list an 'event' trigger may watch for. */
+export type TriggerEvent = 'push' | 'issue_open' | 'pull_open' | ''
+
+/** A standing instruction to the worker, fired on a trigger its owner chose.
+ *  A catalog listing (`mine: false`) never carries `repo_id`, `repo_name`,
+ *  `enabled`, `last_run_at`, `next_run_at` or `last_event_id` — the recipe is
+ *  shared, never the owner's business. */
+export interface Automation {
+  id: number
+  repo_id: number | null; repo_name?: string | null
+  name: string; task: string; stage: AutomationStage
+  trigger_kind: TriggerKind; trigger_event: TriggerEvent
+  run_time: string
+  enabled: boolean; published: boolean; topics: string[]
+  origin_id: number | null
+  last_run_at: string | null; next_run_at: string | null
+  owner_name?: string; owner_accent?: string
+  mine: boolean
+  created_at: string; updated_at: string
+}
+
+/** `GET /api/automations?scope=community`: published automations, their
+ *  topics, and what this account has published itself. */
+export interface AutomationCatalog {
+  automations: Automation[]
+  topics: { name: string; count: number }[]
+  yours: Automation[]
+}
+
 /** What a run may leave behind. Enforced by the worker when it stages the
  *  commit, not by the CLI — so it holds even when the agent ignores it. */
 export type WriteScope = 'none' | 'docs' | 'code'

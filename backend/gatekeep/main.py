@@ -11,14 +11,15 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from . import automations as automationslib
 from . import chat, claudecode, config, hostaccount, notify, preview, roles as rolelib
 from .auth import Actor, hash_password, link_account, verify_password
 from .db import cursor, init_db, now
 from .gitcmd import GitError
 from . import worker as workerlib
 from .worker import Worker
-from .routers import (agents, auth, boards, claude, conversations, git_http, issues,
-                      notify as notify_router, pin as pin_router, previews,
+from .routers import (agents, auth, automations, boards, claude, conversations, git_http,
+                      issues, notify as notify_router, pin as pin_router, previews,
                       relay as relay_router, repos, roles, server, setups as setups_router,
                       users)
 
@@ -165,6 +166,11 @@ async def lifespan(app: FastAPI):
     notifier = notify.Notifier() if config.NOTIFY_ENABLED else None
     if notifier:
         notifier.start()
+    # Unconditional too: the switch is GATEKEEP_AUTOMATIONS, checked on every
+    # tick the same way the worker checks its own, so it can be flipped back
+    # on without a restart.
+    scheduler = automationslib.Scheduler()
+    scheduler.start()
     try:
         yield
     finally:
@@ -173,6 +179,7 @@ async def lifespan(app: FastAPI):
         reaper.stop()
         if notifier:
             notifier.stop()
+        scheduler.stop()
         claudecode.forget()
 
 
@@ -212,6 +219,7 @@ app.include_router(agents.router)
 app.include_router(relay_router.router)
 app.include_router(setups_router.router)
 app.include_router(roles.router)
+app.include_router(automations.router)
 app.include_router(git_http.router)
 # Before the SPA catch-all below, or /preview/{id}/… would be served index.html.
 app.include_router(previews.router)

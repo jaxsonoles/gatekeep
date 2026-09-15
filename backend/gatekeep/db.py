@@ -565,6 +565,46 @@ CREATE INDEX IF NOT EXISTS idx_notify_pending ON notifications(status, next_at);
 CREATE INDEX IF NOT EXISTS idx_notify_run ON notifications(run_id);
 CREATE INDEX IF NOT EXISTS idx_notify_actions_run ON notify_actions(run_id);
 
+-- A standing instruction to the worker: "send me a progress report every
+-- morning". A background thread fires it like a person pressing Dispatch, so
+-- everything downstream — the run, the review hop, the pull — is the same
+-- card the board already knows how to move. repo_id is nullable: an
+-- automation adopted from Community Tools arrives with none, disabled, until
+-- its new owner picks a repository of their own (the same closed-on-arrival
+-- stance roles.close_role takes, rule 16).
+CREATE TABLE IF NOT EXISTS automations (
+    id           INTEGER PRIMARY KEY,
+    owner_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    repo_id      INTEGER REFERENCES repos(id) ON DELETE SET NULL,
+    name         TEXT NOT NULL,
+    task         TEXT NOT NULL,
+    stage        TEXT NOT NULL DEFAULT 'implement',
+    -- 'daily' fires on a clock, 'event' on something happening in repo_id,
+    -- 'manual' never fires on its own. 'daily' is the default because every
+    -- row that predates this column was a clock schedule.
+    trigger_kind  TEXT NOT NULL DEFAULT 'daily',
+    trigger_event TEXT NOT NULL DEFAULT '',
+    -- UTC HH:MM this fires at, once a day. Only meaningful for trigger_kind='daily'.
+    run_time     TEXT NOT NULL DEFAULT '09:00',
+    enabled      INTEGER NOT NULL DEFAULT 1,
+    published    INTEGER NOT NULL DEFAULT 0,
+    topics       TEXT NOT NULL DEFAULT '',
+    -- Provenance only, never a live link: the automation this was adopted
+    -- from. The author may edit or delist theirs afterwards and this is
+    -- untouched, same as agent_roles.
+    origin_id    INTEGER REFERENCES automations(id) ON DELETE SET NULL,
+    last_run_at  TEXT,
+    next_run_at  TEXT,
+    -- The highest audit_log id this event-triggered automation has already
+    -- considered, so a burst of matching rows fires it once, not once per row.
+    last_event_id INTEGER,
+    created_at   TEXT NOT NULL,
+    updated_at   TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_automations_owner ON automations(owner_id);
+CREATE INDEX IF NOT EXISTS idx_automations_due ON automations(enabled, next_run_at);
+
 CREATE INDEX IF NOT EXISTS idx_issues_repo   ON issues(repo_id, state);
 CREATE INDEX IF NOT EXISTS idx_pulls_repo    ON pulls(repo_id, state);
 CREATE INDEX IF NOT EXISTS idx_runs_agent    ON agent_runs(agent_id, created_at DESC);
@@ -702,6 +742,9 @@ MIGRATIONS: tuple[tuple[str, str, str], ...] = (
     ("repos", "auto_loop", "INTEGER NOT NULL DEFAULT 0"),
     ("agent_runs", "fail_reason", "TEXT NOT NULL DEFAULT ''"),
     ("agent_runs", "fail_fix", "TEXT NOT NULL DEFAULT ''"),
+    ("automations", "trigger_kind", "TEXT NOT NULL DEFAULT 'daily'"),
+    ("automations", "trigger_event", "TEXT NOT NULL DEFAULT ''"),
+    ("automations", "last_event_id", "INTEGER"),
 )
 
 # Indexes over migrated columns. They cannot live in SCHEMA, which runs before
@@ -709,6 +752,8 @@ MIGRATIONS: tuple[tuple[str, str, str], ...] = (
 POST_MIGRATION = """
 CREATE UNIQUE INDEX IF NOT EXISTS idx_users_os_user
     ON users(os_user) WHERE os_user IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_automations_trigger
+    ON automations(enabled, trigger_kind);
 """
 
 
