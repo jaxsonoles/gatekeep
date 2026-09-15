@@ -46,10 +46,10 @@ export function CommunityPage() {
         <div>
           <h1 className="h1">Community Tools</h1>
           <p className="lede-text">
-            What other people on this gatekeep chose to share — the repositories they
-            built, the roles they worked out, the agents they wired up, and the
-            setups they run them with. Everyone here has an account, so you know
-            who made each one.
+            What other people on this gatekeep chose to share: the repositories they
+            built, the roles they worked out, the agents they wired up, the
+            setups they run them with, and the automations they set going.
+            Everyone here has an account, so you know who made each one.
           </p>
         </div>
       </div>

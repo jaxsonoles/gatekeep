@@ -45,9 +45,9 @@ STAGES = ("spec", "implement")
 TRIGGERS = ("daily", "event", "manual")
 
 # The closed list of things an event trigger may watch for, each an audit
-# action this codebase already writes. Chosen because none of the three can be
-# caused by the run the automation itself just opened, other than through its
-# own issue — which `actor_kind = 'system'` excludes (see `due_event`).
+# action this codebase already writes. `due_event` counts only a person's own
+# actor_kind='user' rows, so none of the three can loop back on the automation
+# itself, the issue it just filed, or the agent run it just started.
 EVENTS = {
     "push": "git.push",
     "issue_open": "issue.open",
@@ -238,8 +238,11 @@ def due_event(conn: sqlite3.Connection) -> list[sqlite3.Row]:
     """One row per event-triggered automation that has a matching audit row
     past its cursor, each carrying the highest matching id as `event_id` —
     firing on that id rather than on the row that happened to trigger it is
-    what makes a burst one trigger. Excludes `actor_kind='system'` so an
-    automation never re-fires on the issue or run it just opened."""
+    what makes a burst one trigger. Only `actor_kind='user'` counts, not just
+    `!= 'system'`: an agent run the automation itself started can file its own
+    issue.open or pull.open, and that would otherwise pass the cursor and
+    fire the automation again. A person's own action is the only thing this
+    trigger watches for."""
     out: list[sqlite3.Row] = []
     for event_id, action in EVENTS.items():
         out.extend(conn.execute(
@@ -249,7 +252,7 @@ def due_event(conn: sqlite3.Connection) -> list[sqlite3.Row]:
                WHERE a.enabled=1 AND a.trigger_kind='event' AND a.trigger_event=?
                  AND a.repo_id IS NOT NULL AND al.action=?
                  AND al.id > COALESCE(a.last_event_id, 0)
-                 AND al.actor_kind != 'system'
+                 AND al.actor_kind = 'user'
                GROUP BY a.id""",
             (event_id, action)).fetchall())
     return out[:20]

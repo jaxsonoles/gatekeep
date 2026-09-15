@@ -2,7 +2,7 @@ import { FormEvent, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api, Automation, AutomationStage, Repo, TriggerEvent, TriggerKind } from '../lib/api'
 import { useAsync } from '../lib/useAsync'
-import { timeAgo } from '../lib/format'
+import { fullDate, timeAgo } from '../lib/format'
 import { Alert, Empty, Icon, Loading, Spinner } from '../components/ui'
 
 const STAGES: { id: AutomationStage; label: string }[] = [
@@ -264,7 +264,7 @@ function AutomationRow({ automation, onChanged }: {
             <span>{triggerLabel(automation)}</span>
             {automation.last_run_at && <span>last ran {timeAgo(automation.last_run_at)}</span>}
             {automation.trigger_kind === 'daily' && automation.next_run_at && (
-              <span>next {timeAgo(automation.next_run_at)}</span>
+              <span>next {fullDate(automation.next_run_at)}</span>
             )}
           </div>
         </div>
@@ -319,9 +319,13 @@ function AutomationEditor({ automation, onSaved }: {
         trigger_event: draft.trigger_kind === 'event' ? draft.trigger_event : '',
         run_time: draft.run_time, enabled: draft.enabled,
       })
-      await api.put(`/api/automations/${automation.id}/publish`, {
-        published, topics: topics.split(',').map((t) => t.trim()).filter(Boolean),
-      })
+      const newTopics = topics.split(',').map((t) => t.trim()).filter(Boolean)
+      const topicsChanged = newTopics.join(',') !== automation.topics.join(',')
+      if (published !== automation.published || topicsChanged) {
+        await api.put(`/api/automations/${automation.id}/publish`, {
+          published, topics: newTopics,
+        })
+      }
       setSaved(true)
       onSaved()
     } catch (e: any) {
