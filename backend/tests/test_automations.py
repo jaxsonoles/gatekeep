@@ -203,6 +203,12 @@ def test_fire_on_a_deleted_repo_disables_itself(user, repo):
     with cursor() as conn:
         automations.fire(conn, row)
     assert _row(a["id"])["enabled"] == 0
+    with cursor() as conn:
+        entry = conn.execute(
+            "SELECT * FROM audit_log WHERE action='automation.disable' ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+    assert entry is not None
+    assert entry["actor_kind"] == "system"
 
 
 def test_fire_comments_when_dispatch_refuses(user, repo, monkeypatch):
@@ -274,6 +280,13 @@ def test_editing_recomputes_the_schedule_and_the_cursor(user, repo):
                           json={"trigger_kind": "daily", "run_time": "10:15"}).json()
     assert to_daily["next_run_at"] is not None
     assert _row(a["id"])["last_event_id"] is None
+
+
+def test_patch_with_an_explicit_null_enabled_does_not_crash(user, repo):
+    a = _create(user, repo, enabled=True)
+    res = user.patch(f"/api/automations/{a['id']}", json={"enabled": None})
+    assert res.status_code == 200, res.text
+    assert _row(a["id"])["enabled"] == 1
 
 
 def test_run_now_works_for_every_trigger_kind(user, repo, agent):

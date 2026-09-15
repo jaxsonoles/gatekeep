@@ -135,8 +135,8 @@ function TriggerFields({ draft, set }: {
         </label>
       </div>
       <span className="hint">
-        A burst of matching events between sweeps still fires it once. It never
-        counts its own issue or run as the event that fires it again.
+        A burst of matching events between sweeps still fires it once. Only a
+        person's own action counts; an agent's push, issue or run never fires it.
       </span>
     </div>
   )
@@ -241,6 +241,7 @@ function AutomationRow({ automation, onChanged }: {
   }
 
   async function remove() {
+    if (!confirm(`Delete automation "${automation.name}"?`)) return
     setBusy(true); setError(null)
     try {
       await api.del(`/api/automations/${automation.id}`)

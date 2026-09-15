@@ -175,7 +175,7 @@ def update_automation(automation_id: int, body: AutomationPatch,
     merged = {**dict(row), **{k: v for k, v in fields.items() if v is not None}}
     if "repo_id" in fields and fields["repo_id"] is None:
         merged["repo_id"] = None
-    if "enabled" in fields:
+    if "enabled" in fields and fields["enabled"] is not None:
         merged["enabled"] = int(fields["enabled"])
     if "trigger_kind" in fields or "trigger_event" in fields:
         try:

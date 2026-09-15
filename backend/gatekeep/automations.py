@@ -30,7 +30,7 @@ import time
 from typing import Any
 
 from . import community, config
-from .auth import Actor
+from .auth import Actor, audit
 from .db import cursor, now, retry_on_conflict
 
 TIME_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
@@ -183,25 +183,27 @@ def fire(conn: sqlite3.Connection, automation: sqlite3.Row, event_id: int | None
     """File the automation's task as an issue, put it on the board, and send it
     to its stage — the same three things a person does by hand.
 
-    Reschedules itself for its next occurrence either way, for a 'daily'
-    automation; advances the event cursor to `event_id` for an 'event' one, so
-    the burst that caused this fire is never seen twice. A 'manual' one, or a
-    Run now on any kind, touches neither — only `last_run_at`.
+    Reschedules itself for its next occurrence, for a 'daily' automation;
+    advances the event cursor to `event_id` for an 'event' one, so the burst
+    that caused this fire is never seen twice. A 'manual' one touches
+    neither — only `last_run_at`.
     """
     from . import pipeline
 
     ts = now()
+    actor = automation_actor(automation)
     repo = conn.execute(
         """SELECT r.*, u.username AS owner_name FROM repos r JOIN users u ON u.id = r.owner_id
            WHERE r.id=?""", (automation["repo_id"],)).fetchone()
     if repo is None:
         # The repository is gone. Nothing to fire into, and nothing a retry
         # tomorrow would fix.
+        audit(conn, actor, "automation.disable", None,
+              f"{automation['name']}: repository deleted")
         conn.execute("UPDATE automations SET enabled=0, updated_at=? WHERE id=?",
                      (ts, automation["id"]))
         return
 
-    actor = automation_actor(automation)
     board = pipeline.ensure_board(conn, repo["id"])
     issue, _ = pipeline.file_issue(conn, repo, actor, automation["name"],
                                    automation["task"], on_board=True)
