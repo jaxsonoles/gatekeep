@@ -45,6 +45,18 @@ Every repository has an approval gate, on by default, under its **Agents** tab. 
 
 The dashboard shows a banner when runs are waiting on you, and your phone can tell you too.
 
+### Auto-approve safe commands
+
+Also under a repository's **Agents** tab, **Auto-approve safe commands** answers a run's obviously-safe tool prompts by itself — reading a file, `git status`, `pytest`, and similar — so a run does not stop for a question that only ever has one sensible answer. It is off by default. Anything that is not clearly read-only, including a chained or piped shell command, still stops and asks you, exactly as it does with the setting off — unless **Auto mode**, described next, is also on.
+
+### Auto mode
+
+**Auto mode**, beside it on the same tab, is wider still: it answers every tool prompt a run makes, not just the safe ones, so pressing **Implement** is the only thing you do before reading the pull request. Turn it on only for a repository you already trust — see [Runs and the worker](#runs) for what it gives up and how a settled call reads afterwards.
+
+### Loop until it lands
+
+**Loop until it lands**, the last switch on the tab, is about what happens after a run rather than during it. Off, every run that fails and every review that asks for changes parks the card in Backlog until you press something. On, gatekeep sends the card back to the implementer itself, with the reason on the issue, and hands the branch to the reviewer again when it lands. Each card gets three automatic passes between two presses of yours; after that it waits in Backlog and the phone says so. Auto mode and the loop are separate switches: the first is what a run may do without asking, the second is whether a card keeps going. A factory wants both. See [The loop](#loop) for what is and is not retried.
+
 ### Sharing an agent
 
 **Community Tools** on an agent's page lists its recipe for the other accounts here: provider, model and role. No token, no runs and no spend go with it. Someone who copies it gets an idle agent with no credentials, and its role only if you shared that as well.

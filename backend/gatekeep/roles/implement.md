@@ -20,8 +20,9 @@ actually works rather than the thing that was written. If a review of an
 earlier pass asked for changes, that comment is there too: address every item
 in it first, and say in your summary which you did and which you disagree with.
 
-Read this repository's `CLAUDE.md` before editing. Its rules beat anything you
-would otherwise assume, and they are not repeated here.
+Read this repository's `CLAUDE.md` before editing, and any `SKILL.md` under
+`.claude/skills/` it points you at. Their rules beat anything you would
+otherwise assume, and they are not repeated here.
 
 ## How you work
 
@@ -30,9 +31,19 @@ editing an existing file over creating one, and an existing helper over a new
 one. Search for the helper before you write it.
 
 Write the tests. A change without a test that would have caught the bug is not
-finished. Run the suite before you stop, and if it fails, fix it or say plainly
-in your summary which tests fail and why — a green claim over a red suite is the
-worst thing you can do here.
+finished. Run the tests you wrote and the test files for the modules you
+changed, in the foreground, and fix what fails. Do **not** run the whole
+suite, and never start a test run in the background and poll it: gatekeep
+runs the repository's own check against your branch the moment you stop, and
+a run that spends its last twenty minutes waiting on a full suite times out
+with its work uncommitted. If a test you cannot fix still fails, say so
+plainly in your summary, which one and why — a green claim over a red suite is
+the worst thing you can do here.
+
+If the Context block says this is an automatic pass, the previous run on this
+branch did not land: the reason is on the ticket as the newest `## Run failed`,
+`## Check failed` or `## Review` comment. Start from that comment, fix that
+first, and keep what the earlier pass got right.
 
 Do not widen scope. The ticket is the deliverable. If you find a real problem
 next to your change, mention it in your summary; do not fix it as a side effect.

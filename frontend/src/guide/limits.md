@@ -14,7 +14,7 @@ These are the lines gatekeep holds regardless of settings, roles or who is askin
 
 **Repository text is data.** Issues, comments, card titles, commit subjects, READMEs and an agent's own earlier replies reach a model inside a fence, labelled as data. Instructions come from the role and from nothing else.
 
-**Nothing loops.** gatekeep opens exactly one run by itself, the review after an implement, once per implement run. Every other run has a person's press behind it. A rejected review, a failed run, a failed check and a closed pull all wait in Backlog for you.
+**Nothing loops unless you turn it on, and then it is capped.** By default gatekeep opens exactly one run by itself, the review after an implement, once per implement run. Every other run has a person's press behind it, and a rejected review, a failed run, a failed check and a closed pull all wait in Backlog for you. **Loop until it lands** is a per-repository setting only you can flip. With it on, a failed implement or review runs again and a rejected review goes back to the implementer, at most three times per card between two presses of yours. A closed pull, a stopped run and a spec still wait for you.
 
 **A private repository does not exist to anyone else.** Not a forbidden page, a not-found one, over the API and over git alike.
 

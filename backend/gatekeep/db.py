@@ -49,6 +49,22 @@ CREATE TABLE IF NOT EXISTS repos (
     -- Agent policy lives on the repo: agents may act, but only within these rails.
     agent_write    INTEGER NOT NULL DEFAULT 1,
     agent_approval INTEGER NOT NULL DEFAULT 1,
+    -- Answers the obviously-safe calls (autoapprove.classify) without a person;
+    -- see repos.auto_approve. Same rail as agent_approval, never widened by
+    -- an answer, never settable by an agent or an imported role.
+    auto_approve   INTEGER NOT NULL DEFAULT 0,
+    -- The blanket version of the flag above: every call is settled the moment
+    -- it arrives, not just the ones autoapprove.classify recognises. Bounded
+    -- by the worktree and the role's tool policy, not by a command list.
+    -- Same rail as auto_approve — human-only to set, never settable by an
+    -- agent or an imported role.
+    auto_mode      INTEGER NOT NULL DEFAULT 0,
+    -- Whether a card keeps going by itself: a failed implement or review runs
+    -- again, and a review that asks for changes sends the card back to the
+    -- implementer, up to config.LOOP_PASSES automatic passes per card
+    -- (cards.auto_runs). Off, every non-success waits in Backlog for a
+    -- person. Human-only to set, the same rail as the three flags above.
+    auto_loop      INTEGER NOT NULL DEFAULT 0,
     -- How this repo checks itself. Empty means no gate: a run lands in review on
     -- the agent's word alone. Human-only to set — it is arbitrary host execution.
     verify_cmd     TEXT NOT NULL DEFAULT '',
@@ -257,7 +273,12 @@ CREATE TABLE IF NOT EXISTS agent_runs (
     -- '' means a run opened before roles existed; the worker treats it as none.
     run_policy  TEXT NOT NULL DEFAULT '',
     -- The card's stage when this run was opened: '' | spec | implement | review.
-    stage       TEXT NOT NULL DEFAULT ''
+    stage       TEXT NOT NULL DEFAULT '',
+    -- Why a failed run failed and what to try, one sentence each. gatekeep's
+    -- words, composed from what the worker recorded (worker.diagnose), never
+    -- the agent's. '' for a run that did not fail, or failed before this.
+    fail_reason TEXT NOT NULL DEFAULT '',
+    fail_fix    TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS run_events (
@@ -280,7 +301,7 @@ CREATE TABLE IF NOT EXISTS run_prompts (
     message     TEXT NOT NULL DEFAULT '',        -- why, when denied
     answered_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
     answered_at TEXT,
-    via         TEXT NOT NULL DEFAULT '',        -- '' web | telegram
+    via         TEXT NOT NULL DEFAULT '',        -- '' web | telegram | auto
     created_at  TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_prompts_run ON run_prompts(run_id, id);
@@ -716,6 +737,11 @@ MIGRATIONS: tuple[tuple[str, str, str], ...] = (
     ("notify_actions", "prompt_id", "INTEGER REFERENCES run_prompts(id) ON DELETE CASCADE"),
     ("repos", "setup_published", "INTEGER NOT NULL DEFAULT 0"),
     ("repos", "setup_topics", "TEXT NOT NULL DEFAULT ''"),
+    ("repos", "auto_approve", "INTEGER NOT NULL DEFAULT 0"),
+    ("repos", "auto_mode", "INTEGER NOT NULL DEFAULT 0"),
+    ("repos", "auto_loop", "INTEGER NOT NULL DEFAULT 0"),
+    ("agent_runs", "fail_reason", "TEXT NOT NULL DEFAULT ''"),
+    ("agent_runs", "fail_fix", "TEXT NOT NULL DEFAULT ''"),
     ("automations", "trigger_kind", "TEXT NOT NULL DEFAULT 'daily'"),
     ("automations", "trigger_event", "TEXT NOT NULL DEFAULT ''"),
     ("automations", "last_event_id", "INTEGER"),

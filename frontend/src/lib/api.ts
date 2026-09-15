@@ -271,6 +271,15 @@ export interface Repo {
   id: number; name: string; owner: string; full_name: string
   description: string; default_branch: string
   is_private: boolean; agent_write: boolean; agent_approval: boolean
+  /** Answers an obviously-safe tool call without a person; unsafe still asks. */
+  auto_approve: boolean
+  /** Answers every tool call without a person. Wider than auto_approve, which
+   * it subsumes while on. */
+  auto_mode: boolean
+  /** A failed implement or review runs again, and a review that asks for
+   * changes goes back to the implementer, without a person, a capped number
+   * of times per card. */
+  auto_loop: boolean
   /** Listed under Community Tools. Owner-set, never while private. */
   published: boolean; topics: string[]
   /** Owner-only: absent for anyone else, since it can name local paths. */
@@ -505,6 +514,10 @@ export interface Run {
   cache_write_tokens: number | null
   /** The commit the run landed on its branch; '' when it left none. */
   commit_sha: string
+  /** Why a failed run failed and what to try, one sentence each. gatekeep's
+   *  words, from what the worker recorded; '' unless the run failed. */
+  fail_reason: string
+  fail_fix: string
   /** The raw stream, kept on the server; '' for a run from before, or one
    *  whose transcript could not be written. */
   transcript_path: string
@@ -520,6 +533,7 @@ export interface Run {
 export interface RunPrompt {
   id: number; run_id: number; tool_name: string; input: string
   decision: '' | 'allow' | 'deny'; message: string; created_at: string
+  via: '' | 'web' | 'telegram' | 'auto'
 }
 
 /** One step of a transcript: what the agent said, or a tool call paired with

@@ -26,8 +26,8 @@ from pydantic import BaseModel, Field
 from ..access import check_read, check_write, load_repo
 from ..pipeline import (GAP, STAGES, BudgetExceeded, _slug, _tail_position, _task_for,
                         backlog_column, check_blocker, check_budget, column_by_role,
-                        dispatch_stage, ensure_board, insert_card, open_run,
-                        policy_for_agent)
+                        dispatch_stage, ensure_board, in_flight, insert_card,
+                        open_run, policy_for_agent)
 from ..auth import Actor, audit, current_actor, optional_actor, require_human
 from ..db import get_db, now
 
@@ -298,6 +298,15 @@ def delete_card(owner: str, name: str, number: int,
     check_write(repo, actor, "board:write")
     board = ensure_board(conn, repo["id"])
     card = _load_card(conn, board["id"], number)
+    # The run would outlive the card: card_id goes NULL, the CLI keeps going,
+    # and it holds the worker's slot and the repository's turn with nothing on
+    # the board left to stop it from. Stop is human-only, so removing a card
+    # must not become a way for a board:write token to end a run either.
+    if in_flight(conn, card):
+        raise HTTPException(
+            status_code=409,
+            detail=f"card #{number} has run #{card['run_id']} in flight — "
+                   "stop the run first")
     conn.execute("DELETE FROM cards WHERE id=?", (card["id"],))
     audit(conn, actor, "card.delete", repo["id"], f"#{number}")
     return {"ok": True}

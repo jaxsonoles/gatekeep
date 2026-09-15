@@ -83,7 +83,10 @@ To keep it running on a server rather than in a terminal, see
 
 Anything that does not succeed — a failed run, a failed check, a denied run, a
 closed pull — sends the card back to Backlog for you, with its branch kept.
-Nothing re-runs on its own.
+Nothing re-runs on its own unless you turn on **Loop until it lands** for the
+repository; then a failed implement or review runs again and a rejected review
+goes straight back to the implementer, at most three times per card, and the
+card waits for you only when that is spent.
 
 ---
 
@@ -211,9 +214,13 @@ closing it returns the card to Backlog.
 
 **What bounds it.** The review handoff is the only run gatekeep opens without a
 person pressing something, it happens once per implement run, and the reviewer
-cannot write. Nothing loops: a rejected review waits for you. The role's write
-scope still applies at every stage, and a run only advances a card if the
-repository's verify command passed or was not set.
+cannot write. Nothing loops by default: a rejected review waits for you. The
+owner can turn on **Loop until it lands** per repository, and then a failed
+implement or review runs again and a rejected review goes back to the
+implementer, capped at `GATEKEEP_LOOP_PASSES` (three) automatic passes per
+card between two presses. The role's write scope still applies at every
+stage, and a run only advances a card if the repository's verify command
+passed or was not set.
 
 Naming a stage agent is a human-only endpoint — deliberately not part of the
 board or column PATCH, which need only `board:write`, a scope agents hold. An
