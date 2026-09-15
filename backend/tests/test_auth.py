@@ -471,6 +471,22 @@ class TestTheAuditFeedIsTheOwners:
                        headers=as_agent(token))
         assert res.status_code == 200
 
+    def test_deleting_a_private_repo_does_not_confirm_it_exists(
+            self, user, repo, second_user):
+        """403 here would be an existence oracle over every private repo on the
+        instance, on the one endpoint where knowing costs the most."""
+        user.patch(f"/api/repos/{repo['full_name']}", json={"is_private": True})
+        assert second_user.delete(
+            f"/api/repos/{repo['full_name']}").status_code == 404
+        assert second_user.delete(
+            f"/api/repos/{repo['owner']}/no-such-repo").status_code == 404
+
+    def test_unstarring_a_private_repo_does_not_confirm_it_exists(
+            self, user, repo, second_user):
+        user.patch(f"/api/repos/{repo['full_name']}", json={"is_private": True})
+        assert second_user.delete(
+            f"/api/repos/{repo['full_name']}/star").status_code == 404
+
 
 class TestExposureGuard:
     """The shipped password is published in config.py, so it may only ever be in

@@ -259,6 +259,11 @@ CREATE TABLE IF NOT EXISTS agent_runs (
     cache_write_tokens INTEGER,
     -- The commit the run landed on its branch, '' when it left none.
     commit_sha    TEXT NOT NULL DEFAULT '',
+    -- The branch's tip when the run finished, whether or not this run wrote
+    -- it. `commit_sha` answers "what did this run write"; this answers "what
+    -- did it leave behind", which is what tells a later stage whether the tree
+    -- in front of it is one an earlier stage already saw.
+    head_sha      TEXT NOT NULL DEFAULT '',
     -- The raw stream, kept under TRANSCRIPT_DIR; '' when none was kept.
     transcript_path TEXT NOT NULL DEFAULT '',
     -- Queue order among queued runs: highest first, then oldest. A person
@@ -702,6 +707,7 @@ MIGRATIONS: tuple[tuple[str, str, str], ...] = (
     ("repos", "auto_loop", "INTEGER NOT NULL DEFAULT 0"),
     ("agent_runs", "fail_reason", "TEXT NOT NULL DEFAULT ''"),
     ("agent_runs", "fail_fix", "TEXT NOT NULL DEFAULT ''"),
+    ("agent_runs", "head_sha", "TEXT NOT NULL DEFAULT ''"),
 )
 
 # Indexes over migrated columns. They cannot live in SCHEMA, which runs before

@@ -239,6 +239,9 @@ def patch_card(owner: str, name: str, number: int, body: CardPatch,
         fields.append("blocked_by = ?"); values.append(blocker_id)
 
     if fields:
+        # Named before `updated_at` joins them, so the audit line says what the
+        # writer actually asked to change.
+        changed = ", ".join(f.split(" =")[0] for f in fields)
         fields.append("updated_at = ?"); values.append(now())
         values.append(card["id"])
         conn.execute(f"UPDATE cards SET {', '.join(fields)} WHERE id=?", values)
@@ -246,6 +249,7 @@ def patch_card(owner: str, name: str, number: int, body: CardPatch,
             audit(conn, actor, "card.block", repo["id"],
                   f"#{number} " + (f"blocked by #{body.blocked_by}" if body.blocked_by
                                    else "unblocked"))
+        audit(conn, actor, "card.edit", repo["id"], f"#{number} {changed}")
     return card_json(_load_card(conn, board["id"], number))
 
 
@@ -329,6 +333,8 @@ def create_column(owner: str, name: str, body: ColumnBody,
         """INSERT INTO board_columns (board_id, name, position, role, wip_limit,
                                       created_at) VALUES (?,?,?,?,?,?)""",
         (board["id"], body.name, pos, body.clean_role, body.wip_limit, now()))
+    audit(conn, actor, "column.create", repo["id"],
+          f"{body.name} ({body.clean_role})")
     return dict(conn.execute("SELECT * FROM board_columns WHERE id=?",
                              (cur.lastrowid,)).fetchone())
 
@@ -352,6 +358,11 @@ def patch_column(owner: str, name: str, column_id: int, body: ColumnPatch,
     if fields:
         values.append(column_id)
         conn.execute(f"UPDATE board_columns SET {', '.join(fields)} WHERE id=?", values)
+        # The role especially: it is what gatekeep moves cards by, so a change
+        # to it changes which cards get claimed, and that must be readable.
+        audit(conn, actor, "column.update", repo["id"],
+              f"column {column_id}: "
+              + ", ".join(f.split(" =")[0] for f in fields))
     return dict(conn.execute("SELECT * FROM board_columns WHERE id=?",
                              (column_id,)).fetchone())
 
@@ -370,6 +381,7 @@ def delete_column(owner: str, name: str, column_id: int,
         raise HTTPException(status_code=409,
                             detail="move the cards out of this column first")
     conn.execute("DELETE FROM board_columns WHERE id=?", (column_id,))
+    audit(conn, actor, "column.delete", repo["id"], f"column {column_id}")
     return {"ok": True}
 
 
