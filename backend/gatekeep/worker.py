@@ -90,6 +90,7 @@ def state(conn: sqlite3.Connection) -> dict[str, Any]:
         "running_run_id": running[0] if running else None,
         "running_run_ids": running,
         "slots": config.WORKER_SLOTS,
+        "repo_slots": config.REPO_SLOTS,
         "queued": queued,
         # 'on' only when a run would actually get one: the setting and a
         # working bwrap. 'refusing' is the setting without the binary.
@@ -225,19 +226,27 @@ def _finish(run_id: int, status: str, summary: str, exit_code: int | None,
 def claim_next() -> sqlite3.Row | None:
     """Atomically take one queued run. The WHERE clause is the lock.
 
-    Highest priority first, then oldest. A repository with a run already
-    going is skipped, whatever the slots say: two runs in one repository at
-    once would race on the same branch and the same verify command.
+    Highest priority first, then oldest. A run is skipped when its
+    repository already has `REPO_SLOTS` runs going, or when a running run
+    already holds the same branch or the same card: those are the two
+    things that actually race (a second `git worktree add -B <branch>`, or
+    two runs landing the same card). A shared repository alone is fine —
+    each run gets its own worktree and branch.
     """
     with cursor() as conn:
         row = conn.execute(
             """SELECT r.*, a.name AS agent_name, a.model AS agent_model
                FROM agent_runs r JOIN agents a ON a.id = r.agent_id
                WHERE r.status = 'queued'
-                 AND (r.repo_id IS NULL OR r.repo_id NOT IN
-                      (SELECT repo_id FROM agent_runs
-                       WHERE status = 'running' AND repo_id IS NOT NULL))
-               ORDER BY r.priority DESC, r.id LIMIT 1""").fetchone()
+                 AND (r.repo_id IS NULL OR (SELECT COUNT(*) FROM agent_runs
+                      WHERE status = 'running' AND repo_id = r.repo_id) < ?)
+                 AND NOT EXISTS
+                     (SELECT 1 FROM agent_runs g
+                      WHERE g.status = 'running'
+                        AND ((r.branch IS NOT NULL AND g.branch = r.branch)
+                             OR (r.card_id IS NOT NULL AND g.card_id = r.card_id)))
+               ORDER BY r.priority DESC, r.id LIMIT 1""",
+            (config.REPO_SLOTS,)).fetchone()
         if row is None:
             return None
         changed = conn.execute(
@@ -1549,9 +1558,9 @@ def reconcile_orphans() -> int:
 class Worker:
     """A daemon thread polling for queued runs.
 
-    One run at a time by default. `WORKER_SLOTS` raises that, and `claim_next`
-    still never takes a second run in a repository that has one going; only
-    this thread claims, so the check and the claim cannot interleave.
+    At most `WORKER_SLOTS` running overall and `REPO_SLOTS` per repository,
+    and never two on the same branch or the same card; only this thread
+    claims, so the check and the claim cannot interleave.
     """
 
     def __init__(self) -> None:

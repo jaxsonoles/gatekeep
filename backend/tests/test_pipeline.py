@@ -1052,7 +1052,22 @@ class TestTheQueue:
         drain()
         assert user.post(f"/api/runs/{run['id']}/next").status_code == 409
 
-    def test_one_repository_at_a_time_whatever_the_slots(self, user, repo, agent):
+    def test_a_repository_runs_up_to_its_repo_slots(self, user, repo, agent):
+        a = open_issue(user, repo, "one")
+        b = open_issue(user, repo, "two")
+        c = open_issue(user, repo, "three")
+        d = open_issue(user, repo, "four")
+        send(user, repo, a["card_number"], "implement", agent)
+        send(user, repo, b["card_number"], "implement", agent)
+        send(user, repo, c["card_number"], "implement", agent)
+        send(user, repo, d["card_number"], "implement", agent)
+        assert worker.claim_next() is not None
+        assert worker.claim_next() is not None
+        assert worker.claim_next() is not None
+        assert worker.claim_next() is None, "a fourth run in the same repo waits"
+
+    def test_a_repo_slot_of_one_reproduces_today(self, user, repo, agent, monkeypatch):
+        monkeypatch.setattr(config, "REPO_SLOTS", 1)
         a = open_issue(user, repo, "one")
         b = open_issue(user, repo, "two")
         send(user, repo, a["card_number"], "implement", agent)
@@ -1065,6 +1080,19 @@ class TestTheQueue:
         c = open_issue(user, other, "elsewhere")
         send(user, other, c["card_number"], "implement", agent)
         assert worker.claim_next() is not None, "another repository is free to go"
+
+    def test_two_runs_on_one_branch_never_overlap(self, user, repo, agent):
+        a = open_issue(user, repo, "one")
+        b = open_issue(user, repo, "two")
+        ra = send(user, repo, a["card_number"], "implement", agent).json()["run"]
+        rb = send(user, repo, b["card_number"], "implement", agent).json()["run"]
+        with cursor() as conn:
+            conn.execute("UPDATE agent_runs SET branch=? WHERE id=?",
+                         (ra["branch"], rb["id"]))
+        first = worker.claim_next()
+        assert first["id"] == ra["id"]
+        assert worker.claim_next() is None, \
+            "the same branch never runs twice, whatever the repo slots say"
 
     def test_slots_run_two_repositories_at_once(
             self, user, repo, agent, tmp_path, monkeypatch):
@@ -1086,6 +1114,32 @@ class TestTheQueue:
             time.sleep(1.5)
             running = user.get("/api/runs?status=running").json()["runs"]
             assert len(running) == 2, [r["status"] for r in running]
+            time.sleep(4)
+            assert user.get("/api/runs?status=running").json()["runs"] == []
+        finally:
+            w.stop()
+
+    def test_slots_run_three_cards_in_one_repository_at_once(
+            self, user, repo, agent, tmp_path, monkeypatch):
+        monkeypatch.setattr(config, "WORKER_SLOTS", 3)
+        monkeypatch.setattr(config, "REPO_SLOTS", 3)
+        monkeypatch.setattr(config, "WORKER_POLL_SECONDS", 0.2)
+        monkeypatch.setattr(worker, "enabled", lambda conn=None: True)
+        _cli(tmp_path, monkeypatch, "sleep 3\necho '{\"type\":\"result\",\"result\":\"ok\"}'\n",
+             "slow")
+        a = open_issue(user, repo, "one")
+        b = open_issue(user, repo, "two")
+        c = open_issue(user, repo, "three")
+        send(user, repo, a["card_number"], "implement", agent)
+        send(user, repo, b["card_number"], "implement", agent)
+        send(user, repo, c["card_number"], "implement", agent)
+        w = worker.Worker()
+        w.start()
+        try:
+            import time
+            time.sleep(1.5)
+            running = user.get("/api/runs?status=running").json()["runs"]
+            assert len(running) == 3, [r["status"] for r in running]
             time.sleep(4)
             assert user.get("/api/runs?status=running").json()["runs"] == []
         finally:

@@ -2,7 +2,7 @@ A run is one execution: one agent, one task, one checkout, one branch. **Runs** 
 
 ### What the worker does with a run
 
-The worker is the loop inside gatekeep that executes queued runs, oldest first, and never two in the same repository at once. It runs one at a time unless the server sets `GATEKEEP_WORKER_SLOTS` higher, in which case runs from different repositories go side by side. **Run next** on a queued run's page moves it to the front. For each run it:
+The worker is the loop inside gatekeep that executes queued runs, oldest first, up to `GATEKEEP_WORKER_SLOTS` at once overall and `GATEKEEP_REPO_SLOTS` within one repository (three each by default, so three cards in the same repository run side by side). What it never does is run two at once on the same branch or the same card. **Run next** on a queued run's page moves it to the front. For each run it:
 
 1. builds a git worktree under gatekeep's data directory, branched off the repository's default branch, or checks out the card's existing branch;
 2. runs the repository's setup command, if there is one, and stops here if it fails;
