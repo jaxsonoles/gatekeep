@@ -243,7 +243,8 @@ def claim_next() -> sqlite3.Row | None:
                  AND NOT EXISTS
                      (SELECT 1 FROM agent_runs g
                       WHERE g.status = 'running'
-                        AND ((r.branch IS NOT NULL AND g.branch = r.branch)
+                        AND ((r.branch <> '' AND g.repo_id = r.repo_id
+                              AND g.branch = r.branch)
                              OR (r.card_id IS NOT NULL AND g.card_id = r.card_id)))
                ORDER BY r.priority DESC, r.id LIMIT 1""",
             (config.REPO_SLOTS,)).fetchone()

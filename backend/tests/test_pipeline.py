@@ -1094,6 +1094,32 @@ class TestTheQueue:
         assert worker.claim_next() is None, \
             "the same branch never runs twice, whatever the repo slots say"
 
+    def test_branchless_runs_in_different_repos_both_claim(self, user, repo, agent):
+        other = user.post("/api/repos", json={"name": f"o{uuid.uuid4().hex[:6]}",
+                                              "initialize": True}).json()
+        ra = user.post("/api/runs", json={"repo_id": repo["id"], "agent_id": agent["id"],
+                                          "task": "one"}).json()
+        rb = user.post("/api/runs", json={"repo_id": other["id"], "agent_id": agent["id"],
+                                          "task": "two"}).json()
+        assert ra["branch"] == "" and rb["branch"] == "", "both start branchless"
+        assert worker.claim_next() is not None
+        assert worker.claim_next() is not None, \
+            "an empty branch in another repository is not the same branch"
+
+    def test_same_branch_name_in_different_repos_both_claim(self, user, repo, agent):
+        other = user.post("/api/repos", json={"name": f"o{uuid.uuid4().hex[:6]}",
+                                              "initialize": True}).json()
+        a = open_issue(user, repo, "one")
+        b = open_issue(user, other, "one")
+        ra = send(user, repo, a["card_number"], "implement", agent).json()["run"]
+        rb = send(user, other, b["card_number"], "implement", agent).json()["run"]
+        with cursor() as conn:
+            conn.execute("UPDATE agent_runs SET branch=? WHERE id=?",
+                         (ra["branch"], rb["id"]))
+        assert worker.claim_next() is not None
+        assert worker.claim_next() is not None, \
+            "the same branch name in a different repository is not a conflict"
+
     def test_slots_run_two_repositories_at_once(
             self, user, repo, agent, tmp_path, monkeypatch):
         monkeypatch.setattr(config, "WORKER_SLOTS", 2)
