@@ -118,10 +118,49 @@ def _sentence(text: str) -> str:
     return text + "."
 
 
+# What the CLI says when the account, not the agent, is what stopped. Matched
+# against the CLI's own last words, lowercased. Kept to phrases that can only
+# mean the subscription could not answer: a run whose *task* is about rate
+# limits must not be read as one that hit them, so nothing here is a word the
+# work itself would use.
+_BLOCKED_PHRASES = (
+    "session limit",
+    "usage limit",
+    "rate limit reached",
+    "credit balance is too low",
+    "please run /login",
+    "invalid api key",
+    "authentication_error",
+    "oauth token has expired",
+)
+
+
+# A limit notice is the CLI's whole last word, not a sentence inside a report.
+# The length test is what keeps a card *about* rate limiting from being read as
+# a run that hit one: an agent that did the work writes far more than this.
+_BLOCKED_MAX_CHARS = 200
+
+
+def blocked_by_account(summary: str) -> bool:
+    """Whether a run stopped because the account could not answer.
+
+    The difference matters to rule 22: running the card again cannot change
+    this, so it is never retried. A pass spent on it is a pass the card does
+    not get when the quota comes back, which is exactly how a session limit
+    parked two cards in Backlog with no work done.
+    """
+    text = (summary or "").strip()
+    if not text or len(text) > _BLOCKED_MAX_CHARS:
+        return False
+    lowered = text.lower()
+    return any(phrase in lowered for phrase in _BLOCKED_PHRASES)
+
+
 def diagnose(exit_code: int | None, verify_status: str = "",
              verify_exit_code: int | None = None,
              stats: dict[str, Any] | None = None,
-             budget: float | None = None) -> tuple[str, str]:
+             budget: float | None = None,
+             summary: str = "") -> tuple[str, str]:
     """Why a run failed and what to try, one sentence each.
 
     From what the worker recorded — the CLI's own stop reason, its exit code,
@@ -152,6 +191,13 @@ def diagnose(exit_code: int | None, verify_status: str = "",
     if verify_status == "error":
         return (_sentence("The repository's check could not be started"),
                 _sentence("Fix the verify command under Agents, then run again"))
+    # Before the generic exit-code sentence: "exit 1" is true of a session
+    # limit and tells a person nothing they can act on.
+    if blocked_by_account(summary):
+        return (_sentence("Claude Code could not run this: "
+                          + (summary or "").strip().splitlines()[0]),
+                _sentence("Wait for the limit to reset or sign in again under "
+                          "Account, then send the card on"))
     if exit_code is None:
         return (_sentence("The agent could not be started"),
                 _sentence("Check Claude Code under Account and the server log, then run again"))
@@ -182,7 +228,8 @@ def _finish(run_id: int, status: str, summary: str, exit_code: int | None,
                 "SELECT run_policy, '' AS agent_model FROM agent_runs WHERE id=?",
                 (run_id,)).fetchone())
             budget = policy.get("max_budget_usd")
-        cause, fix = diagnose(exit_code, verify_status, verify_exit_code, stats, budget)
+        cause, fix = diagnose(exit_code, verify_status, verify_exit_code, stats,
+                              budget, summary)
     if status != "failed":
         cause = fix = ""
     with cursor() as conn:
@@ -372,6 +419,28 @@ def final_text(raw: str) -> str | None:
         text = ev.get("result")
         return text.strip() if isinstance(text, str) and text.strip() else None
     return None
+
+
+def assistant_text(raw: str) -> str | None:
+    """The prose of one assistant turn, or None when it said nothing.
+
+    Kept as the run's answer of last resort. When the CLI stops for a reason
+    of its own — a budget it was given, a limit on the plan — it emits a
+    result event carrying no `result` string, and the agent's actual last
+    words are left in the stream. A review that wrote its whole verdict and
+    then hit its budget used to be recorded as 'agent exited with code 1',
+    and the next implement pass read that instead of the findings.
+    """
+    try:
+        ev = json.loads(raw)
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(ev, dict) or ev.get("type") != "assistant":
+        return None
+    parts = [b.get("text", "") for b in (ev.get("message") or {}).get("content") or []
+             if isinstance(b, dict) and b.get("type") == "text"]
+    text = "\n".join(p for p in parts if p).strip()
+    return text or None
 
 
 # --------------------------------------------------------------------------- #
@@ -642,6 +711,7 @@ def run_cli(run_id: int, worktree: Path, task: str, policy: dict[str, Any],
                      args=(proc.stderr, errors.append)).start()
 
     summary, stats = "", {}
+    last_said = ""            # the agent's own last words, if the result drops them
     turns = 0
     budget = policy.get("max_turns") or 0
     deadline = time.time() + timeout
@@ -671,6 +741,10 @@ def run_cli(run_id: int, worktree: Path, task: str, policy: dict[str, Any],
                     text = final_text(line)
                     if text:
                         summary = text
+                    else:
+                        said = assistant_text(line)
+                        if said:
+                            last_said = said
                     found_stats = result_stats(line)
                     if found_stats:
                         stats = found_stats
@@ -710,7 +784,11 @@ def run_cli(run_id: int, worktree: Path, task: str, policy: dict[str, Any],
         err = "".join(errors).strip()
         if err:
             log_event(run_id, "error", err[-4000:])
-    return code, summary, stats
+    # `summary` is empty when the CLI stopped for a reason of its own: its
+    # result event carries the reason and no text. The agent had usually
+    # already said its piece, and that piece is the run's product — a
+    # review's verdict, an implement's account of what it did.
+    return code, summary or last_said, stats
 
 
 # A verbose suite is thousands of lines and the run log renders whole in the UI.
@@ -850,6 +928,18 @@ def _verify_as(run_id: int, copy: Path, command: str,
         return "passed", 0
     log_event(run_id, "error", f"{label} failed (exit {code})")
     return "failed", code
+
+
+def worktree_head(worktree: Path) -> str:
+    """The commit the worktree is sitting on, '' when it cannot be read.
+
+    An empty string is the honest answer for a branch with no commits yet, and
+    it compares unequal to any real sha — so a caller asking "did the tip
+    move" gets "no" rather than an exception on a repository's first run.
+    """
+    out = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(worktree),
+                         capture_output=True, text=True, check=False)
+    return out.stdout.strip() if out.returncode == 0 else ""
 
 
 def dirty_paths(worktree: Path) -> list[str]:
@@ -1032,6 +1122,21 @@ def advance_card(run_id: int, card_id: int | None, branch: str) -> None:
                 pipeline.land(conn, card_id, "backlog", branch)
                 note = "the agent changed nothing — waiting for you"
                 stalled = True
+            elif (finished["head_sha"]
+                  and pipeline.reviewed_tip(conn, card_id) == finished["head_sha"]):
+                # The reviewer has already given a verdict on this exact tree.
+                # Sending it back would ask the same question a second time and
+                # get the same answer, and that pair is a loop that only stops
+                # when the passes run out — so it stops here instead, with the
+                # two of them disagreeing about a branch neither is changing.
+                pipeline.land(conn, card_id, "backlog", branch)
+                note = ("the branch has not changed since the last review "
+                        "— waiting for you")
+                # In the run log as well as the phone: a person opening the
+                # card needs to see why it stopped where it did.
+                logs.append(("system", "the branch has not changed since the "
+                                       "last review — not reviewing it again"))
+                stalled = True
             elif pipeline.stage_agent(board, "review"):
                 try:
                     handed, _ = pipeline.auto_dispatch(conn, repo, board, card,
@@ -1169,10 +1274,18 @@ def _record_transcript(run_id: int, kept: transcript.Writer) -> None:
                   f"transcript cut at {config.TRANSCRIPT_MAX_BYTES} bytes")
 
 
-def _record_commit(run_id: int, sha: str | None) -> None:
-    if sha:
-        with cursor() as conn:
+def _record_commit(run_id: int, sha: str | None, head: str = "") -> None:
+    """What this run wrote, and what the branch reads as now. The second is
+    recorded even when the first is empty — a run that committed nothing still
+    leaves a tip, and that tip is how the next stage knows whether it is being
+    shown a tree an earlier stage already saw."""
+    if not sha and not head:
+        return
+    with cursor() as conn:
+        if sha:
             conn.execute("UPDATE agent_runs SET commit_sha=? WHERE id=?", (sha, run_id))
+        if head:
+            conn.execute("UPDATE agent_runs SET head_sha=? WHERE id=?", (head, run_id))
 
 
 def _verify_output(run_id: int) -> str:
@@ -1227,6 +1340,46 @@ def report_failure(run_id: int, card_id: int | None, note: str,
         log_event(run_id, "error", f"could not report the failure on the issue: {exc}")
 
 
+def salvage_review(run_id: int, card_id: int | None, summary: str) -> bool:
+    """Post the verdict of a review that stopped before it could finish.
+
+    A review's product is its words, and it writes them before it stops. When
+    the CLI then exits on a budget of its own, the run is a failure but the
+    verdict is not lost work — it is the only thing the card was waiting for.
+    Posting it under the review's own heading is what puts it in front of the
+    next implement pass, which reads the thread and would otherwise find
+    nothing there but a sentence about an exit code.
+
+    False when there is no verdict to keep, and the ordinary failure report
+    should go instead. The run's status is untouched: it did fail.
+    """
+    if not card_id or not pipeline.review_verdict(summary or ""):
+        return False
+    try:
+        with cursor() as conn:
+            card, repo, _ = _card_context(conn, card_id)
+            if card is None or repo is None or (card["stage"] or "") != "review":
+                return False
+            run = conn.execute(
+                """SELECT r.*, a.name AS agent_name FROM agent_runs r
+                   JOIN agents a ON a.id = r.agent_id WHERE r.id=?""",
+                (run_id,)).fetchone()
+            if run is None:
+                return False
+            heading = ("## Review — approved"
+                       if pipeline.review_verdict(summary) == "approve"
+                       else "## Review — changes requested")
+            posted = pipeline.report_to_issue(conn, repo, card, run, heading)
+    except Exception as exc:              # noqa: BLE001 - the run is already closed
+        log_event(run_id, "error", f"could not post the review: {exc}")
+        return False
+    if posted:
+        log_event(run_id, "system",
+                  "the run stopped early, but its verdict was written and is "
+                  "on the issue")
+    return posted
+
+
 def _force_fail(run_id: int, summary: str) -> None:
     """Last resort for closing a run when the normal path could not.
 
@@ -1278,6 +1431,7 @@ def _execute(run: sqlite3.Row) -> None:
         _finish(run_id, "failed", "run has no repository to work in", None,
                 cause="This run has no repository to work in.",
                 fix="Open the run from a card on a repository's board.")
+        land_card(run_id, run["card_id"], branch, "backlog")
         return
 
     # Whose Claude Code this spends, settled before anything is built: a run
@@ -1321,12 +1475,14 @@ def _execute(run: sqlite3.Row) -> None:
                 f"could not create a worktree: {exc.stderr.strip()[:400]}", None,
                 cause="gatekeep could not create a worktree for this run.",
                 fix="Check the repository on disk and the server log, then run again.")
+        land_card(run_id, run["card_id"], branch, "backlog")
         return
     except OSError as exc:
         # A missing git binary raises FileNotFoundError, not CalledProcessError.
         _finish(run_id, "failed", f"could not create a worktree: {exc}", None,
                 cause="gatekeep could not create a worktree for this run.",
                 fix="Check that git is installed and the server log, then run again.")
+        land_card(run_id, run["card_id"], branch, "backlog")
         return
 
     with cursor() as conn:
@@ -1348,9 +1504,7 @@ def _execute(run: sqlite3.Row) -> None:
     try:
         workdir = worktree
         if away is not None:
-            base_sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(worktree),
-                                      capture_output=True, text=True,
-                                      check=True).stdout.strip()
+            base_sha = worktree_head(worktree)
             workdir = Path(homecopy.prepare(away, git_dir, f"refs/heads/{base}",
                                             base_sha, copy_name, branch))
             log_event(run_id, "system", f"working copy ready in {away.name}'s home")
@@ -1427,7 +1581,8 @@ def _execute(run: sqlite3.Row) -> None:
             # A person pressed Stop. Nothing about that is a failure, and the
             # partial work is committed so it can be looked at.
             _record_commit(run_id, commit_worktree(
-                run_id, worktree, branch, subject, policy.get("write_scope", "code")))
+                run_id, worktree, branch, subject, policy.get("write_scope", "code")),
+                worktree_head(worktree))
             _finish(run_id, "cancelled", summary or "stopped", code, "skipped",
                     stats=stats)
             land_card(run_id, run["card_id"], branch, "backlog")
@@ -1435,7 +1590,8 @@ def _execute(run: sqlite3.Row) -> None:
 
         sha = commit_worktree(run_id, worktree, branch, subject,
                               policy.get("write_scope", "code"))
-        _record_commit(run_id, sha)
+        head = worktree_head(worktree)
+        _record_commit(run_id, sha, head)
 
         # From here every failure is one the next pass can act on, so the
         # report goes on the issue first and the card is handed back after:
@@ -1450,11 +1606,25 @@ def _execute(run: sqlite3.Row) -> None:
             return
 
         if code != 0:
+            # An account that could not answer is not the card's failure and
+            # not the agent's: the same run now would stop on the same
+            # sentence, three seconds later, until the passes are gone. It
+            # waits for a person, and it does not go on the issue — a quota
+            # notice is not something the next agent should read as context.
+            blocked = blocked_by_account(summary)
             _finish(run_id, "failed", summary or f"agent exited with code {code}",
                     code, stats=stats, tell=False)
-            report_failure(run_id, run["card_id"],
-                           f"The agent exited with code {code} before finishing.")
-            hand_back(run_id, run["card_id"], branch, again=True)
+            saved = False
+            if not blocked:
+                saved = salvage_review(run_id, run["card_id"], summary)
+                if not saved:
+                    report_failure(
+                        run_id, run["card_id"],
+                        f"The agent exited with code {code} before finishing.")
+            # A review whose verdict was saved is not run again: the answer the
+            # retry would go and buy is already on the issue, and buying it
+            # twice is what the budget stopped the first one for.
+            hand_back(run_id, run["card_id"], branch, again=not blocked and not saved)
             return
 
         verify_cmd = (repo["verify_cmd"] or "").strip()

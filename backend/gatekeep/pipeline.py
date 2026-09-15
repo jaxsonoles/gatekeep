@@ -272,6 +272,13 @@ def _task_for(conn: sqlite3.Connection, card: sqlite3.Row, repo: sqlite3.Row,
         last = last_run(conn, card["id"], "implement")
         if last is not None:
             context.append(f"check:          {describe_check(last)}")
+    elif card["stage"] == "implement" and (_get(repo, "verify_cmd") or "").strip():
+        # The same fact, one stage earlier: gatekeep runs this the moment the
+        # run stops, against the branch. An agent that does not know that runs
+        # the suite itself to be sure, and the repository pays for it twice.
+        context.append("check:          gatekeep runs this repository's check "
+                       "against the branch when you stop, so you do not need "
+                       "to run the whole suite yourself")
     if _get(card, "auto_runs"):
         context.append(f"pass:           automatic pass {card['auto_runs']} of "
                        f"{config.LOOP_PASSES} (nobody pressed for this run)")
@@ -351,6 +358,10 @@ _APPROVE = ("approve", "approved", "ship", "lgtm")
 _CHANGES = ("request", "changes", "reject", "do not ship", "don't ship", "block")
 _HEDGES = ("with", "but", "if", "fix", "change", "after", "once", "pending",
            "unless", "except")
+# A hedge word that is being denied is not a condition: "approve, no change
+# needed" is the approval said twice, and reading it as a rejection sends a
+# finished card back to the implementer.
+_NEGATORS = ("no", "not", "nothing", "none", "never")
 
 
 def system_actor(owner_id: int) -> Actor:
@@ -630,6 +641,42 @@ def report_to_issue(conn: sqlite3.Connection, repo: sqlite3.Row, card: sqlite3.R
     return True
 
 
+def _conditional(tail: list[str]) -> bool:
+    """Whether what follows an approval attaches a condition to it.
+
+    "approve with fixes" and "approve once the test lands" are conditions, and
+    stay rejections. "approve, no change needed" is not: the hedge word there
+    is the thing being denied, so a negator in front of it cancels it. The
+    bias is unchanged — anything actually conditional is still "changes",
+    because the expensive mistake is a pull nobody asked for.
+    """
+    negated = False
+    for word in tail:
+        if word in _NEGATORS:
+            negated = True
+            continue
+        if word in _HEDGES:
+            if not negated:
+                return True
+            negated = False
+    return False
+
+
+def reviewed_tip(conn: sqlite3.Connection, card_id: int) -> str:
+    """The branch tip the last review of this card actually judged.
+
+    '' when no review has reached a verdict, which is the answer that lets a
+    first implement pass through. Only a review that succeeded counts: one
+    that died before it could read the diff saw nothing, and treating its tip
+    as reviewed would stall a card on a crash.
+    """
+    row = conn.execute(
+        """SELECT head_sha FROM agent_runs
+           WHERE card_id=? AND stage='review' AND status='succeeded'
+           ORDER BY id DESC LIMIT 1""", (card_id,)).fetchone()
+    return (row["head_sha"] or "") if row is not None else ""
+
+
 def review_verdict(summary: str) -> str | None:
     """'approve', 'changes', or None when the review never said."""
     for raw in (summary or "").splitlines()[:12]:
@@ -641,7 +688,7 @@ def review_verdict(summary: str) -> str | None:
             return "changes"
         words = value.replace(",", " ").replace(".", " ").split()
         if words and words[0] in _APPROVE:
-            if any(w in _HEDGES for w in words[1:]):
+            if _conditional(words[1:]):
                 return "changes"
             return "approve"
         return None

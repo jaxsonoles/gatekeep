@@ -410,6 +410,7 @@ def set_agent_notes(owner: str, name: str, body: AgentNotesBody,
 def delete_repo(owner: str, name: str, actor: Actor = Depends(require_human),
                 conn: sqlite3.Connection = Depends(get_db, scope="function"), offered: str | None = PinHeader):
     repo = load_repo(conn, owner, name)
+    check_read(repo, actor)      # a private repo 404s before it 403s (rule 4)
     if actor.user_id != repo["owner_id"]:
         raise HTTPException(status_code=403, detail="not your repository")
     # Destructive and unrecoverable, so the PIN as well as the session — asked
@@ -437,6 +438,7 @@ def star(owner: str, name: str, actor: Actor = Depends(require_human),
 def unstar(owner: str, name: str, actor: Actor = Depends(require_human),
            conn: sqlite3.Connection = Depends(get_db, scope="function")):
     repo = load_repo(conn, owner, name)
+    check_read(repo, actor)      # a private repo 404s before it 403s (rule 4)
     conn.execute("DELETE FROM stars WHERE user_id=? AND repo_id=?",
                  (actor.user_id, repo["id"]))
     return {"starred": False}
