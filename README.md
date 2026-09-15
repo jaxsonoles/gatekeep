@@ -247,7 +247,7 @@ interrupts a run already going: nothing new is claimed, and the queue waits.
 has never had the switch flipped. Once an admin has touched it in the app, the
 app's setting wins.
 
-When on, it polls for queued runs and, one at a time:
+When on, it polls for queued runs and, for each:
 
 1. builds a git worktree under `data/work/run-<id>/`, branched off the repo's
    default branch;
@@ -896,6 +896,8 @@ a systemd unit, or a container.
 | `GATEKEEP_WORKER` | off | `1` executes runs *by default*; the switch under Server settings wins once an admin has flipped it |
 | `GATEKEEP_PIN_MAX_FAILURES` | `5` | wrong PIN guesses, web and phone together, before it locks (the old `GATEKEEP_NOTIFY_PIN_FAILURES` is still read) |
 | `GATEKEEP_WORKER_POLL` | `3` | seconds between queue checks |
+| `GATEKEEP_WORKER_SLOTS` | `3` | runs executing at once, across all repositories |
+| `GATEKEEP_REPO_SLOTS` | `3` | of those, how many may belong to one repository |
 | `GATEKEEP_AGENT_CLI` | `claude` | the coding-agent binary |
 | `GATEKEEP_PERMISSION_MODE` | `acceptEdits` | passed to the CLI |
 | `GATEKEEP_RUN_MAX_BUDGET` | `5.0` | USD ceiling for a run whose role sets none |

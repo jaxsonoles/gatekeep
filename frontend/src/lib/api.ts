@@ -75,8 +75,10 @@ export interface WorkerState {
   env_default: boolean
   running_run_id: number | null
   running_run_ids?: number[]
-  /** How many runs may execute at once; never two in one repository. */
+  /** How many runs may execute at once, across every repository. */
   slots?: number
+  /** How many of those may belong to one repository. */
+  repo_slots?: number
   /** Whether a same-account run's CLI is boxed in with bubblewrap. 'refusing'
    *  is the setting on without a usable bwrap: runs fail rather than go open. */
   sandbox?: 'on' | 'off' | 'refusing'

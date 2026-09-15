@@ -77,8 +77,9 @@ function WorkerPanel() {
                   : 'nothing running'}
               </span>
               {data.slots != null && (
-                <span title="GATEKEEP_WORKER_SLOTS; never two runs in one repository">
+                <span title="GATEKEEP_WORKER_SLOTS overall; GATEKEEP_REPO_SLOTS per repository">
                   {data.slots} slot{data.slots === 1 ? '' : 's'}
+                  {data.repo_slots != null && <>, {data.repo_slots} per repo</>}
                 </span>
               )}
               {data.sandbox && (

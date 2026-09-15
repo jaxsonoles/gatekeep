@@ -555,7 +555,8 @@ def get_transcript(run_id: int, actor: Actor = Depends(require_human),
 def run_next(run_id: int, actor: Actor = Depends(require_human),
              conn: sqlite3.Connection = Depends(get_db, scope="function")):
     """Move a queued run to the front of the queue. A person's call, and only
-    over their own runs; the worker still takes one repository at a time."""
+    over their own runs; the worker still caps runs per repository and never
+    runs two on the same branch or the same card."""
     run = _own_run(conn, actor, run_id)
     if run["status"] != "queued":
         raise HTTPException(status_code=409, detail="only a queued run can be moved")
