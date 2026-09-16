@@ -17,6 +17,7 @@ from .db import cursor, init_db, now
 from .gitcmd import GitError
 from . import worker as workerlib
 from .worker import Worker
+from .routers import (agents, auth, boards, claude, conversations,
                       deploy as deploy_router, git_http, issues, notify as notify_router,
                       pin as pin_router, previews, relay as relay_router, repos, roles,
                       server, setups as setups_router, users)
