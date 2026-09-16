@@ -7,7 +7,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field, field_validator
 
-from .. import community, gitcmd, pipeline
+from .. import community, deploy, gitcmd, pipeline
 from ..access import check_read, check_write, git_dir, load_repo, repo_json
 from ..auth import Actor, audit, current_actor, optional_actor, require_human
 from ..db import get_db, now
@@ -130,7 +130,7 @@ def _summary(conn: sqlite3.Connection, repo: sqlite3.Row,
     }
     if spent is not None:
         extra["spent_usd_month"] = spent
-    return repo_json(repo, extra, actor)
+    return repo_json(repo, extra, actor, conn=None if light else conn)
 
 
 
@@ -416,6 +416,9 @@ def delete_repo(owner: str, name: str, actor: Actor = Depends(require_human),
     # Destructive and unrecoverable, so the PIN as well as the session — asked
     # only once the repository is known to be this person's to delete.
     demand_pin(conn, actor, offered)
+    # Before the row cascades away: the process and the tailnet port would
+    # otherwise outlive anything that could reach them.
+    deploy.disable(conn, repo, actor, "repository deleted")
     gd = git_dir(repo)
     if gd.exists():
         gitcmd.delete_repo(gd)

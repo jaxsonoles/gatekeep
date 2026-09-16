@@ -16,7 +16,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 
-from .. import config, gitcmd, hostaccount
+from .. import config, deploy, gitcmd, hostaccount
 from ..access import git_dir, load_repo
 from ..auth import (SESSION_COOKIE, Actor, agent_for_token, audit,
                     user_for_session, verify_password)
@@ -202,6 +202,7 @@ async def _rpc(service: str, owner: str, name: str, request: Request,
                          (now(), repo["id"]))
             audit(conn, actor, "git.push", repo["id"],
                   ", ".join(sorted(r.removeprefix("refs/heads/") for r in changed)))
+            deploy.after_push(conn, repo, changed)
 
     return Response(
         content=proc.stdout,

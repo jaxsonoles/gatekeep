@@ -856,6 +856,21 @@ across reboots. Put that `https://…ts.net` name in **Server → Address for
 links** so phone messages can open the run; every device on the tailnet can then
 reach the sign-in page, and nothing past it without an account.
 
+**Deploy to tailnet** puts a repository's default branch on the same node name,
+one HTTPS port per repository (`https://<host>.<tailnet>.ts.net:8443` and up),
+reachable by every tailnet device without signing in. gatekeep changes the serve
+config itself, which needs its account to be the Tailscale operator — once, as
+root:
+
+```bash
+sudo tailscale set --operator=<the user gatekeep runs as>
+```
+
+Then turn deployments on under **Server**, and flip **Deploy to tailnet** on a
+repository page. `tailscale serve status` lists every deployed port. They are
+`--bg` entries, so they persist past a reboot and past an uninstall;
+`tailscale serve --https=<port> off` removes one by hand.
+
 **Over SSH** — nothing exposed at all, works if you already SSH to the box:
 
 ```bash
@@ -917,6 +932,16 @@ a systemd unit, or a container.
 | `GATEKEEP_PREVIEW_BOOT` | `90` | seconds to wait for one to start listening |
 | `GATEKEEP_PREVIEW_IDLE` | `1800` | seconds of no traffic before it is stopped |
 | `GATEKEEP_PREVIEW_MAX_SECONDS` | `14400` | hard lifetime cap |
+| `GATEKEEP_DEPLOY` | `0` | default for the Server switch that allows deployments at all |
+| `GATEKEEP_DEPLOY_DIR` | `$DATA_DIR/deploys` | where deployment checkouts are built |
+| `GATEKEEP_DEPLOY_PORT_MIN` / `_MAX` | `8950` / `8999` | loopback ports handed to deployed apps |
+| `GATEKEEP_DEPLOY_TSPORT_MIN` / `_MAX` | `8443` / `8499` | HTTPS ports served on the tailnet, one per deployment |
+| `GATEKEEP_DEPLOY_MAX` | `5` | deployments the instance may keep running |
+| `GATEKEEP_DEPLOY_SETUP` | `600` | seconds a deployment's setup command may take |
+| `GATEKEEP_DEPLOY_BOOT` | `180` | seconds to wait for a deployed app to start listening |
+| `GATEKEEP_DEPLOY_POLL` | `5` | seconds between checks of every deployment against its branch and process |
+| `GATEKEEP_DEPLOY_RESTARTS` | `3` | starts of one commit before the deployer waits for a push |
+| `GATEKEEP_TAILSCALE_BIN` | `tailscale` | the tailscale binary; tests point it at a stub |
 | `GATEKEEP_MAX_BLOB_BYTES` | `2097152` | largest file rendered in the browser |
 | `GATEKEEP_NOTIFY` | `1` | `0` sends no phone messages and never polls the bot |
 | `GATEKEEP_NOTIFY_RETRY` | `3600` | seconds a message keeps being retried |

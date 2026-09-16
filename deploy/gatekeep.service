@@ -34,6 +34,12 @@ Environment=GATEKEEP_PORT=8811
 # Server settings (it asks for their PIN), and that choice wins from then on.
 Environment=GATEKEEP_WORKER=0
 
+# Deploy to tailnet keeps a repository's default branch running and reachable
+# by every device on the tailnet. OFF here on purpose, like the worker: an
+# admin turns it on under Server settings (PIN), and that choice wins. It also
+# needs `sudo tailscale set --operator=<this user>` once — see the README.
+# Environment=GATEKEEP_DEPLOY=1
+
 # The CLI authenticates with your subscription. It needs HOME to find that
 # login, which %h provides. Do not add ANTHROPIC_API_KEY here; the worker
 # strips it anyway.

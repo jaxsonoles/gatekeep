@@ -33,6 +33,12 @@ os.environ["GATEKEEP_TELEGRAM_API"] = "http://127.0.0.1:9"
 os.environ["GATEKEEP_NOTIFY"] = "0"
 # Nor may it reach Anthropic for an account's usage: same dead port.
 os.environ["GATEKEEP_CLAUDE_OAUTH_API"] = "http://127.0.0.1:9"
+# Nor the real tailscale daemon: the binary is /bin/false until a test swaps in
+# its stub, deployments are off, and the deployer thread ticks once at boot
+# and then sleeps — tests call deploy.sweep() by hand.
+os.environ["GATEKEEP_TAILSCALE_BIN"] = "/bin/false"
+os.environ["GATEKEEP_DEPLOY"] = "0"
+os.environ["GATEKEEP_DEPLOY_POLL"] = "3600"
 
 from fastapi.testclient import TestClient        # noqa: E402
 from gatekeep import hostaccount                    # noqa: E402

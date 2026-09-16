@@ -425,6 +425,44 @@ CREATE TABLE IF NOT EXISTS previews (
 CREATE INDEX IF NOT EXISTS idx_previews_repo ON previews(repo_id, id DESC);
 CREATE INDEX IF NOT EXISTS idx_previews_live ON previews(status);
 
+-- ---- deploy ----------------------------------------------------------------
+-- One repository's default branch, running, reachable by every device on the
+-- tailnet. One row per repo, long-lived, brought back after a reboot: the
+-- opposite of a preview, which is reaped. The checkout is still detached and
+-- is replaced, never updated, at every redeploy.
+CREATE TABLE IF NOT EXISTS deployments (
+    id          INTEGER PRIMARY KEY,
+    repo_id     INTEGER NOT NULL UNIQUE REFERENCES repos(id) ON DELETE CASCADE,
+    enabled     INTEGER NOT NULL DEFAULT 0,
+    -- off | starting | running | failed. 'failed' only when nothing is serving:
+    -- a redeploy that does not boot leaves the previous commit up and says so
+    -- in detail.
+    status      TEXT NOT NULL DEFAULT 'off',
+    detail      TEXT NOT NULL DEFAULT '',
+    -- The commit the live process was built from.
+    sha         TEXT NOT NULL DEFAULT '',
+    -- The last head that failed to build or boot, and how many times. Past
+    -- DEPLOY_RESTARTS the deployer waits for the branch to move.
+    failed_sha  TEXT NOT NULL DEFAULT '',
+    attempts    INTEGER NOT NULL DEFAULT 0,
+    -- Loopback port, new per generation; HTTPS port on the tailnet, fixed for
+    -- the row's life so the address stays put.
+    port        INTEGER,
+    tsport      INTEGER,
+    url         TEXT NOT NULL DEFAULT '',
+    pid         INTEGER,
+    start_time  INTEGER,
+    -- Names the worktree; the old and the new generation coexist during a swap.
+    generation  INTEGER NOT NULL DEFAULT 0,
+    worktree    TEXT NOT NULL DEFAULT '',
+    log_path    TEXT NOT NULL DEFAULT '',
+    enabled_by  INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL,
+    ready_at    TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_deployments_enabled ON deployments(enabled);
+
 -- ---- conversations ---------------------------------------------------------
 -- Asking about a repository rather than handing it work. A run is one shot with
 -- a branch to show for it; a conversation is a back-and-forth that produces

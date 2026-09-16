@@ -5,7 +5,7 @@ import sqlite3
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
-from .. import gitcmd
+from .. import deploy, gitcmd
 from ..access import (check_participate, check_read, check_write, create_pull_row, git_dir,
                       load_repo)
 from ..auth import Actor, audit, current_actor, optional_actor
@@ -385,6 +385,7 @@ def merge_pull(owner: str, name: str, number: int, body: MergeBody | None = None
     conn.execute("UPDATE repos SET updated_at=? WHERE id=?", (ts, repo["id"]))
     audit(conn, actor, "pull.merge", repo["id"],
           f"#{number} {head} -> {base} ({body.method}) {sha[:12]}")
+    deploy.after_push(conn, repo, [f"refs/heads/{base}"])
     settle_pull(conn, repo, actor, row, "merged")
     return {"merged": True, "sha": sha, "method": body.method}
 

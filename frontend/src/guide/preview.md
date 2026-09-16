@@ -31,6 +31,8 @@ A preview stops when its process exits, after 30 minutes with no traffic, at 4 h
 
 Its checkout is detached, so it cannot move the branch it is showing. It binds loopback and is reached only through gatekeep, which asks for the signed-in owner, so publishing a repository never publishes a running server. gatekeep's session cookie is stripped on the way through, so the app's own pages cannot call gatekeep's API as you.
 
+A preview is never on the tailnet. To keep the default branch running for every device on it, use **Deploy to tailnet** on the repository page. That is a separate switch with its own rules, described in the next section. It runs the same start command.
+
 ### Someone else's tool
 
 A repository published to Community shows **Quick start** to other accounts too. For a visitor the owner's saved command runs inside a sandbox: it sees the system's toolchains read-only and one writable directory, its own checkout. It gets an empty home on a temporary filesystem, an allowlisted environment, and its own process namespace, so stopping it stops everything it started. It does share the machine's network, so read before you run. If the sandbox cannot be set up, the button is refused rather than run unsandboxed. A visitor's preview belongs to them: only they and the owner can see or stop it, and it closes the moment the repository is unpublished or made private.

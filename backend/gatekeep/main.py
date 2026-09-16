@@ -11,16 +11,15 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import chat, claudecode, config, hostaccount, notify, preview, roles as rolelib
+from . import chat, claudecode, config, deploy, hostaccount, notify, preview, roles as rolelib, tailnet
 from .auth import Actor, hash_password, link_account, verify_password
 from .db import cursor, init_db, now
 from .gitcmd import GitError
 from . import worker as workerlib
 from .worker import Worker
-from .routers import (agents, auth, boards, claude, conversations, git_http, issues,
-                      notify as notify_router, pin as pin_router, previews,
-                      relay as relay_router, repos, roles, server, setups as setups_router,
-                      users)
+                      deploy as deploy_router, git_http, issues, notify as notify_router,
+                      pin as pin_router, previews, relay as relay_router, repos, roles,
+                      server, setups as setups_router, users)
 
 
 FRONTEND_DIST = config.ROOT / "frontend" / "dist"
@@ -165,6 +164,18 @@ async def lifespan(app: FastAPI):
     notifier = notify.Notifier() if config.NOTIFY_ENABLED else None
     if notifier:
         notifier.start()
+    # The deployer's first sweep brings back every enabled deployment a
+    # reboot took down, and adopts the ones a mere restart left running.
+    deployer = deploy.Deployer()
+    deploy.install(deployer)
+    deployer.start()
+    if not deploy.instance_enabled():
+        print("[gatekeep] deploy off — turn it on under Server, "
+              "or set GATEKEEP_DEPLOY=1 as the default")
+    else:
+        problem = tailnet.preflight()
+        if problem:
+            print(f"[gatekeep] deploy: {problem}")
     try:
         yield
     finally:
@@ -173,6 +184,9 @@ async def lifespan(app: FastAPI):
         reaper.stop()
         if notifier:
             notifier.stop()
+        # Deployments are left running on purpose: see deploy.Deployer.
+        deployer.stop()
+        deploy.install(None)
         claudecode.forget()
 
 
@@ -213,6 +227,7 @@ app.include_router(relay_router.router)
 app.include_router(setups_router.router)
 app.include_router(roles.router)
 app.include_router(git_http.router)
+app.include_router(deploy_router.router)
 # Before the SPA catch-all below, or /preview/{id}/… would be served index.html.
 app.include_router(previews.router)
 
