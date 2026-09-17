@@ -17,6 +17,13 @@ def _sandbox_available() -> bool:
     return preview.sandbox_available()
 
 
+def _deploy_json(conn: sqlite3.Connection, repo: sqlite3.Row, owner_view: bool) -> dict[str, Any]:
+    from . import deploy        # same reason: deploy imports preview
+    row = deploy.get(conn, repo["id"])
+    reason = deploy.refusal(conn, repo) if owner_view else None
+    return deploy.to_json(row, owner_view, reason)
+
+
 
 def load_repo(conn: sqlite3.Connection, owner: str, name: str) -> sqlite3.Row:
     row = conn.execute(
@@ -91,10 +98,12 @@ def check_write(repo: sqlite3.Row, actor: Actor, scope: str = "repo:write") -> N
 
 
 def repo_json(repo: sqlite3.Row, extra: dict[str, Any] | None = None,
-              actor: Actor | None = None) -> dict[str, Any]:
+              actor: Actor | None = None,
+              conn: sqlite3.Connection | None = None) -> dict[str, Any]:
     """Serialize a repo. `verify_cmd` and `preview_cmd` are owner-only — they are
     local shell commands and can name paths that a reader of a public repo has
-    no business seeing."""
+    no business seeing. With `conn`, the deployment's state rides along; a light
+    listing skips it."""
     data = {
         "id": repo["id"],
         "name": repo["name"],
@@ -133,6 +142,9 @@ def repo_json(repo: sqlite3.Row, extra: dict[str, Any] | None = None,
             actor is not None and actor.kind == "user"
             and bool(repo["published"]) and not repo["is_private"]
             and config.PREVIEW_SANDBOX != "off" and _sandbox_available()))
+    # Where the deployed app is, computed here like can_quick_start so the
+    # page never guesses: the address only while it is running.
+    data["deploy"] = _deploy_json(conn, repo, owner_view) if conn is not None else None
     if extra:
 
         data.update(extra)

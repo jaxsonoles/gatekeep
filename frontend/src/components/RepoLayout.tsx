@@ -1,12 +1,13 @@
 import { NavLink, Outlet, useOutletContext, useParams, useSearchParams } from 'react-router-dom'
-import { Fragment } from 'react'
+import { Fragment, useEffect } from 'react'
 import { api, Repo } from '../lib/api'
 import { useAsync } from '../lib/useAsync'
 import { bytes } from '../lib/format'
 import { useSession } from '../lib/session'
 import { TopBar } from './Layout'
+import { DeploySwitch } from './DeploySwitch'
 
-import { Alert, Icon, Loading } from './ui'
+import { Alert, Icon, Loading, Spinner } from './ui'
 
 export interface RepoContext {
   repo: Repo
@@ -39,7 +40,16 @@ export function RepoLayout() {
   const { data, error, loading, reload } =
     useAsync(() => api.get<Repo>(`/api/repos/${owner}/${name}`), [owner, name])
 
-  if (loading) return <><TopBar /><Loading /></>
+  // Only while a deployment is booting: the head should turn into an Open
+  // button on its own, and a finished state is static.
+  const deploying = data?.deploy?.enabled && data.deploy.status === 'starting'
+  useEffect(() => {
+    if (!deploying) return
+    const t = setInterval(reload, 3000)
+    return () => clearInterval(t)
+  }, [deploying, reload])
+
+  if (loading && !data) return <><TopBar /><Loading /></>
   if (error || !data) {
     return (
       <>
@@ -119,10 +129,22 @@ export function RepoLayout() {
                   <Icon name="x" /> no check
                 </NavLink>
               )}
+              {mine && data.deploy && <DeploySwitch repo={data} onChange={reload} />}
             </div>
             {data.description && <p className="repo-desc">{data.description}</p>}
           </div>
           <div className="repo-stats">
+            {/* For anyone who can read the repo: the app itself, in a tab.
+                Only while it is running — the server sends no URL otherwise. */}
+            {data.deploy?.url && (
+              <a className="btn primary sm" href={data.deploy.url} target="_blank" rel="noreferrer"
+                title={`Open ${data.deploy.url}`}>
+                <Icon name="globe" size={12} /> Open
+              </a>
+            )}
+            {deploying && (
+              <span className="tiny faint"><Spinner /> deploying</span>
+            )}
             <NavLink to={withRef(`${base}/commits`)}>
               <Icon name="commit" size={14} /> {data.commit_count ?? 0} commits
             </NavLink>

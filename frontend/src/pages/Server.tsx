@@ -1,6 +1,6 @@
 import { FormEvent, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { api, ServerNotify, WorkerState } from '../lib/api'
+import { api, DeployServerState, ServerNotify, WorkerState } from '../lib/api'
 import { usePinGate } from '../lib/pin'
 import { useAsync } from '../lib/useAsync'
 import { useSession } from '../lib/session'
@@ -101,6 +101,83 @@ function WorkerPanel() {
   )
 }
 
+/** The switch that lets a repository be put on the tailnet at all. Off starts
+ *  nothing new and leaves whatever is running to its owner's own switch. The
+ *  panel also says whether this server can change its Tailscale serve config,
+ *  with the one command that fixes it when it cannot. */
+function DeployPanel() {
+  const { withPin } = usePinGate()
+  const state = useAsync(() => api.get<DeployServerState>('/api/server/deploy'), [])
+  const [error, setError] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const data = state.data
+
+  useEffect(() => {
+    const t = setInterval(() => {
+      api.get<DeployServerState>('/api/server/deploy').then(state.setData).catch(() => {})
+    }, 5000)
+    return () => clearInterval(t)
+  }, [state.setData])
+
+  async function flip() {
+    if (!data) return
+    const on = !data.enabled
+    setBusy(true); setError(null)
+    try {
+      const next = await withPin(
+        on ? 'Turn deployments on. Owners can then put a repository on the tailnet from its page, with their PIN.'
+           : 'Turn deployments off. Nothing new starts; what is running stays up until its owner turns it off.',
+        (pin) => api.put<DeployServerState>('/api/server/deploy', { enabled: on }, { pin }))
+      if (next) state.setData(next)
+    } catch (e: any) {
+      setError(e.message ?? String(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className={`panel${data?.enabled ? '' : ' flagged'}`}>
+      <div className="panel-head">
+        <Icon name="globe" /> <b>Deploy to tailnet</b>
+        <span className="grow" />
+        {data && (data.enabled
+          ? <span className="badge green"><span className="dot-ind" /> On</span>
+          : <span className="badge plain">Off</span>)}
+      </div>
+      <div className="panel-body">
+        {error && <Alert>{error}</Alert>}
+        {state.error && <Alert>{state.error}</Alert>}
+        {!data ? <Loading label="Checking deployments" /> : (
+          <>
+            <p style={{ margin: '0 0 12px' }}>
+              {data.enabled
+                ? 'A repository owner can switch its default branch on from the repository page. It runs on this server and every device on the tailnet can open it.'
+                : 'No repository can be put on the tailnet until this is on.'}
+              {' '}
+              {data.source === 'setting'
+                ? 'Set here; it holds across restarts.'
+                : <>Following <code>GATEKEEP_DEPLOY</code> from the environment until you flip it here.</>}
+            </p>
+            <div className="row tiny faint wrap" style={{ gap: 12, marginBottom: 12 }}>
+              <span>{data.count} of {data.max} on</span>
+              {data.tailnet.ok
+                ? <span>served as <span className="mono">https://{data.tailnet.dns_name}:{data.tsport_min}</span> and up</span>
+                : <span style={{ color: 'var(--attention)' }}>{data.tailnet.error}</span>}
+            </div>
+            <div className="row">
+              <button className={`btn ${data.enabled ? 'danger' : 'primary'}`} disabled={busy} onClick={() => void flip()}>
+                {busy ? <Spinner /> : data.enabled ? 'Turn deployments off' : 'Turn deployments on'}
+              </button>
+              <span className="hint" style={{ margin: 0 }}>Asks for your PIN.</span>
+            </div>
+          </>
+        )}
+      </div>
+    </div>
+  )
+}
+
 /** Instance settings an admin sets in the app: the worker switch, the one bot
  *  every account's phone links to, and the address messages link back to. The
  *  bot token is written here and never read back. */
@@ -153,6 +230,7 @@ export function ServerPage() {
       </div>
 
       <WorkerPanel />
+      <DeployPanel />
       <div style={{ height: 16 }} />
 
       {error && <Alert>{error}</Alert>}

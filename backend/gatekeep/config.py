@@ -213,7 +213,7 @@ PREVIEW_MAX = int(os.environ.get("GATEKEEP_PREVIEW_MAX", "3"))
 PREVIEW_BOOT_SECONDS = int(os.environ.get("GATEKEEP_PREVIEW_BOOT", "90"))
 
 # Reaped after this long with no request through the proxy. A preview is a
-# thing you looked at, not a thing you deployed.
+# thing you looked at, not a thing you deployed — that is deploy.py's job.
 PREVIEW_IDLE_SECONDS = int(os.environ.get("GATEKEEP_PREVIEW_IDLE", "1800"))
 
 # Hard ceiling regardless of traffic, so a page left open all night still stops.
@@ -246,6 +246,50 @@ PREVIEW_MAX_TOTAL = int(os.environ.get("GATEKEEP_PREVIEW_MAX_TOTAL",
 # forge down with it.
 PREVIEW_MAX_BODY_BYTES = int(
     os.environ.get("GATEKEEP_PREVIEW_MAX_BODY", str(32 * 1024 * 1024)))
+
+
+# --------------------------------------------------------------------------- #
+# deploy — the default branch, running, reachable by every device on the tailnet
+# --------------------------------------------------------------------------- #
+
+# Off, and no repository can be deployed: the switch on every repo page is
+# disabled with the reason. Like GATEKEEP_WORKER this is only the default for a
+# database whose Server switch has never been touched.
+DEPLOY_ENABLED = os.environ.get("GATEKEEP_DEPLOY", "") not in ("", "0", "false", "no")
+
+# Long-lived detached checkouts, one per deployment generation. Not under
+# PREVIEW_DIR, which the preview reaper sweeps for leftovers at every boot.
+DEPLOY_DIR = Path(os.environ.get("GATEKEEP_DEPLOY_DIR", DATA_DIR / "deploys")).resolve()
+
+# The app's own port, loopback only (PREVIEW_HOST). Disjoint from the preview
+# range so a `ss -ltn` still says which is which. Two per deployment during a
+# redeploy, while the new copy boots beside the old one.
+DEPLOY_PORT_MIN = int(os.environ.get("GATEKEEP_DEPLOY_PORT_MIN", "8950"))
+DEPLOY_PORT_MAX = int(os.environ.get("GATEKEEP_DEPLOY_PORT_MAX", "8999"))
+
+# The HTTPS port `tailscale serve` answers on for each deployment, fixed for as
+# long as the switch stays on so the address people saved keeps working.
+DEPLOY_TSPORT_MIN = int(os.environ.get("GATEKEEP_DEPLOY_TSPORT_MIN", "8443"))
+DEPLOY_TSPORT_MAX = int(os.environ.get("GATEKEEP_DEPLOY_TSPORT_MAX", "8499"))
+
+# Deployments the whole instance may keep running.
+DEPLOY_MAX = int(os.environ.get("GATEKEEP_DEPLOY_MAX", "5"))
+
+# How long a setup command may take, and how long the start command has to
+# open its port. Longer than a preview's: a deployment installs and builds.
+DEPLOY_SETUP_SECONDS = int(os.environ.get("GATEKEEP_DEPLOY_SETUP", str(VERIFY_TIMEOUT_SECONDS)))
+DEPLOY_BOOT_SECONDS = int(os.environ.get("GATEKEEP_DEPLOY_BOOT", "180"))
+
+# How often the deployer checks every enabled deployment against its branch
+# and its process. A push wakes it early; this is the ceiling.
+DEPLOY_POLL_SECONDS = float(os.environ.get("GATEKEEP_DEPLOY_POLL", "5"))
+
+# Times one commit is started before the deployer stops trying and waits for
+# the branch to move. The brake on a crash loop running a setup command forever.
+DEPLOY_RESTARTS = int(os.environ.get("GATEKEEP_DEPLOY_RESTARTS", "3"))
+
+# The one binary that puts a deployment on the tailnet. Tests point it at a stub.
+TAILSCALE_BIN = os.environ.get("GATEKEEP_TAILSCALE_BIN", "tailscale")
 
 
 # --------------------------------------------------------------------------- #
@@ -298,5 +342,6 @@ def ensure_dirs() -> None:
     WORK_DIR.mkdir(parents=True, exist_ok=True)
     TRANSCRIPT_DIR.mkdir(parents=True, exist_ok=True)
     PREVIEW_DIR.mkdir(parents=True, exist_ok=True)
+    DEPLOY_DIR.mkdir(parents=True, exist_ok=True)
     CHAT_DIR.mkdir(parents=True, exist_ok=True)
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)

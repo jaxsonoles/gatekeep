@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { LIVE_PREVIEW, Preview, PreviewList, PreviewSuggestions, Repo, api } from '../../lib/api'
+import { Deploy, LIVE_PREVIEW, Preview, PreviewList, PreviewSuggestions, Repo, api } from '../../lib/api'
 import { useAsync } from '../../lib/useAsync'
 import { useRepo } from '../../components/RepoLayout'
 import { RefPicker } from '../../components/RefPicker'
@@ -9,6 +9,7 @@ import { timeAgo } from '../../lib/format'
 
 const TONE: Record<string, string> = {
   starting: 'cyan', running: 'green', failed: 'red', exited: 'amber', stopped: 'plain',
+  off: 'plain',
 }
 
 
@@ -151,6 +152,10 @@ export function PreviewPage() {
 
   return (
     <div className="stack">
+      {mine && repo.deploy && (repo.deploy.enabled || repo.deploy.status !== 'off') && (
+        <Deployment repo={repo} state={repo.deploy} onChange={reloadRepo} />
+      )}
+
       <div className="filebar">
         <RefPicker repo={repo} value={ref} onChange={setRef} />
         <span className="grow tiny faint">
@@ -252,6 +257,116 @@ export function PreviewPage() {
           onSaved={() => { reloadRepo(); list.reload() }} />
       )}
 
+    </div>
+  )
+}
+
+/* ---------- the deployment ---------- */
+
+/** What the switch in the head started: where it is, which commit, and what
+ *  went wrong if anything did. The switch itself stays in the head; this is
+ *  the owner's view of it, above the previews because it is the one that
+ *  matters most while it is on. */
+function Deployment({ repo, state, onChange }:
+  { repo: Repo; state: Deploy; onChange: () => void }) {
+  const [busy, setBusy] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const path = `/api/repos/${repo.owner}/${repo.name}/deploy`
+  const live = state.enabled && state.status !== 'off'
+  const degraded = state.status === 'running' && !!state.detail
+
+  // A boot takes a while; keep the panel honest without the person reloading.
+  useEffect(() => {
+    if (state.status !== 'starting' && !degraded) return
+    const t = setInterval(onChange, 3000)
+    return () => clearInterval(t)
+  }, [state.status, degraded, onChange])
+
+  async function act(label: string, run: () => Promise<unknown>) {
+    setBusy(label); setError(null)
+    try { await run(); onChange() }
+    catch (e: any) { setError(e.message ?? String(e)) }
+    finally { setBusy(null) }
+  }
+
+  return (
+    <div className="panel">
+      <div className="panel-head">
+        <Icon name="globe" size={13} /> <b>Deployment</b>
+        <span className={`badge ${TONE[state.status] ?? 'plain'}`}>
+          <span className="dot-ind" />{state.status}
+        </span>
+        {state.sha && <span className="mono tiny">{state.sha.slice(0, 7)}</span>}
+        <span className="grow" />
+        {state.url && (
+          <a className="btn sm primary" href={state.url} target="_blank" rel="noreferrer">
+            <Icon name="globe" size={12} /> Open
+          </a>
+        )}
+        {live && (
+          <button className="btn sm ghost" disabled={busy !== null}
+            title="Build and start the default branch again, on the same address"
+            onClick={() => void act('redeploy', () => api.post(`${path}/redeploy`, {}))}>
+            {busy === 'redeploy' ? <Spinner /> : <Icon name="activity" size={12} />} Redeploy
+          </button>
+        )}
+        {live && (
+          <button className="btn sm danger" disabled={busy !== null}
+            onClick={() => void act('off', () => api.put(path, { enabled: false }))}>
+            {busy === 'off' ? <Spinner /> : null} Turn off
+          </button>
+        )}
+      </div>
+      <div className="panel-body">
+        {error && <Alert>{error}</Alert>}
+        {state.status === 'failed' && (
+          <Alert>{state.detail || 'The deployment failed.'}</Alert>
+        )}
+        {degraded && <Alert kind="warn">{state.detail}</Alert>}
+        <p className="tiny faint" style={{ margin: 0 }}>
+          {state.address
+            ? <>Served at <span className="mono">{state.address}</span> for every device on
+                the tailnet, without signing in. </>
+            : null}
+          The default branch, checked out fresh at every push: the setup command, then the
+          start command. State written inside the checkout does not survive a redeploy.
+          {state.status === 'starting' && <> <Spinner /> starting…</>}
+        </p>
+      </div>
+      <DeployLog repo={repo} state={state} />
+    </div>
+  )
+}
+
+function DeployLog({ repo, state }: { repo: Repo; state: Deploy }) {
+  const [open, setOpen] = useState(state.status === 'failed')
+  const [text, setText] = useState('')
+  const box = useRef<HTMLPreElement>(null)
+  const path = `/api/repos/${repo.owner}/${repo.name}/deploy/log`
+  const pull = useCallback(async () => {
+    try {
+      const res = await api.get<{ log: string }>(path)
+      setText(res.log)
+    } catch { /* between generations the log may not exist yet */ }
+  }, [path])
+
+  useEffect(() => {
+    if (!open) return
+    pull()
+    const t = setInterval(pull, 2000)
+    return () => clearInterval(t)
+  }, [open, pull, state.generation])
+
+  useEffect(() => {
+    if (box.current) box.current.scrollTop = box.current.scrollHeight
+  }, [text])
+
+  return (
+    <div className="preview-log">
+      <button className="btn sm ghost" onClick={() => setOpen(!open)}>
+        <Icon name="chevron" size={12} /> {open ? 'Hide' : 'Show'} output
+      </button>
+      {open && <pre className="log-box mono" ref={box}>{text || 'no output yet'}</pre>}
     </div>
   )
 }
@@ -489,6 +604,8 @@ function StartCommand({ repo, refName, onSaved, collapsed = false, inputRef,
           </p>
         )}
         <p className="tiny faint" style={{ marginBottom: 0, marginTop: 12 }}>
+          The same command is what <b>Deploy to tailnet</b> runs, after the setup
+          command if one is set under Agents.{' '}
           {guess.data?.next_port
             ? <>gatekeep picks the port when you press Quick start — right now it would
                 be <span className="mono">{guess.data.next_port}</span>, with{' '}
