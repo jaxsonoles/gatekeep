@@ -39,6 +39,20 @@ class RoleBody(BaseModel):
     timeout_seconds: int = Field(default=0, ge=0, le=86400)
     restricted: bool = False
     write_scope: str = Field(default="none")
+    fallback_model: str = Field(default="", max_length=500)
+    advisor: str = Field(default="", max_length=96)
+    autocompact: str = Field(default="", max_length=16)
+    prompt_mode: str = Field(default="append", max_length=16)
+    exclude_dynamic_prompt: bool = False
+    permission_mode: str = Field(default="", max_length=32)
+    permission_prompts: str = Field(default="", max_length=8)
+    allow_subagents: bool = False
+    subagents: str = Field(default="", max_length=rolelib.TEXT_LIMIT)
+    subagent_prompt: str = Field(default="", max_length=rolelib.TEXT_LIMIT)
+    forward_subagent_text: bool = False
+    json_schema: str = Field(default="", max_length=rolelib.TEXT_LIMIT)
+    include_hook_events: bool = False
+    no_session_persistence: bool = False
 
 
 class ImportBody(BaseModel):
@@ -61,6 +75,20 @@ class RolePatch(BaseModel):
     timeout_seconds: int | None = Field(default=None, ge=0, le=86400)
     restricted: bool | None = None
     write_scope: str | None = None
+    fallback_model: str | None = Field(default=None, max_length=500)
+    advisor: str | None = Field(default=None, max_length=96)
+    autocompact: str | None = Field(default=None, max_length=16)
+    prompt_mode: str | None = Field(default=None, max_length=16)
+    exclude_dynamic_prompt: bool | None = None
+    permission_mode: str | None = Field(default=None, max_length=32)
+    permission_prompts: str | None = Field(default=None, max_length=8)
+    allow_subagents: bool | None = None
+    subagents: str | None = Field(default=None, max_length=rolelib.TEXT_LIMIT)
+    subagent_prompt: str | None = Field(default=None, max_length=rolelib.TEXT_LIMIT)
+    forward_subagent_text: bool | None = None
+    json_schema: str | None = Field(default=None, max_length=rolelib.TEXT_LIMIT)
+    include_hook_events: bool | None = None
+    no_session_persistence: bool | None = None
 
 
 def _check_scope(scope: str) -> str:
@@ -69,6 +97,24 @@ def _check_scope(scope: str) -> str:
             status_code=400,
             detail=f"write_scope must be one of {', '.join(rolelib.WRITE_SCOPES)}")
     return scope
+
+
+def _checked(values: dict[str, Any]) -> dict[str, Any]:
+    """Every CLI option in `values`, normalised, or a 400 naming the problem."""
+    out = dict(values)
+    try:
+        for key, value in values.items():
+            if key in rolelib.OPTIONS:
+                out[key] = rolelib.check_option(key, value)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return out
+
+
+def _check_combination(role: dict[str, Any]) -> None:
+    problem = rolelib.combination_error(role)
+    if problem:
+        raise HTTPException(status_code=400, detail=problem)
 
 
 def _load(conn: sqlite3.Connection, role_id: int, actor: Actor) -> sqlite3.Row:
@@ -288,18 +334,14 @@ def create_role(body: RoleBody, actor: Actor = Depends(require_human),
     if conn.execute("SELECT 1 FROM agent_roles WHERE owner_id=? AND slug=?",
                     (actor.user_id, slug)).fetchone():
         raise HTTPException(status_code=409, detail=f"role '{slug}' already exists")
+    role = _checked(body.model_dump())
+    _check_combination(role)
+    role.update(slug=slug, builtin=0, source_sha="")
+    cols = ", ".join(("owner_id", *rolelib.COLUMNS, "created_at", "updated_at"))
+    marks = ", ".join("?" * (len(rolelib.COLUMNS) + 3))
     cur = conn.execute(
-        """INSERT INTO agent_roles
-               (owner_id, slug, name, description, system_prompt, model, effort,
-                tools, allowed_tools, disallowed_tools, max_budget_usd, max_turns,
-                timeout_seconds, restricted, write_scope, builtin, source_sha,
-                created_at, updated_at)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,'',?,?)""",
-        (actor.user_id, slug, body.name, body.description, body.system_prompt,
-         body.model, body.effort, body.tools, body.allowed_tools,
-         body.disallowed_tools, body.max_budget_usd, body.max_turns,
-         body.timeout_seconds, int(body.restricted), body.write_scope,
-         now(), now()))
+        f"INSERT INTO agent_roles ({cols}) VALUES ({marks})",
+        (actor.user_id, *(role[c] for c in rolelib.COLUMNS), now(), now()))
     audit(conn, actor, "role.create", None, f"{slug} ({body.write_scope})")
     return role_json(conn.execute("SELECT * FROM agent_roles WHERE id=?",
                                   (cur.lastrowid,)).fetchone())
@@ -309,16 +351,15 @@ def create_role(body: RoleBody, actor: Actor = Depends(require_human),
 def update_role(role_id: int, body: RolePatch, actor: Actor = Depends(require_human),
                 conn: sqlite3.Connection = Depends(get_db, scope="function")):
     role = _load(conn, role_id, actor)
-    fields, values = [], []
-    for key, value in body.model_dump(exclude_unset=True).items():
-        if value is None:
-            continue
-        if key == "write_scope":
-            _check_scope(value)
-        fields.append(f"{key}=?")
-        values.append(int(value) if key == "restricted" else value)
-    if not fields:
+    changes = _checked({k: v for k, v in body.model_dump(exclude_unset=True).items()
+                        if v is not None})
+    if "write_scope" in changes:
+        _check_scope(changes["write_scope"])
+    if not changes:
         return role_json(role)
+    _check_combination({**dict(role), **changes})
+    fields = [f"{key}=?" for key in changes]
+    values = list(changes.values())
     # Clearing source_sha is what makes the edit stick: seed_roles only refreshes
     # a built-in whose sha still matches something it shipped.
     values += [now(), role_id]

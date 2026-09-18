@@ -18,7 +18,7 @@ Under **Pipeline** on the board. With a reviewer set, every implement run is rea
 
 ### Keep roles narrow and widen on purpose
 
-Give an agent the role for its job and no wider. A Docs agent that can only commit docs cannot break the build even if it tries. When you import or copy a role it arrives unable to commit; read it, then widen it yourself. Leave `Task` denied and leave the pre-approved list short.
+Give an agent the role for its job and no wider. A Docs agent that can only commit docs cannot break the build even if it tries. When you import or copy a role it arrives unable to commit; read it, then widen it yourself. Leave **Allow subagents** off and the pre-approved list short.
 
 ### Read the run, not only the pull request
 

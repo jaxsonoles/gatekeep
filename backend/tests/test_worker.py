@@ -166,6 +166,103 @@ class TestCommandBuilding:
         """A subagent spawn multiplies spend invisibly and escapes the budget."""
         assert "Task" in roles.resolve_policy(None)["disallowed_tools"]
 
+    def test_every_role_option_reaches_the_command_line(self, tmp_path):
+        prompt = tmp_path / "sp"
+        prompt.write_text("x")
+        schema = '{"type":"object"}'
+        agents = '{"scout":{"description":"looks","prompt":"look around"}}'
+        policy = roles.resolve_policy({
+            "slug": "wide", "system_prompt": "x", "model": "sonnet",
+            "effort": "ultracode", "tools": "", "allowed_tools": "",
+            "disallowed_tools": "Task, WebFetch", "max_budget_usd": 2,
+            "max_turns": 0, "timeout_seconds": 0, "restricted": 0,
+            "write_scope": "none", "fallback_model": "haiku,opus",
+            "advisor": "fable", "autocompact": "500k", "prompt_mode": "append",
+            "exclude_dynamic_prompt": 1, "permission_mode": "dontAsk",
+            "permission_prompts": "none", "allow_subagents": 1,
+            "subagents": agents, "subagent_prompt": "be brief",
+            "forward_subagent_text": 1, "json_schema": schema,
+            "include_hook_events": 1, "no_session_persistence": 1})
+        cmd = worker.build_command("t", policy, prompt)
+        after = lambda flag: cmd[cmd.index(flag) + 1]  # noqa: E731
+        assert after("--fallback-model") == "haiku,opus"
+        assert after("--advisor") == "fable"
+        assert after("--effort") == "ultracode"
+        assert after("--autocompact") == "500k"
+        assert after("--permission-mode") == "dontAsk"
+        assert after("--permission-prompts") == "none"
+        assert after("--agents") == agents
+        assert "--append-subagent-system-prompt=be brief" in cmd
+        assert after("--json-schema") == schema
+        for flag in ("--exclude-dynamic-system-prompt-sections",
+                     "--forward-subagent-text", "--include-hook-events",
+                     "--no-session-persistence"):
+            assert flag in cmd
+        # Allowing subagents lifts the Task denial, and only that one.
+        denied = cmd[cmd.index("--disallowedTools") + 1:]
+        assert "Task" not in denied and "WebFetch" in denied
+
+    def test_subagent_text_cannot_pose_as_a_flag(self):
+        policy = dict(roles.resolve_policy(None), allow_subagents=True,
+                      subagent_prompt="--dangerously-skip-permissions")
+        cmd = worker.build_command("t", policy)
+        assert "--dangerously-skip-permissions" not in cmd
+
+    def test_replacing_the_prompt_uses_the_replacing_flag(self, tmp_path):
+        prompt = tmp_path / "sp"
+        prompt.write_text("x")
+        policy = dict(roles.resolve_policy(None), system_prompt="x",
+                      prompt_mode="replace", exclude_dynamic_prompt=True)
+        cmd = worker.build_command("t", policy, prompt)
+        assert cmd[cmd.index("--system-prompt-file") + 1] == str(prompt)
+        assert "--append-system-prompt-file" not in cmd
+        # The CLI ignores it beside a replaced prompt; saying it anyway would
+        # read as though it did something.
+        assert "--exclude-dynamic-system-prompt-sections" not in cmd
+
+    def test_subagent_flags_need_subagents_allowed(self):
+        """An old snapshot, or a hand-edited one, cannot carry them past the switch."""
+        policy = dict(roles.resolve_policy(None), allow_subagents=False,
+                      subagents='{"a":{"description":"d","prompt":"p"}}',
+                      subagent_prompt="p", forward_subagent_text=True)
+        cmd = worker.build_command("t", policy)
+        for flag in ("--agents", "--append-subagent-system-prompt",
+                     "--forward-subagent-text"):
+            assert not any(part.startswith(flag) for part in cmd)
+
+    def test_ultracode_without_subagents_falls_back_to_xhigh(self):
+        policy = roles.resolve_policy(None, overrides={"effort": "ultracode"})
+        assert policy["effort"] == "xhigh"
+
+    @pytest.mark.parametrize("server,role,expected", [
+        ("acceptEdits", "plan", "plan"),
+        ("acceptEdits", "dontAsk", "dontAsk"),
+        ("plan", "acceptEdits", "plan"),       # a role never loosens the server
+        ("default", "acceptEdits", "default"),
+        ("acceptEdits", "", "acceptEdits"),
+    ])
+    def test_a_role_can_only_narrow_the_permission_mode(
+            self, monkeypatch, server, role, expected):
+        monkeypatch.setattr(config, "PERMISSION_MODE", server)
+        policy = dict(roles.resolve_policy(None), permission_mode=role)
+        cmd = worker.build_command("t", policy)
+        assert cmd[cmd.index("--permission-mode") + 1] == expected
+
+    def test_a_forwarded_subagent_turn_is_not_a_turn(self):
+        top = {"type": "assistant", "message": {"content": [{"type": "text", "text": "hi"}]}}
+        sub = dict(top, parent_tool_use_id="toolu_1")
+        assert worker.is_turn(json.dumps(top))
+        assert not worker.is_turn(json.dumps(sub))
+
+    def test_structured_output_is_kept_in_the_summary(self):
+        line = json.dumps({"type": "result", "result": "",
+                           "structured_output": {"verdict": "approve"}})
+        text = worker.final_text(line)
+        assert '"verdict": "approve"' in text
+        line = json.dumps({"type": "result", "result": "done",
+                           "structured_output": {"n": 1}})
+        assert worker.final_text(line).startswith("done\n\n```json")
+
 
 @pytest.fixture()
 def stub_cli(tmp_path, monkeypatch):

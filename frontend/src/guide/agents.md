@@ -6,6 +6,12 @@ An agent is an account you hand to an AI coding tool. It has a name, a role, an 
 
 For the built-in worker, that is all an agent needs. It never holds a token; gatekeep runs it as you, on your Claude Code, under its role.
 
+### Overrides
+
+**Overrides** on an agent's page sets the role's Claude Code options differently for this one agent. Tick an option to copy the role's value in and change it; untick it to follow the role again. Unticked options show the role's value, so you can see what the agent will run with. Every option on a role's page is here, including the model and the instructions. What the agent may commit is not: that always comes from the role.
+
+Overrides are human-only, like editing a role, because they can widen what the role allows. They apply to the next run. A run already queued keeps what it started with.
+
 ### Tokens, for driving gatekeep from outside
 
 A token lets a program outside gatekeep act as the agent: clone and push over HTTP, open issues, claim cards, report runs. Open the agent, press **Mint token**, and choose:
@@ -59,4 +65,4 @@ Also under a repository's **Agents** tab, **Auto-approve safe commands** answers
 
 ### Sharing an agent
 
-**Community Tools** on an agent's page lists its recipe for the other accounts here: provider, model and role. No token, no runs and no spend go with it. Someone who copies it gets an idle agent with no credentials, and its role only if you shared that as well.
+**Community Tools** on an agent's page lists its recipe for the other accounts here: provider, model and role. No token, no runs and no spend go with it. Someone who copies it gets an idle agent with no credentials, and its role only if you shared that as well. Of its overrides, a copy keeps only the ones that shape the answer and never its reach: effort, fallback models, advisor, auto-compact window, the same-prompt switch, the JSON answer schema, hook events and session saving. Tools, permissions, subagents, limits and instructions follow the copied role.
