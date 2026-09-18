@@ -278,7 +278,13 @@ CREATE TABLE IF NOT EXISTS agent_runs (
     -- words, composed from what the worker recorded (worker.diagnose), never
     -- the agent's. '' for a run that did not fail, or failed before this.
     fail_reason TEXT NOT NULL DEFAULT '',
-    fail_fix    TEXT NOT NULL DEFAULT ''
+    fail_fix    TEXT NOT NULL DEFAULT '',
+    -- 'card' is a run from the board: a worktree, a branch, a commit, a card
+    -- to land. 'task' is an automation's standalone prompt — no card, often no
+    -- repository, judged by what it answers rather than what it left behind.
+    -- 'card' is the default because every row that predates this column was
+    -- one, and because only an automation may open a 'task' (rule 27).
+    kind        TEXT NOT NULL DEFAULT 'card'
 );
 
 CREATE TABLE IF NOT EXISTS run_events (
@@ -565,19 +571,35 @@ CREATE INDEX IF NOT EXISTS idx_notify_pending ON notifications(status, next_at);
 CREATE INDEX IF NOT EXISTS idx_notify_run ON notifications(run_id);
 CREATE INDEX IF NOT EXISTS idx_notify_actions_run ON notify_actions(run_id);
 
--- A standing instruction to the worker: "send me a progress report every
--- morning". A background thread fires it like a person pressing Dispatch, so
--- everything downstream — the run, the review hop, the pull — is the same
--- card the board already knows how to move. repo_id is nullable: an
--- automation adopted from Community Tools arrives with none, disabled, until
--- its new owner picks a repository of their own (the same closed-on-arrival
--- stance roles.close_role takes, rule 16).
+-- A standing instruction, fired on a trigger its owner chose: "send me a
+-- progress report every morning". In 'task' mode it is a prompt and nothing
+-- else — one run, an answer, no issue and no card. In 'card' mode a
+-- background thread fires it like a person pressing Dispatch, so everything
+-- downstream — the run, the review hop, the pull — is the same card the board
+-- already knows how to move. repo_id is nullable, and for a 'task' it is
+-- optional entirely: an automation adopted from Community Tools arrives with
+-- none, disabled, until its new owner picks a repository and an agent of
+-- their own (the same closed-on-arrival stance roles.close_role takes,
+-- rule 16).
 CREATE TABLE IF NOT EXISTS automations (
     id           INTEGER PRIMARY KEY,
     owner_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     repo_id      INTEGER REFERENCES repos(id) ON DELETE SET NULL,
     name         TEXT NOT NULL,
     task         TEXT NOT NULL,
+    -- 'task' runs the prompt on its own; 'card' files an issue, puts a card on
+    -- the board and sends it to `stage`. 'card' is the default because every
+    -- row that predates this column was one.
+    mode         TEXT NOT NULL DEFAULT 'card',
+    -- Whose agent a 'task' run spends: its model, its role, its budget. NULL
+    -- until a person picks one, and never carried across an adoption — an
+    -- agent belongs to the account that made it.
+    agent_id     INTEGER REFERENCES agents(id) ON DELETE SET NULL,
+    -- What a 'task' run may do with repo_id: 'none' (it never sees it),
+    -- 'read' (a detached checkout, nothing kept), 'write' (a branch of its
+    -- own). A ceiling on the role's write scope, never a grant — a role that
+    -- may write nothing still writes nothing under 'write'.
+    access       TEXT NOT NULL DEFAULT 'none',
     stage        TEXT NOT NULL DEFAULT 'implement',
     -- 'daily' fires on a clock, 'event' on something happening in repo_id,
     -- 'manual' never fires on its own. 'daily' is the default because every
@@ -594,6 +616,8 @@ CREATE TABLE IF NOT EXISTS automations (
     -- untouched, same as agent_roles.
     origin_id    INTEGER REFERENCES automations(id) ON DELETE SET NULL,
     last_run_at  TEXT,
+    -- The last run a 'task' automation opened, for the link on the page.
+    last_run_id  INTEGER REFERENCES agent_runs(id) ON DELETE SET NULL,
     next_run_at  TEXT,
     -- The highest audit_log id this event-triggered automation has already
     -- considered, so a burst of matching rows fires it once, not once per row.
@@ -745,6 +769,11 @@ MIGRATIONS: tuple[tuple[str, str, str], ...] = (
     ("automations", "trigger_kind", "TEXT NOT NULL DEFAULT 'daily'"),
     ("automations", "trigger_event", "TEXT NOT NULL DEFAULT ''"),
     ("automations", "last_event_id", "INTEGER"),
+    ("automations", "mode", "TEXT NOT NULL DEFAULT 'card'"),
+    ("automations", "agent_id", "INTEGER REFERENCES agents(id) ON DELETE SET NULL"),
+    ("automations", "access", "TEXT NOT NULL DEFAULT 'none'"),
+    ("automations", "last_run_id", "INTEGER REFERENCES agent_runs(id) ON DELETE SET NULL"),
+    ("agent_runs", "kind", "TEXT NOT NULL DEFAULT 'card'"),
 )
 
 # Indexes over migrated columns. They cannot live in SCHEMA, which runs before

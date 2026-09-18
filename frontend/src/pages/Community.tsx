@@ -577,7 +577,9 @@ function SharedAutomationRow({ automation, onTopic, onAdopted }: {
       <div className="grow" style={{ minWidth: 0 }}>
         <div className="row wrap" style={{ gap: 8 }}>
           <span className="title">{automation.name}</span>
-          <span className="mono faint tiny">{automation.stage}</span>
+          <span className="mono faint tiny">
+            {automation.mode === 'card' ? `card · ${automation.stage}` : 'prompt'}
+          </span>
         </div>
         {automation.task && <p className="muted" style={{ margin: '4px 0 0' }}>{automation.task}</p>}
         {automation.topics.length > 0 && (

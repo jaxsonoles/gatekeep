@@ -7,9 +7,13 @@ adopted copy must arrive with no authority to fire until a human grants it.
 """
 from __future__ import annotations
 
+import json
+import stat
+import subprocess
+
 import pytest
 
-from gatekeep import automations, pipeline
+from gatekeep import automations, config, pipeline, worker
 from gatekeep.auth import ALL_SCOPES
 from gatekeep.db import cursor, now
 
@@ -23,15 +27,42 @@ def quiet_queue(client):
 
 
 def _create(user, repo, **overrides):
+    """A 'card' automation — the shape that files an issue and dispatches it.
+    Spelled out because it is no longer what the API defaults to."""
     body = {
         "repo_id": repo["id"], "name": "Morning report", "task": "Report on project_x",
-        "stage": "implement", "trigger_kind": "daily", "trigger_event": "",
+        "mode": "card", "stage": "implement", "trigger_kind": "daily",
+        "trigger_event": "", "run_time": "09:00", "enabled": True,
+    }
+    body.update(overrides)
+    res = user.post("/api/automations", json=body)
+    assert res.status_code == 201, res.text
+    return res.json()
+
+
+def _create_task(user, agent, **overrides):
+    """A 'task' automation — a prompt, an agent, and nothing else unless the
+    caller asks for a repository."""
+    body = {
+        "agent_id": agent["id"], "name": "Morning report",
+        "task": "Tell me what changed", "trigger_kind": "daily",
         "run_time": "09:00", "enabled": True,
     }
     body.update(overrides)
     res = user.post("/api/automations", json=body)
     assert res.status_code == 201, res.text
     return res.json()
+
+
+def _queued(automation_id: int):
+    """The run a task automation's last firing opened."""
+    with cursor() as conn:
+        row = conn.execute("SELECT last_run_id FROM automations WHERE id=?",
+                           (automation_id,)).fetchone()
+        if row["last_run_id"] is None:
+            return None
+        return conn.execute("SELECT * FROM agent_runs WHERE id=?",
+                            (row["last_run_id"],)).fetchone()
 
 
 def _row(automation_id: int):
@@ -111,7 +142,8 @@ def test_create_requires_a_repository_you_own(user, second_user):
     theirs = second_user.post("/api/repos",
                               json={"name": "theirs", "initialize": True}).json()
     res = user.post("/api/automations",
-                    json={"repo_id": theirs["id"], "name": "x", "task": "y"})
+                    json={"repo_id": theirs["id"], "name": "x", "task": "y",
+                          "mode": "card"})
     assert res.status_code == 404
 
 
@@ -298,11 +330,19 @@ def test_run_now_works_for_every_trigger_kind(user, repo, agent):
         assert res.json()["last_run_at"] is not None
 
 
-def test_run_now_without_a_repo_is_400(user, repo):
+def test_a_card_automation_cannot_lose_its_repository(user, repo):
     a = _create(user, repo)
-    user.patch(f"/api/automations/{a['id']}", json={"repo_id": None})
+    res = user.patch(f"/api/automations/{a['id']}", json={"repo_id": None})
+    assert res.status_code == 400, res.text
+    assert _row(a["id"])["repo_id"] == repo["id"]
+
+
+def test_run_now_without_an_agent_is_400(user, repo, agent):
+    a = _create_task(user, agent)
+    user.patch(f"/api/automations/{a['id']}", json={"agent_id": None})
     res = user.post(f"/api/automations/{a['id']}/run")
     assert res.status_code == 400
+    assert "agent" in res.json()["detail"]
 
 
 # --------------------------------------------------------------------------- #
@@ -346,7 +386,9 @@ def test_catalog_hides_the_owners_business(user, repo, second_user):
     user.put(f"/api/automations/{a['id']}/publish", json={"published": True, "topics": ["x"]})
     listing = second_user.get("/api/automations?scope=community").json()["automations"]
     row = next(r for r in listing if r["id"] == a["id"])
-    for key in ("repo_id", "repo_name", "enabled", "last_run_at", "next_run_at", "last_event_id"):
+    for key in ("repo_id", "repo_name", "agent_id", "agent_name", "access",
+                "enabled", "last_run_at", "last_run_id", "next_run_at",
+                "last_event_id", "blocker"):
         assert key not in row
 
 
@@ -358,7 +400,7 @@ def test_agent_token_can_read_but_never_write(user, repo, agent_token, as_agent)
     headers = as_agent(agent_token(list(ALL_SCOPES)))
     assert user.get("/api/automations", headers=headers).status_code == 200
 
-    body = {"repo_id": repo["id"], "name": "x", "task": "y"}
+    body = {"repo_id": repo["id"], "name": "x", "task": "y", "mode": "card"}
     assert user.post("/api/automations", json=body, headers=headers).status_code == 403
 
     a = _create(user, repo)
@@ -385,3 +427,167 @@ def test_every_write_is_audited(user, repo, second_user):
     for action in ("automation.create", "automation.edit", "automation.delete",
                    "automation.publish", "automation.adopt", "automation.run_now"):
         assert action in actions
+
+
+# --------------------------------------------------------------------------- #
+# task mode — a prompt, an answer, and nothing on the board
+# --------------------------------------------------------------------------- #
+
+@pytest.fixture()
+def stub_cli(tmp_path, monkeypatch):
+    """A fake coding-agent CLI that writes a file and speaks stream-json.
+
+    A copy of the one in test_worker.py rather than a shared fixture: these
+    tests care about what a *task* run leaves behind, and a stub that changes
+    with somebody else's worker test would make that ambiguous.
+    """
+    script = tmp_path / "fake-agent"
+    script.write_text(
+        "#!/usr/bin/env bash\n"
+        "echo '{\"type\":\"system\",\"subtype\":\"init\",\"tools\":[\"Write\"]}'\n"
+        "printf 'made by the stub\\n' > STUB.md\n"
+        "echo '{\"type\":\"result\",\"num_turns\":1,\"result\":\"Here is your report.\"}'\n"
+    )
+    script.chmod(script.stat().st_mode | stat.S_IEXEC)
+    monkeypatch.setattr(config, "AGENT_CLI", str(script))
+    return script
+
+
+def _fire(automation_id: int) -> None:
+    with cursor() as conn:
+        row = conn.execute("SELECT * FROM automations WHERE id=?",
+                           (automation_id,)).fetchone()
+        automations.fire(conn, row)
+
+
+def test_a_task_needs_no_repository_and_files_nothing(user, repo, agent):
+    a = _create_task(user, agent)
+    assert a["repo_id"] is None
+    _fire(a["id"])
+
+    run = _queued(a["id"])
+    assert run["kind"] == "task"
+    assert run["repo_id"] is None
+    assert run["card_id"] is None
+    assert run["status"] == "queued"
+
+    # Nothing on the board, and no issue: that is the whole point of the mode.
+    assert user.get(f"/api/repos/{repo['full_name']}/issues").json()["issues"] == []
+    assert user.get(f"/api/repos/{repo['full_name']}/board").json()["cards"] == []
+
+
+def test_the_prompt_reaches_the_run_as_written(user, agent):
+    a = _create_task(user, agent, task="Summarise yesterday's commits")
+    _fire(a["id"])
+    task = _queued(a["id"])["task"]
+    assert task.startswith("Summarise yesterday's commits")
+    assert "# Context" in task            # gatekeep's own sentences, under it
+
+
+def test_access_narrows_the_write_scope_and_never_widens_it(user, repo, agent):
+    for access, expected in (("none", "none"), ("read", "none"), ("write", "code")):
+        a = _create_task(user, agent, name=f"auto-{access}",
+                         repo_id=repo["id"], access=access)
+        _fire(a["id"])
+        run = _queued(a["id"])
+        policy = json.loads(run["run_policy"])
+        assert policy["access"] == access
+        # The fixture agent has no role, so its scope is 'code'. Anything but
+        # 'write' access must have cut that down.
+        assert policy["write_scope"] == expected
+        assert bool(run["branch"]) is (access == "write")
+
+
+def test_a_card_automation_keeps_no_agent_or_access(user, repo, agent):
+    a = _create(user, repo, agent_id=agent["id"], access="write")
+    assert a["agent_id"] is None
+    assert a["access"] == "none"
+
+
+def test_an_adopted_task_arrives_with_no_agent_and_no_access(user, repo, agent,
+                                                             second_user):
+    a = _create_task(user, agent, repo_id=repo["id"], access="write")
+    user.put(f"/api/automations/{a['id']}/publish",
+             json={"published": True, "topics": ["ops"]})
+    copy = second_user.post(f"/api/automations/{a['id']}/adopt").json()
+
+    assert copy["mode"] == "task"          # the recipe crosses
+    assert copy["agent_id"] is None        # the authority does not
+    assert copy["access"] == "none"
+    assert copy["repo_id"] is None
+    assert copy["enabled"] is False
+    assert copy["blocker"]                 # and it says what is missing
+
+
+def test_only_an_automation_opens_a_task_run(user, agent):
+    """A token with every scope still cannot reach the shape that runs without
+    a repository and without a card (rule 1)."""
+    res = user.post("/api/runs", json={"agent_id": agent["id"], "task": "anything"})
+    assert res.status_code == 201, res.text
+    with cursor() as conn:
+        row = conn.execute("SELECT kind FROM agent_runs WHERE id=?",
+                           (res.json()["id"],)).fetchone()
+    assert row["kind"] == "card"
+
+
+def test_a_repoless_task_run_executes_and_answers(user, agent, stub_cli):
+    a = _create_task(user, agent, task="Tell me something")
+    _fire(a["id"])
+    run_id = _queued(a["id"])["id"]
+
+    claimed = worker.claim_next()
+    assert claimed is not None and claimed["id"] == run_id
+    worker.execute(claimed)
+
+    detail = user.get(f"/api/runs/{run_id}").json()["run"]
+    assert detail["status"] == "succeeded"
+    assert detail["summary"] == "Here is your report."
+    assert detail["commit_sha"] == ""
+    assert not (config.WORK_DIR / f"task-{run_id}").exists()
+
+
+def test_a_read_only_task_run_keeps_nothing(user, repo, agent, stub_cli):
+    a = _create_task(user, agent, repo_id=repo["id"], access="read")
+    _fire(a["id"])
+    run_id = _queued(a["id"])["id"]
+    worker.execute(worker.claim_next())
+
+    detail = user.get(f"/api/runs/{run_id}").json()["run"]
+    assert detail["status"] == "succeeded"
+    assert detail["commit_sha"] == ""
+    git_dir = config.REPOS_DIR / repo["owner"] / f"{repo['name']}.git"
+    branches = subprocess.run(
+        ["git", "--git-dir", str(git_dir), "branch", "--format=%(refname:short)"],
+        capture_output=True, text=True, check=True).stdout.split()
+    assert branches == [repo["default_branch"]]
+
+
+def test_a_writing_task_run_commits_on_its_own_branch_and_opens_a_pull(
+        user, repo, agent, stub_cli):
+    git_dir = config.REPOS_DIR / repo["owner"] / f"{repo['name']}.git"
+    before = subprocess.run(
+        ["git", "--git-dir", str(git_dir), "rev-parse", repo["default_branch"]],
+        capture_output=True, text=True, check=True).stdout.strip()
+
+    a = _create_task(user, agent, repo_id=repo["id"], access="write")
+    _fire(a["id"])
+    run = _queued(a["id"])
+    worker.execute(worker.claim_next())
+
+    detail = user.get(f"/api/runs/{run['id']}").json()["run"]
+    assert detail["status"] == "succeeded"
+    assert detail["commit_sha"]
+    listed = subprocess.run(
+        ["git", "--git-dir", str(git_dir), "ls-tree", "--name-only", run["branch"]],
+        capture_output=True, text=True, check=True).stdout
+    assert "STUB.md" in listed
+
+    after = subprocess.run(
+        ["git", "--git-dir", str(git_dir), "rev-parse", repo["default_branch"]],
+        capture_output=True, text=True, check=True).stdout.strip()
+    assert before == after            # rule 6 holds here too
+
+    pulls = user.get(f"/api/repos/{repo['full_name']}/pulls").json()["pulls"]
+    assert any(p["head_branch"] == run["branch"] for p in pulls)
+    # Still nothing on the board: a pull is not a card.
+    assert user.get(f"/api/repos/{repo['full_name']}/board").json()["cards"] == []

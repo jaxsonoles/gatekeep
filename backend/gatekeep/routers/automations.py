@@ -1,11 +1,14 @@
-"""Automations — a standing instruction to the worker, set up once and fired on
-a schedule by `automations.Scheduler`.
+"""Automations — a standing instruction, set up once and fired on a trigger by
+`automations.Scheduler`.
 
 Creating, editing, enabling and deleting one are all `require_human`: an
 automation fires on its own from then on, and deciding that a schedule may
 open runs unattended is the same class of authority as approving one (rule 1).
-Reading your own is not gated the same way — an agent may look, the way it may
-read a card — but nothing here lets an agent make one fire.
+That covers what a 'task' automation is allowed to reach, too — the agent it
+spends and whether it may read or write a repository are set here and nowhere
+else, so no token can widen them. Reading your own is not gated the same way —
+an agent may look, the way it may read a card — but nothing here lets an agent
+make one fire.
 """
 from __future__ import annotations
 
@@ -26,9 +29,14 @@ SCOPES = ("mine", "community")
 
 
 class AutomationBody(BaseModel):
-    repo_id: int
+    # Optional: a 'task' that reaches nothing has no repository to name. A
+    # 'card' does, and `_settle` refuses one without it.
+    repo_id: int | None = None
+    agent_id: int | None = None
     name: str = Field(min_length=1, max_length=120)
     task: str = Field(min_length=1, max_length=20000)
+    mode: str = Field(default="task")
+    access: str = Field(default="none")
     stage: str = Field(default="implement")
     trigger_kind: str = Field(default="daily")
     trigger_event: str = Field(default="")
@@ -38,8 +46,11 @@ class AutomationBody(BaseModel):
 
 class AutomationPatch(BaseModel):
     repo_id: int | None = None
+    agent_id: int | None = None
     name: str | None = Field(default=None, min_length=1, max_length=120)
     task: str | None = Field(default=None, min_length=1, max_length=20000)
+    mode: str | None = None
+    access: str | None = None
     stage: str | None = None
     trigger_kind: str | None = None
     trigger_event: str | None = None
@@ -71,6 +82,44 @@ def _check_repo(conn: sqlite3.Connection, repo_id: int, actor: Actor) -> None:
     if not conn.execute("SELECT 1 FROM repos WHERE id=? AND owner_id=?",
                         (repo_id, actor.user_id)).fetchone():
         raise HTTPException(status_code=404, detail="repository not found")
+
+
+def _check_agent(conn: sqlite3.Connection, agent_id: int, actor: Actor) -> None:
+    if not conn.execute("SELECT 1 FROM agents WHERE id=? AND owner_id=?",
+                        (agent_id, actor.user_id)).fetchone():
+        raise HTTPException(status_code=404, detail="agent not found")
+
+
+def _settle(conn: sqlite3.Connection, merged: dict[str, Any],
+            actor: Actor) -> dict[str, Any]:
+    """Validate what the whole row would become, not the fields that moved.
+
+    A patch that changes only `mode` can make the rest of the row wrong, so
+    every check runs against the merged result. Ownership of the repository and
+    the agent is checked here too: what a run may reach is set through this
+    router and nowhere else.
+    """
+    try:
+        merged["mode"] = autolib.validate_mode(merged["mode"])
+        merged["access"] = autolib.validate_access(merged["access"])
+        merged["stage"] = autolib.validate_stage(merged["stage"])
+        merged["run_time"] = autolib.validate_time(merged["run_time"])
+        merged["trigger_kind"], merged["trigger_event"] = autolib.validate_trigger(
+            merged["trigger_kind"], merged["trigger_event"])
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if merged["repo_id"] is not None:
+        _check_repo(conn, merged["repo_id"], actor)
+    if merged["agent_id"] is not None:
+        _check_agent(conn, merged["agent_id"], actor)
+    if merged["mode"] == "card" and merged["repo_id"] is None:
+        raise HTTPException(status_code=400,
+                            detail="a card automation needs a repository")
+    if merged["mode"] == "card":
+        # Nothing about a run from a board is set here: the stage's agent and
+        # what it may write come from the board's pipeline.
+        merged["agent_id"], merged["access"] = None, "none"
+    return merged
 
 
 def _catalog(conn: sqlite3.Connection, actor: Actor, q: str,
@@ -112,46 +161,49 @@ def list_automations(actor: Actor = Depends(current_actor),
     if scope == "community":
         return _catalog(conn, actor, q, topic)
     rows = conn.execute(
-        """SELECT a.*, r.name AS repo_name, u.username AS repo_owner
+        """SELECT a.*, r.name AS repo_name, u.username AS repo_owner,
+                  ag.name AS agent_name
            FROM automations a
            LEFT JOIN repos r ON r.id = a.repo_id
            LEFT JOIN users u ON u.id = r.owner_id
+           LEFT JOIN agents ag ON ag.id = a.agent_id
            WHERE a.owner_id=? ORDER BY a.created_at DESC""",
         (actor.user_id,)).fetchall()
-    return {"automations": [autolib.automation_json(r) for r in rows]}
+    return {"automations": [
+        autolib.automation_json(r, problem=autolib.blocker(conn, r)) for r in rows]}
 
 
 @router.get("/{automation_id}")
 def get_automation(automation_id: int, actor: Actor = Depends(current_actor),
                    conn: sqlite3.Connection = Depends(get_db, scope="function")):
     row = _readable(conn, automation_id, actor)
-    return autolib.automation_json(row, mine=row["owner_id"] == actor.user_id,
-                                   catalog=row["owner_id"] != actor.user_id)
+    mine = row["owner_id"] == actor.user_id
+    return autolib.automation_json(row, mine=mine, catalog=not mine,
+                                   problem=autolib.blocker(conn, row) if mine else "")
 
 
 @router.post("", status_code=201)
 def create_automation(body: AutomationBody, actor: Actor = Depends(require_human),
                       conn: sqlite3.Connection = Depends(get_db, scope="function")):
-    _check_repo(conn, body.repo_id, actor)
-    try:
-        stage = autolib.validate_stage(body.stage)
-        run_time = autolib.validate_time(body.run_time)
-        trigger_kind, trigger_event = autolib.validate_trigger(body.trigger_kind, body.trigger_event)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    m = _settle(conn, body.model_dump(), actor)
     ts = now()
-    next_run, last_event_id = autolib.schedule_fields(conn, trigger_kind, run_time, body.enabled)
+    next_run, last_event_id = autolib.schedule_fields(
+        conn, m["trigger_kind"], m["run_time"], body.enabled)
     cur = conn.execute(
-        """INSERT INTO automations (owner_id, repo_id, name, task, stage, trigger_kind,
-                                    trigger_event, run_time, enabled, published, topics,
-                                    origin_id, last_run_at, next_run_at, last_event_id,
+        """INSERT INTO automations (owner_id, repo_id, agent_id, name, task, mode,
+                                    access, stage, trigger_kind, trigger_event,
+                                    run_time, enabled, published, topics, origin_id,
+                                    last_run_at, next_run_at, last_event_id,
                                     created_at, updated_at)
-           VALUES (?,?,?,?,?,?,?,?,?,0,'',NULL,NULL,?,?,?,?)""",
-        (actor.user_id, body.repo_id, body.name, body.task, stage, trigger_kind,
-         trigger_event, run_time, int(body.enabled), next_run, last_event_id, ts, ts))
-    audit(conn, actor, "automation.create", body.repo_id, body.name)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,0,'',NULL,NULL,?,?,?,?)""",
+        (actor.user_id, m["repo_id"], m["agent_id"], m["name"], m["task"], m["mode"],
+         m["access"], m["stage"], m["trigger_kind"], m["trigger_event"],
+         m["run_time"], int(body.enabled), next_run, last_event_id, ts, ts))
+    audit(conn, actor, "automation.create", m["repo_id"],
+          f"{m['name']} ({m['mode']})"
+          + (f", {m['access']} access" if m["mode"] == "task" and m["repo_id"] else ""))
     row = conn.execute("SELECT * FROM automations WHERE id=?", (cur.lastrowid,)).fetchone()
-    return autolib.automation_json(row)
+    return autolib.automation_json(row, problem=autolib.blocker(conn, row))
 
 
 @router.patch("/{automation_id}")
@@ -160,47 +212,34 @@ def update_automation(automation_id: int, body: AutomationPatch,
                       conn: sqlite3.Connection = Depends(get_db, scope="function")):
     row = _load(conn, automation_id, actor)
     fields: dict[str, Any] = body.model_dump(exclude_unset=True)
-    if "repo_id" in fields and fields["repo_id"] is not None:
-        _check_repo(conn, fields["repo_id"], actor)
-    if "stage" in fields and fields["stage"] is not None:
-        try:
-            fields["stage"] = autolib.validate_stage(fields["stage"])
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-    if "run_time" in fields and fields["run_time"] is not None:
-        try:
-            fields["run_time"] = autolib.validate_time(fields["run_time"])
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    # An explicit null clears the repository or the agent; a field left out
+    # keeps what the row has. Everything else ignores a null, because the
+    # patch model uses one to mean "not sent".
     merged = {**dict(row), **{k: v for k, v in fields.items() if v is not None}}
-    if "repo_id" in fields and fields["repo_id"] is None:
-        merged["repo_id"] = None
-    if "enabled" in fields and fields["enabled"] is not None:
+    for key in ("repo_id", "agent_id"):
+        if key in fields and fields[key] is None:
+            merged[key] = None
+    if fields.get("enabled") is not None:
         merged["enabled"] = int(fields["enabled"])
-    if "trigger_kind" in fields or "trigger_event" in fields:
-        try:
-            merged["trigger_kind"], merged["trigger_event"] = autolib.validate_trigger(
-                merged["trigger_kind"], merged["trigger_event"])
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    merged = _settle(conn, merged, actor)
     # Any edit that touches whether, when or on what this fires gets a fresh
     # schedule and a fresh event cursor, computed from now — simpler and safer
     # than reasoning about which particular field moved.
     merged["next_run_at"], merged["last_event_id"] = autolib.schedule_fields(
-        conn, merged["trigger_kind"], merged["run_time"],
-        bool(merged["enabled"]) and bool(merged["repo_id"]))
+        conn, merged["trigger_kind"], merged["run_time"], bool(merged["enabled"]))
     conn.execute(
-        """UPDATE automations SET repo_id=?, name=?, task=?, stage=?, trigger_kind=?,
-                  trigger_event=?, run_time=?, enabled=?, next_run_at=?, last_event_id=?,
-                  updated_at=? WHERE id=?""",
-        (merged["repo_id"], merged["name"], merged["task"], merged["stage"],
-         merged["trigger_kind"], merged["trigger_event"], merged["run_time"],
-         int(merged["enabled"]), merged["next_run_at"], merged["last_event_id"], now(),
-         automation_id))
+        """UPDATE automations SET repo_id=?, agent_id=?, name=?, task=?, mode=?,
+                  access=?, stage=?, trigger_kind=?, trigger_event=?, run_time=?,
+                  enabled=?, next_run_at=?, last_event_id=?, updated_at=?
+           WHERE id=?""",
+        (merged["repo_id"], merged["agent_id"], merged["name"], merged["task"],
+         merged["mode"], merged["access"], merged["stage"], merged["trigger_kind"],
+         merged["trigger_event"], merged["run_time"], int(merged["enabled"]),
+         merged["next_run_at"], merged["last_event_id"], now(), automation_id))
     audit(conn, actor, "automation.edit", merged["repo_id"], merged["name"])
     updated = conn.execute("SELECT * FROM automations WHERE id=?",
                            (automation_id,)).fetchone()
-    return autolib.automation_json(updated)
+    return autolib.automation_json(updated, problem=autolib.blocker(conn, updated))
 
 
 @router.delete("/{automation_id}", status_code=204)
@@ -228,7 +267,7 @@ def publish_automation(automation_id: int, body: community.PublishBody,
           row["repo_id"], f"{row['name']}: {', '.join(topics)}" if topics else row["name"])
     updated = conn.execute("SELECT * FROM automations WHERE id=?",
                            (automation_id,)).fetchone()
-    return autolib.automation_json(updated)
+    return autolib.automation_json(updated, problem=autolib.blocker(conn, updated))
 
 
 @router.post("/{automation_id}/adopt", status_code=201)
@@ -244,7 +283,7 @@ def adopt_automation(automation_id: int, actor: Actor = Depends(require_human),
     row = conn.execute("SELECT * FROM automations WHERE id=?", (new_id,)).fetchone()
     audit(conn, actor, "automation.adopt", None,
           f"{row['name']} from {src['owner_name']}")
-    return autolib.automation_json(row)
+    return autolib.automation_json(row, problem=autolib.blocker(conn, row))
 
 
 @router.post("/{automation_id}/run", status_code=202)
@@ -254,10 +293,11 @@ def run_automation_now(automation_id: int, actor: Actor = Depends(require_human)
     waiting until tomorrow morning. Still require_human: this is a person
     deciding a run should start, same as pressing Dispatch on a card."""
     row = _load(conn, automation_id, actor)
-    if not row["repo_id"]:
-        raise HTTPException(status_code=400, detail="pick a repository first")
+    problem = autolib.blocker(conn, row)
+    if problem:
+        raise HTTPException(status_code=400, detail=problem)
     audit(conn, actor, "automation.run_now", row["repo_id"], row["name"])
     autolib.fire(conn, row)
     updated = conn.execute("SELECT * FROM automations WHERE id=?",
                            (automation_id,)).fetchone()
-    return autolib.automation_json(updated)
+    return autolib.automation_json(updated, problem=autolib.blocker(conn, updated))

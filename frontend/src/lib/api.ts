@@ -421,6 +421,14 @@ export interface SharedSetup {
  *  own, made once per implement run (rule 22). */
 export type AutomationStage = 'spec' | 'implement'
 
+/** What an automation does when it fires. 'task' runs the prompt on its own
+ *  and leaves an answer; 'card' files an issue and sends a card to a stage. */
+export type AutomationMode = 'task' | 'card'
+
+/** What a 'task' run may do with the repository it names. A ceiling on the
+ *  role's write scope, never a grant. */
+export type AutomationAccess = 'none' | 'read' | 'write'
+
 /** How an automation decides when to fire: a clock, an event in its own
  *  repository, or nothing but Run now. */
 export type TriggerKind = 'daily' | 'event' | 'manual'
@@ -428,19 +436,24 @@ export type TriggerKind = 'daily' | 'event' | 'manual'
 /** The closed list an 'event' trigger may watch for. */
 export type TriggerEvent = 'push' | 'issue_open' | 'pull_open' | ''
 
-/** A standing instruction to the worker, fired on a trigger its owner chose.
- *  A catalog listing (`mine: false`) never carries `repo_id`, `repo_name`,
- *  `enabled`, `last_run_at`, `next_run_at` or `last_event_id` — the recipe is
- *  shared, never the owner's business. */
+/** A standing instruction, fired on a trigger its owner chose. A catalog
+ *  listing (`mine: false`) carries the recipe only: no repository, no agent,
+ *  no access, and nothing about whether it is on or when it last ran. */
 export interface Automation {
   id: number
   repo_id: number | null; repo_name?: string | null
-  name: string; task: string; stage: AutomationStage
+  agent_id: number | null; agent_name?: string | null
+  name: string; task: string
+  mode: AutomationMode; access: AutomationAccess
+  stage: AutomationStage
   trigger_kind: TriggerKind; trigger_event: TriggerEvent
   run_time: string
   enabled: boolean; published: boolean; topics: string[]
   origin_id: number | null
-  last_run_at: string | null; next_run_at: string | null
+  last_run_at: string | null; last_run_id: number | null
+  next_run_at: string | null
+  /** One sentence naming what this still needs before it can fire, or ''. */
+  blocker: string
   owner_name?: string; owner_accent?: string
   mine: boolean
   created_at: string; updated_at: string

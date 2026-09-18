@@ -161,3 +161,16 @@ class TestTheSwitch:
         assert "--unshare-pid" in argv and "--unshare-net" not in argv
         assert argv[-1] == "--"
         assert str(tmp_path / "repos") + " " not in joined, "the repo store is not bound"
+
+    def test_a_run_with_no_repository_gets_no_repository(self, tmp_path, monkeypatch,
+                                                         fake_home):
+        """An automation's task run may reach nothing. Then nothing is bound:
+        the working directory exists and the repo store still does not."""
+        workdir = tmp_path / "work" / "task-3"
+        workdir.mkdir(parents=True)
+        (tmp_path / "repos" / "o" / "r.git").mkdir(parents=True)
+        argv = worker.sandbox_argv(workdir, None, [None, None])
+        joined = " ".join(argv)
+        assert f"--bind {workdir} {workdir} --chdir {workdir}" in joined
+        assert str(tmp_path / "repos") not in joined
+        assert argv[-1] == "--"

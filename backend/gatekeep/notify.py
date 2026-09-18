@@ -268,6 +268,13 @@ def _run_context(conn: sqlite3.Connection, run_id: int) -> sqlite3.Row | None:
            WHERE r.id = ?""", (run_id,)).fetchone()
 
 
+def _get(row: sqlite3.Row, key: str) -> Any:
+    try:
+        return row[key]
+    except (IndexError, KeyError):
+        return None
+
+
 def _money(value: Any) -> str:
     return f"${value:.2f}" if isinstance(value, (int, float)) else ""
 
@@ -311,7 +318,11 @@ def compose(run: sqlite3.Row, event: str, base_url: str, note: str = "") -> tupl
             budget = None
         bits.append(f"budget {_money(budget or config.RUN_MAX_BUDGET_USD)}")
     elif event == "review":
-        head = "✅ <b>Ready for review</b>"
+        # A task run has no card and nothing to review: it was asked a
+        # question and it answered. Same event and the same preference —
+        # "a run finished and wants your eyes" — said accurately.
+        head = ("✅ <b>Automation finished</b>" if _get(run, "kind") == "task"
+                else "✅ <b>Ready for review</b>")
         if run["verify_status"] == "passed":
             bits.append("check passed")
         if run["pull_number"]:
