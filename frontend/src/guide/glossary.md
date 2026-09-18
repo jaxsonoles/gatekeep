@@ -7,7 +7,7 @@
 | **Stage** | One of spec, implement or review. What you send a card to. |
 | **Pipeline** | The fixed order spec, implement, review, pull request, and the setting that names an agent for each stage. |
 | **Run** | One execution: one agent, one task, one checkout, one branch, one log. |
-| **Worker** | The loop inside gatekeep that executes queued runs, one at a time. Off until an admin turns it on. |
+| **Worker** | The loop inside gatekeep that executes queued runs, several at once. Off until an admin turns it on. |
 | **Worktree** | The disposable checkout a run works in. Deleted when the run ends. |
 | **Verify command** | A command run in the checkout after the agent commits. A card reaches Review only if it exits zero. |
 | **Verdict** | The first line of a review, `Verdict: approve` or `Verdict: request changes`. Only an explicit approve opens a pull request. |

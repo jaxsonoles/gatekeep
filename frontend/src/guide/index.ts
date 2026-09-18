@@ -7,6 +7,7 @@ import board from './board.md?raw'
 import agents from './agents.md?raw'
 import roles from './roles.md?raw'
 import runs from './runs.md?raw'
+import automations from './automations.md?raw'
 import askPlan from './ask-plan.md?raw'
 import preview from './preview.md?raw'
 import deploy from './deploy.md?raw'
@@ -28,6 +29,7 @@ export const GUIDE: GuideSection[] = [
   { id: 'agents', title: 'Agents and tokens', body: agents },
   { id: 'roles', title: 'Roles', body: roles },
   { id: 'runs', title: 'Runs and the worker', body: runs },
+  { id: 'automations', title: 'Automations', body: automations },
   { id: 'ask-plan', title: 'Ask and Plan', body: askPlan },
   { id: 'preview', title: 'Quick start and previews', body: preview },
   { id: 'deploy', title: 'Deploy to tailnet', body: deploy },

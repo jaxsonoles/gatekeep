@@ -94,10 +94,12 @@ CORS_ORIGINS = [
 # your repos because you ran `./dev.sh serve`; you turn this on deliberately.
 WORKER_ENABLED = os.environ.get("GATEKEEP_WORKER", "") not in ("", "0", "false", "no")
 WORKER_POLL_SECONDS = float(os.environ.get("GATEKEEP_WORKER_POLL", "3"))
-# How many runs execute at once. Never two on the same repository, whatever
-# this says: a card's branch is one line of history, and two runs writing the
-# same worktree parent at once is how it stops being one.
-WORKER_SLOTS = max(1, int(os.environ.get("GATEKEEP_WORKER_SLOTS", "1")))
+# How many runs execute at once, across every repository.
+WORKER_SLOTS = max(1, int(os.environ.get("GATEKEEP_WORKER_SLOTS", "3")))
+# How many of those may belong to one repository. The branch is the thing
+# that cannot be shared — each run gets its own worktree and branch — so a
+# repository cap exists only to bound spend and load, not to prevent a race.
+REPO_SLOTS = max(1, int(os.environ.get("GATEKEEP_REPO_SLOTS", "3")))
 
 # Where run worktrees are built. Disposable — removed after every run.
 WORK_DIR = Path(os.environ.get("GATEKEEP_WORK_DIR", DATA_DIR / "work")).resolve()
@@ -246,6 +248,18 @@ PREVIEW_MAX_TOTAL = int(os.environ.get("GATEKEEP_PREVIEW_MAX_TOTAL",
 # forge down with it.
 PREVIEW_MAX_BODY_BYTES = int(
     os.environ.get("GATEKEEP_PREVIEW_MAX_BODY", str(32 * 1024 * 1024)))
+
+
+# --------------------------------------------------------------------------- #
+# automations — a standing instruction, fired on a schedule
+# --------------------------------------------------------------------------- #
+
+# Off, and nothing fires: the thread still runs (it has to sweep the same way
+# the reaper does) but every tick is a no-op. Firing only ever dispatches a
+# card the same way a person's own click would, and a queued run still waits
+# on the worker switch — this is not a second door around it.
+AUTOMATIONS_ENABLED = os.environ.get("GATEKEEP_AUTOMATIONS", "1") not in ("0", "false", "no")
+AUTOMATIONS_POLL_SECONDS = float(os.environ.get("GATEKEEP_AUTOMATIONS_POLL", "30"))
 
 
 # --------------------------------------------------------------------------- #

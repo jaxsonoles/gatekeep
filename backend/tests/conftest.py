@@ -18,6 +18,10 @@ TMP = Path(tempfile.mkdtemp(prefix="gatekeep-tests-"))
 os.environ["GATEKEEP_DATA_DIR"] = str(TMP)
 os.environ["GATEKEEP_DB_PATH"] = str(TMP / "gatekeep.db")
 os.environ["GATEKEEP_WORKER"] = "0"
+# The automations scheduler is a real daemon thread over the same DB. Tests
+# call automations.sweep() themselves; a live thread ticking every 30s would
+# race those calls and fire whatever a test left enabled with a past due time.
+os.environ["GATEKEEP_AUTOMATIONS"] = "0"
 os.environ["GATEKEEP_USER"] = "tester"
 os.environ["GATEKEEP_PASSWORD"] = "hunter2"
 # The suite predates server accounts and pins gatekeep's own passwords; the tests

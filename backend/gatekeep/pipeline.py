@@ -747,6 +747,36 @@ def open_pull_for_card(conn: sqlite3.Connection, repo: sqlite3.Row,
     return pull
 
 
+@retry_on_conflict
+def open_pull_for_run(conn: sqlite3.Connection, repo: sqlite3.Row, run: sqlite3.Row,
+                      title: str, body: str) -> sqlite3.Row | None:
+    """Put a branch a run left with no card behind it in front of a person.
+
+    An automation's task run has no card, so `open_pull_for_card` has nothing
+    to key on — but why a branch goes in front of somebody is the same, and so
+    is who authored it: the agent that wrote it, not whatever opened the run.
+    Returns None when there is nothing to review.
+
+    @retry_on_conflict for the reason `open_pull_for_card` documents: the
+    number comes from MAX+1 over two tables (rule 8).
+    """
+    from . import gitcmd
+    from .access import create_pull_row
+
+    branch = run["branch"]
+    base = repo["default_branch"]
+    if not branch or branch == base:
+        return None
+    git_dir = gitcmd.repo_path(repo["owner_name"], repo["name"])
+    if gitcmd.commits_ahead(git_dir, base, branch) < 1:
+        return None
+    agent = conn.execute("SELECT name FROM agents WHERE id=?",
+                         (run["agent_id"],)).fetchone()
+    actor = Actor(kind="agent", id=run["agent_id"],
+                  name=agent["name"] if agent else "agent", user_id=repo["owner_id"])
+    return create_pull_row(conn, repo, actor, title[:250], body, branch, base)
+
+
 def pull_body(conn: sqlite3.Connection, card: sqlite3.Row, run: sqlite3.Row,
               review: sqlite3.Row | None = None) -> str:
     """What the human reads first. The agent's own summary, not a template."""

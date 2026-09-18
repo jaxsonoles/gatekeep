@@ -90,6 +90,7 @@ def state(conn: sqlite3.Connection) -> dict[str, Any]:
         "running_run_id": running[0] if running else None,
         "running_run_ids": running,
         "slots": config.WORKER_SLOTS,
+        "repo_slots": config.REPO_SLOTS,
         "queued": queued,
         # 'on' only when a run would actually get one: the setting and a
         # working bwrap. 'refusing' is the setting without the binary.
@@ -272,19 +273,28 @@ def _finish(run_id: int, status: str, summary: str, exit_code: int | None,
 def claim_next() -> sqlite3.Row | None:
     """Atomically take one queued run. The WHERE clause is the lock.
 
-    Highest priority first, then oldest. A repository with a run already
-    going is skipped, whatever the slots say: two runs in one repository at
-    once would race on the same branch and the same verify command.
+    Highest priority first, then oldest. A run is skipped when its
+    repository already has `REPO_SLOTS` runs going, or when a running run
+    already holds the same branch or the same card: those are the two
+    things that actually race (a second `git worktree add -B <branch>`, or
+    two runs landing the same card). A shared repository alone is fine —
+    each run gets its own worktree and branch.
     """
     with cursor() as conn:
         row = conn.execute(
             """SELECT r.*, a.name AS agent_name, a.model AS agent_model
                FROM agent_runs r JOIN agents a ON a.id = r.agent_id
                WHERE r.status = 'queued'
-                 AND (r.repo_id IS NULL OR r.repo_id NOT IN
-                      (SELECT repo_id FROM agent_runs
-                       WHERE status = 'running' AND repo_id IS NOT NULL))
-               ORDER BY r.priority DESC, r.id LIMIT 1""").fetchone()
+                 AND (r.repo_id IS NULL OR (SELECT COUNT(*) FROM agent_runs
+                      WHERE status = 'running' AND repo_id = r.repo_id) < ?)
+                 AND NOT EXISTS
+                     (SELECT 1 FROM agent_runs g
+                      WHERE g.status = 'running'
+                        AND ((r.branch <> '' AND g.repo_id = r.repo_id
+                              AND g.branch = r.branch)
+                             OR (r.card_id IS NOT NULL AND g.card_id = r.card_id)))
+               ORDER BY r.priority DESC, r.id LIMIT 1""",
+            (config.REPO_SLOTS,)).fetchone()
         if row is None:
             return None
         changed = conn.execute(
@@ -519,7 +529,8 @@ def relay_config(run_id: int, token: str) -> str:
     }}})
 
 
-def sandbox_argv(worktree: Path, git_dir: Path, files: list[Path]) -> list[str]:
+def sandbox_argv(worktree: Path, git_dir: Path | None,
+                 files: list[Path]) -> list[str]:
     """The bwrap invocation a same-account run executes under.
 
     On top of `preview.bwrap_base` (system toolchains read-only, fresh /proc,
@@ -529,9 +540,9 @@ def sandbox_argv(worktree: Path, git_dir: Path, files: list[Path]) -> list[str]:
     * a home that is *this* account's path but empty, with `~/.claude` and
       `~/.claude.json` bound writable — the CLI's login and state — and the
       CLI itself readable wherever it is installed;
-    * the run's own repository: the bare repo read-only, so git inside the
-      worktree can read history, and its `worktrees/<run>` entry writable,
-      because git keeps the checkout's index and HEAD there;
+    * the run's own repository, when it has one: the bare repo read-only, so
+      git inside the worktree can read history, and its `worktrees/<run>`
+      entry writable, because git keeps the checkout's index and HEAD there;
     * the worktree, writable, at its own absolute path, as the cwd;
     * the files beside the worktree the CLI is started with (the role's
       instructions, the relay config), each read-only on its own.
@@ -555,10 +566,13 @@ def sandbox_argv(worktree: Path, git_dir: Path, files: list[Path]) -> list[str]:
         real = os.path.realpath(binary)
         for p in {binary, real}:
             argv += ["--ro-bind-try", p, p]
-    argv += ["--ro-bind", str(git_dir), str(git_dir)]
-    entry = git_dir / "worktrees" / worktree.name
-    if entry.is_dir():
-        argv += ["--bind", str(entry), str(entry)]
+    # None for an automation's task run that reaches no repository: it does
+    # not get one bound, which is the whole point of the column (rule 25).
+    if git_dir is not None:
+        argv += ["--ro-bind", str(git_dir), str(git_dir)]
+        entry = git_dir / "worktrees" / worktree.name
+        if entry.is_dir():
+            argv += ["--bind", str(entry), str(entry)]
     argv += ["--bind", str(worktree), str(worktree), "--chdir", str(worktree)]
     for f in files:
         if f is not None:
@@ -1407,12 +1421,15 @@ def _force_fail(run_id: int, summary: str) -> None:
 def execute(run: sqlite3.Row) -> None:
     """Run one claimed run to a terminal state, whatever happens.
 
-    Everything real is in _execute; this exists so that no exception — including
-    one raised by _execute's own error handling — can return with the run still
-    marked 'running'.
+    Everything real is in _execute and _execute_task; this exists so that no
+    exception — including one raised by their own error handling — can return
+    with the run still marked 'running'.
     """
     try:
-        _execute(run)
+        if run["kind"] == "task":
+            _execute_task(run)
+        else:
+            _execute(run)
     except Exception as exc:              # noqa: BLE001 - reported onto the run
         _force_fail(run["id"], f"worker error: {exc}")
 
@@ -1686,6 +1703,263 @@ def _execute(run: sqlite3.Row) -> None:
 
 
 # --------------------------------------------------------------------------- #
+# a standalone prompt — an automation's 'task' (rule 28)
+# --------------------------------------------------------------------------- #
+
+def _task_workspace(run_id: int, repo: sqlite3.Row | None, git_dir: Path | None,
+                    access: str, branch: str, name: str,
+                    away: HostAccount | None) -> tuple[Path, Path | None, str]:
+    """Where one task run works. Returns (workdir, gatekeep's worktree, base sha).
+
+    Three shapes, and which one it is was decided by a person when the
+    automation was set up:
+
+    * nothing to check out — no repository, or one with no commits yet: an
+      empty directory, thrown away at the end;
+    * `read` — a detached checkout of the default branch, so the run holds no
+      ref it could move (rule 6, one step over);
+    * `write` — a branch of its own, from the default branch.
+
+    gatekeep keeps its own worktree for a `write` run even when the agent works
+    in another account's home, because that is where the patch comes back to
+    and where the write scope is applied (`homecopy`).
+    """
+    worktree = config.WORK_DIR / name
+    if repo is None or git_dir is None:
+        if away is not None:
+            return Path(homecopy.empty(away, name)), None, ""
+        shutil.rmtree(worktree, ignore_errors=True)
+        worktree.mkdir(parents=True, exist_ok=True)
+        return worktree, None, ""
+
+    ref = f"refs/heads/{repo['default_branch']}"
+    base_sha = gitcmd.run(git_dir, "rev-parse", ref).strip()
+    if access == "write":
+        shutil.rmtree(worktree, ignore_errors=True)
+        subprocess.run(
+            ["git", "--git-dir", str(git_dir), "worktree", "add", "--force",
+             "-B", branch, str(worktree), repo["default_branch"]],
+            capture_output=True, text=True, check=True)
+        log_event(run_id, "system",
+                  f"worktree ready on {branch} (from {repo['default_branch']})")
+        if away is None:
+            return worktree, worktree, base_sha
+        return (Path(homecopy.prepare(away, git_dir, ref, base_sha, name, branch)),
+                worktree, base_sha)
+
+    if away is not None:
+        copy = Path(homecopy.prepare(away, git_dir, ref, base_sha, name))
+        log_event(run_id, "system", f"read-only copy ready in {away.name}'s home")
+        return copy, None, base_sha
+    shutil.rmtree(worktree, ignore_errors=True)
+    subprocess.run(
+        ["git", "--git-dir", str(git_dir), "worktree", "add", "--detach", "--force",
+         str(worktree), repo["default_branch"]],
+        capture_output=True, text=True, check=True)
+    log_event(run_id, "system",
+              f"checkout ready at {repo['default_branch']}, detached — "
+              f"nothing written here is kept")
+    return worktree, None, base_sha
+
+
+def _execute_task(run: sqlite3.Row) -> None:
+    """Run one standalone prompt to a terminal state.
+
+    An automation's 'task': no card to land, often no repository, and judged by
+    what it answers rather than by the branch it leaves. Everything that bounds
+    a run from a board still bounds this one — the same claim, the same worker
+    switch, the same role policy, the same permission relay, the same sandbox.
+    What it may do with a repository is `access` in its policy snapshot, and a
+    person set that when they set the automation up; nothing here widens it.
+    """
+    run_id = run["id"]
+    policy = roles.policy_for_run(run)
+    access = policy.get("access") or "none"
+    name = f"task-{run_id}"
+    branch = run["branch"] or ""
+
+    repo = None
+    if run["repo_id"] and access != "none":
+        with cursor() as conn:
+            repo = conn.execute(
+                """SELECT r.*, u.username AS owner_name FROM repos r
+                   JOIN users u ON u.id = r.owner_id WHERE r.id=?""",
+                (run["repo_id"],)).fetchone()
+        if repo is None:
+            _finish(run_id, "failed", "the repository this was set up for is gone",
+                    None, cause="The repository this automation names is gone.",
+                    fix="Point the automation at another one under Automations.")
+            return
+
+    try:
+        account = run_account(run)
+        problem = claudecode.readiness_problem(account) if account else None
+    except AccountError as exc:
+        account, problem = None, str(exc)
+    if problem:
+        log_event(run_id, "error", problem)
+        _finish(run_id, "failed", problem, None, cause=_sentence(problem),
+                fix="Sign in to Claude Code under Account, then run again.")
+        return
+    away = account if account is not None and not hostaccount.is_self(account) else None
+
+    git_dir = (gitcmd.repo_path(repo["owner_name"], repo["name"])
+               if repo is not None else None)
+    if git_dir is not None and (not git_dir.exists() or gitcmd.is_empty(git_dir)):
+        if access == "write":
+            _finish(run_id, "failed", "this repository has no commits to branch from",
+                    None,
+                    cause="This repository has no commits, so there is no branch "
+                          "to work on.",
+                    fix="Push something to it first, or let the automation read only.")
+            return
+        # Nothing to check out is not an error for a reader: an empty
+        # repository is a fact the prompt may well be asking about.
+        repo, git_dir = None, None
+
+    prompt_name, relay_name = f"{name}.system-prompt", f"{name}.mcp.json"
+    prompt_file: Path | None = None
+    relay_file: Path | None = None
+    worktree: Path | None = None
+    subject = commit_subject(run)
+    code: int | None = None
+    stats: dict[str, Any] = {}
+    try:
+        workdir, worktree, base_sha = _task_workspace(
+            run_id, repo, git_dir, access, branch, name, away)
+        with cursor() as conn:
+            conn.execute("UPDATE agent_runs SET worktree=? WHERE id=?",
+                         (str(worktree or workdir), run_id))
+
+        if policy.get("system_prompt"):
+            # Beside the working directory, never inside it: the run must not
+            # be able to read or rewrite its own instructions.
+            if away is not None:
+                prompt_file = homecopy.write(away, prompt_name, policy["system_prompt"])
+            else:
+                prompt_file = config.WORK_DIR / prompt_name
+                prompt_file.write_text(policy["system_prompt"], encoding="utf-8")
+        if config.PROMPT_RELAY:
+            token = secrets.token_urlsafe(24)
+            with cursor() as conn:
+                conn.execute("UPDATE agent_runs SET relay_token=? WHERE id=?",
+                             (token, run_id))
+            text = relay_config(run_id, token)
+            if away is not None:
+                relay_file = homecopy.write(away, relay_name, text)
+            else:
+                relay_file = config.WORK_DIR / relay_name
+                relay_file.write_text(text, encoding="utf-8")
+
+        sandbox: list[str] | None = None
+        if away is None and config.RUN_SANDBOX:
+            if not sandbox_usable():
+                note = "the run sandbox is on but bwrap is not usable on this host"
+                log_event(run_id, "error", note)
+                _finish(run_id, "failed", note, None, "error",
+                        cause="The run sandbox is on but bwrap is not usable on this host.",
+                        fix="Install bubblewrap or turn GATEKEEP_RUN_SANDBOX off, then run again.")
+                return
+            sandbox = sandbox_argv(workdir, git_dir, [prompt_file, relay_file])
+            log_event(run_id, "system",
+                      "sandboxed: the working directory and ~/.claude are writable, "
+                      "the toolchains readable, nothing else exists")
+
+        code, answer, stats = run_cli(run_id, workdir, run["task"], policy,
+                                      prompt_file, away, relay_file, sandbox)
+        if away is not None and worktree is not None:
+            size = homecopy.bring_back(away, name, base_sha, worktree)
+            if size:
+                log_event(run_id, "system",
+                          f"brought {size} bytes of changes back from {away.name}")
+
+        sha = None
+        if worktree is not None:
+            sha = commit_worktree(run_id, worktree, branch, subject,
+                                  policy.get("write_scope", "code"))
+            _record_commit(run_id, sha)
+
+        if code == EXIT_CANCELLED:
+            _finish(run_id, "cancelled", answer or "stopped", code, "skipped", stats=stats)
+            return
+        if code != 0:
+            note = ("The automation hit its time limit." if code == EXIT_TIMEOUT
+                    else "The automation hit its turn budget." if code == EXIT_TURNS
+                    else f"The agent exited with code {code} before finishing.")
+            _finish(run_id, "failed", answer or f"agent exited with code {code}", code,
+                    "skipped" if code in (EXIT_TIMEOUT, EXIT_TURNS) else "",
+                    stats=stats, cause=note,
+                    fix="Read the log below; the automation runs again on its next trigger.")
+            return
+
+        verify_status, vcode = "", None
+        if sha and repo is not None and (repo["verify_cmd"] or "").strip():
+            verify_status, vcode = run_verify(run_id, workdir,
+                                              repo["verify_cmd"].strip(), away)
+
+        pull = None
+        if sha and repo is not None:
+            # The branch goes in front of a person the only way gatekeep has of
+            # doing that. No card is filed for it: a task automation is a
+            # prompt and an answer, and the board is not part of that (rule 28).
+            with cursor() as conn:
+                pull = pipeline.open_pull_for_run(
+                    conn, repo, run, subject, _task_pull_body(run, answer, branch))
+            if pull is not None:
+                log_event(run_id, "system",
+                          f"opened pull #{pull['number']} for {branch}")
+
+        ending = []
+        if sha:
+            ending.append(f"Committed on `{branch}`"
+                          + (f", pull #{pull['number']}" if pull is not None else ""))
+        if verify_status:
+            ending.append(f"the repository's check {verify_status}")
+        summary = answer or "The agent finished without saying anything."
+        if ending:
+            summary = f"{summary}\n\n---\n\n{'; '.join(ending)}."
+        _finish(run_id, "succeeded", summary, code, verify_status, vcode, stats)
+    except (subprocess.CalledProcessError, OSError, homecopy.CopyError,
+            gitcmd.GitError) as exc:
+        detail = getattr(exc, "stderr", None) or exc
+        note = f"could not set this run up: {str(detail)[:400]}"
+        log_event(run_id, "error", note)
+        _finish(run_id, "failed", note, code, "error", stats=stats,
+                cause=_sentence(f"gatekeep could not set this run up: {detail}"),
+                fix="Check the repository on disk and the server log, then run again.")
+    except Exception as exc:              # noqa: BLE001 - a raise here would strand the run
+        log_event(run_id, "error", f"worker error: {exc}")
+        _finish(run_id, "failed", f"worker error: {exc}", code, "error", stats=stats,
+                cause=_sentence(f"gatekeep could not finish this run: {exc}"),
+                fix="Check the server log, then run again.")
+    finally:
+        if away is not None:
+            homecopy.cleanup(away, name, prompt_name, relay_name)
+        else:
+            if prompt_file is not None:
+                prompt_file.unlink(missing_ok=True)
+            if relay_file is not None:
+                relay_file.unlink(missing_ok=True)
+        if git_dir is not None:
+            subprocess.run(["git", "--git-dir", str(git_dir), "worktree", "remove",
+                            "--force", str(config.WORK_DIR / name)],
+                           capture_output=True, check=False)
+        shutil.rmtree(config.WORK_DIR / name, ignore_errors=True)
+        if git_dir is not None:
+            subprocess.run(["git", "--git-dir", str(git_dir), "worktree", "prune"],
+                           capture_output=True, check=False)
+
+
+def _task_pull_body(run: sqlite3.Row, answer: str, branch: str) -> str:
+    """What a person reads on a pull an automation left. The agent's own words,
+    labelled as the agent's, under gatekeep's one line of provenance."""
+    lines = [f"Opened by an automation, from run #{run['id']}.", ""]
+    if answer.strip():
+        lines += ["---", "", "**The agent reported:**", "", answer.strip(), ""]
+    lines.append(f"From branch `{branch}`.")
+    return "\n".join(lines)
+
+# --------------------------------------------------------------------------- #
 # loop
 # --------------------------------------------------------------------------- #
 
@@ -1719,9 +1993,9 @@ def reconcile_orphans() -> int:
 class Worker:
     """A daemon thread polling for queued runs.
 
-    One run at a time by default. `WORKER_SLOTS` raises that, and `claim_next`
-    still never takes a second run in a repository that has one going; only
-    this thread claims, so the check and the claim cannot interleave.
+    At most `WORKER_SLOTS` running overall and `REPO_SLOTS` per repository,
+    and never two on the same branch or the same card; only this thread
+    claims, so the check and the claim cannot interleave.
     """
 
     def __init__(self) -> None:

@@ -619,15 +619,16 @@ class TestTheWorkerCanAlwaysStop:
 
     def test_a_stopped_run_frees_the_repository_for_the_next(
             self, user, repo, agent, tmp_path, monkeypatch):
-        """claim_next skips a repository with a run going, so a stop that
+        """claim_next skips a repository at its repo slot cap, so a stop that
         left the row at 'running' would park every card behind it."""
+        monkeypatch.setattr(config, "REPO_SLOTS", 1)
         self._stub(tmp_path, monkeypatch, "sleep 60\n", "long-agent")
         monkeypatch.setattr(config, "RUN_TIMEOUT_SECONDS", 120)
         first = self._run(user, repo, agent)
         second = self._run(user, repo, agent)
         claimed = worker.claim_next()
         assert claimed["id"] == first["id"]
-        assert worker.claim_next() is None, "two runs in one repository"
+        assert worker.claim_next() is None, "the repo is at its slot cap"
 
         def press_stop():
             time.sleep(1.5)
