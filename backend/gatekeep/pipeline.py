@@ -295,14 +295,15 @@ def _task_for(conn: sqlite3.Connection, card: sqlite3.Row, repo: sqlite3.Row,
 def policy_for_agent(conn: sqlite3.Connection, agent_id: int) -> dict[str, Any]:
     """The policy an agent's next run will execute under."""
     agent = conn.execute(
-        "SELECT model, role_id FROM agents WHERE id=?", (agent_id,)).fetchone()
+        "SELECT model, role_id, options FROM agents WHERE id=?", (agent_id,)).fetchone()
     if agent is None:
         return roles.resolve_policy(None)
     role = None
     if agent["role_id"]:
         role = conn.execute("SELECT * FROM agent_roles WHERE id=?",
                             (agent["role_id"],)).fetchone()
-    return roles.resolve_policy(role, agent["model"] or "")
+    return roles.resolve_policy(role, agent["model"] or "",
+                                roles.load_overrides(agent["options"]))
 
 
 def open_run(conn: sqlite3.Connection, actor: Actor, repo: sqlite3.Row,

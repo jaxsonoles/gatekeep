@@ -339,6 +339,16 @@ class TestHumanOnlyControls:
         assert res.status_code == 403
         assert user.get(f"/api/roles/{role['id']}").json()["write_scope"] == "docs"
 
+    def test_agent_cannot_override_its_own_options(self, user, agent, agent_token,
+                                                   as_agent):
+        """An override widens a role as surely as editing it does."""
+        token = agent_token(list(ALL_SCOPES))
+        res = user.patch(f"/api/agents/{agent['id']}",
+                         json={"options": {"allow_subagents": True}},
+                         headers=as_agent(token))
+        assert res.status_code == 403
+        assert user.get(f"/api/agents/{agent['id']}").json()["agent"]["options"] == {}
+
     def test_agent_cannot_widen_itself_by_swapping_role(
             self, user, agent, agent_token, as_agent):
         """The path that matters most: a spec agent reassigning itself to the

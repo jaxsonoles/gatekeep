@@ -112,13 +112,35 @@ them or write your own. A role carries three things:
   `review` are `none`: their output is what they *say*, and gatekeep posts that on
   the issue.
 
-Creating or editing a role is human-only, for the same reason minting a token
-is: a role decides what an agent may do, so an agent that could write one would
-be widening its own authority.
+Beyond those three, a role sets every `claude -p` option that fits inside the
+hard rules: fallback models, advisor, auto-compact window, whether the
+instructions append to or replace the system prompt, the permission mode (only
+modes no wider than `acceptEdits`, and the worker runs the narrower of the
+role's and `GATEKEEP_PERMISSION_MODE`), whether permission prompts are asked or
+denied, a JSON schema for the answer, hook events, and session persistence.
+`roles.OPTIONS` is the list and `roles.check_option` validates each one. The
+flags a role cannot set are pinned in `worker.build_command`, and the role page
+lists them under **Set by gatekeep** with the reason.
+
+**Subagents** are a per-role switch, off by default. `allow_subagents` lifts
+the `Task` denial every other role carries and enables `--agents`,
+`--append-subagent-system-prompt` and `--forward-subagent-text`. A subagent's
+turns do not count toward the worker's turn budget, but its spend counts toward
+`--max-budget-usd`.
+
+An **agent** can override any of these for itself (`agents.options`, a JSON
+object; `roles.OVERRIDABLE`), everything but the write scope, which is the
+role's. `roles.resolve_policy` layers the overrides over the role before the
+policy is snapshotted onto a run.
+
+Creating or editing a role, and setting an agent's overrides, is human-only,
+for the same reason minting a token is: a role decides what an agent may do, so
+an agent that could write one would be widening its own authority.
 
 You can also **import** a Claude Code subagent definition — paste the file and
-it becomes a role. It arrives able to commit nothing and with the damaging tools
-denied, because the file never said what gatekeep should let it write and gatekeep
+it becomes a role. It arrives able to commit nothing, with the damaging tools
+denied, subagents off and its instructions appended rather than replacing the
+system prompt, because the file never said what gatekeep should let it write and gatekeep
 will not guess. Widen it yourself once you have read it.
 
 **Tokens** are minted by a human, shown exactly once, and stored only as a
@@ -764,12 +786,15 @@ does:
 - **it pre-approves nothing** — `allowed-tools` *grants* auto-approval, so
   carrying the author's list across would let them decide what your runs never
   stop to ask about;
+- **it spawns nothing** — subagents are switched off and their definitions
+  dropped, and a replaced system prompt becomes an appended one;
 - the denials, the instructions and the limits come across as written.
 
 Widening it is a separate, deliberate edit, made by you, after you have read it.
 
-Copying an **agent** copies the recipe — provider, model, role — and nothing
-else. An agent is an account, so this cannot hand one over: no token comes with
+Copying an **agent** copies the recipe — provider, model, role, and the
+overrides in `roles.ADOPTABLE_OVERRIDES`, the ones that shape an answer without
+widening its reach — and nothing else. An agent is an account, so this cannot hand one over: no token comes with
 it, the copy starts idle with no runs behind it, and the listing itself never
 shows what the original has spent or how many credentials it holds. Its role
 comes along only if the owner published that too, closed the same way; an agent

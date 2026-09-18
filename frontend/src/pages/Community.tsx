@@ -339,6 +339,11 @@ function SharedAgentRow({ agent, onTopic, onAdopted }: {
               </span>
             )
             : <span className="faint">no role</span>}
+          {Object.keys(agent.options ?? {}).length > 0 && (
+            <span className="mono tiny" title="Overrides a copy keeps. Anything that could widen the role stays behind.">
+              {Object.entries(agent.options).map(([k, v]) => `${k}=${v}`).join(' ')}
+            </span>
+          )}
           <span>Created {timeAgo(agent.created_at)}</span>
         </div>
       </div>

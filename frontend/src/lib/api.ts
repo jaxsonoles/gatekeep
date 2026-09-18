@@ -389,6 +389,9 @@ export interface Agent {
   spend?: number | null
   role_slug?: string | null; role_name?: string | null
   role_write_scope?: WriteScope | null
+  /** The role's CLI options this agent sets differently. A key present
+   *  overrides; a key absent inherits the role's value. */
+  options: CliOptions
 }
 
 /** A published agent as the catalog shows it: the recipe, never the account.
@@ -403,6 +406,8 @@ export interface SharedAgent {
   role_write_scope: WriteScope | null
   /** Whether adopting brings the role along. An unpublished role stays put. */
   role_published: boolean
+  /** Only the overrides an adopter would receive. */
+  options: CliOptions
 }
 
 /** A repository's pipeline as a recipe, listed under Community Tools. The
@@ -488,6 +493,14 @@ export interface AgentRole {
   disallowed_tools: string
   max_budget_usd: number; max_turns: number; timeout_seconds: number
   restricted: number; write_scope: WriteScope
+  fallback_model: string; advisor: string; autocompact: string
+  prompt_mode: 'append' | 'replace'; exclude_dynamic_prompt: number
+  /** Only modes no wider than acceptEdits. '' uses the server's. */
+  permission_mode: string; permission_prompts: '' | 'none'
+  /** Lifts the Task denial. Cleared on import and adopt. */
+  allow_subagents: number; subagents: string; subagent_prompt: string
+  forward_subagent_text: number
+  json_schema: string; include_hook_events: number; no_session_persistence: number
   builtin: number
   /** A shipped role a human has edited, so re-seeding leaves it alone. */
   edited: boolean
@@ -500,6 +513,9 @@ export interface AgentRole {
   created_at: string; updated_at: string
   agent_count?: number
 }
+
+/** Overrides an agent sets on its role, keyed by role field. */
+export type CliOptions = Partial<Record<string, string | number | boolean>>
 
 export interface AgentToken {
   id: number; name: string; prefix: string; scopes: string

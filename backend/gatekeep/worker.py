@@ -407,15 +407,20 @@ def result_stats(raw: str) -> dict[str, Any] | None:
 def is_turn(raw: str) -> bool:
     """One top-level assistant turn, for the worker's own turn budget.
 
-    The CLI has no --max-turns, so this is counted here. It counts top-level
-    turns only, which is the other reason every shipped role denies Task: a
-    subagent's turns would never reach this loop.
+    Counted here rather than left to the CLI's own --max-turns so the worker
+    can stop the run the moment the budget is crossed and say why. It counts
+    top-level turns only, which is the other reason every shipped role denies
+    Task: a subagent's turns do not count against it.
     """
     try:
         ev = json.loads(raw)
     except (ValueError, TypeError):
         return False
+    # A subagent's forwarded turns carry the Task call that spawned them.
+    # Subagent spend is still capped by the dollar budget, which the CLI
+    # counts across both.
     return (isinstance(ev, dict) and ev.get("type") == "assistant"
+            and not ev.get("parent_tool_use_id")
             and bool((ev.get("message") or {}).get("content")))
 
 
@@ -427,7 +432,14 @@ def final_text(raw: str) -> str | None:
         return None
     if isinstance(ev, dict) and ev.get("type") == "result":
         text = ev.get("result")
-        return text.strip() if isinstance(text, str) and text.strip() else None
+        text = text.strip() if isinstance(text, str) else ""
+        # With a role's --json-schema the answer is the object, and the prose
+        # may be empty. Kept in the summary, where whoever reads the run looks.
+        shaped = ev.get("structured_output")
+        if shaped is not None:
+            block = "```json\n" + json.dumps(shaped, indent=2) + "\n```"
+            text = f"{text}\n\n{block}" if text else block
+        return text or None
     return None
 
 
@@ -600,18 +612,41 @@ def build_command(task: str, policy: dict[str, Any],
     """
     cmd = [config.AGENT_CLI, "-p", task,
            "--output-format", "stream-json", "--verbose",
-           "--permission-mode", config.PERMISSION_MODE,
+           "--permission-mode", permission_mode(policy),
            "--strict-mcp-config",              # no connected accounts
            "--setting-sources", "project",     # no user plugins
            "--disable-slash-commands"]         # no user skills
     if policy.get("model"):
         cmd += ["--model", policy["model"]]
+    if policy.get("fallback_model"):
+        cmd += ["--fallback-model", policy["fallback_model"]]
+    if policy.get("advisor"):
+        cmd += ["--advisor", policy["advisor"]]
     if policy.get("effort"):
         cmd += ["--effort", policy["effort"]]
+    if policy.get("autocompact"):
+        cmd += ["--autocompact", policy["autocompact"]]
+    replace = policy.get("prompt_mode") == "replace"
     if prompt_file is not None and policy.get("system_prompt"):
         # A file, not argv: instructions run to hundreds of lines and argv has a
         # limit that would truncate them without saying so.
-        cmd += ["--append-system-prompt-file", str(prompt_file)]
+        cmd += ["--system-prompt-file" if replace else "--append-system-prompt-file",
+                str(prompt_file)]
+    if policy.get("exclude_dynamic_prompt") and not replace:
+        cmd += ["--exclude-dynamic-system-prompt-sections"]
+    if policy.get("allow_subagents"):
+        # resolve_policy already emptied these unless the role allows subagents;
+        # checked again here so an old snapshot cannot carry them past it.
+        if policy.get("subagents"):
+            cmd += ["--agents", policy["subagents"]]
+        if policy.get("subagent_prompt"):
+            # Attached with `=`: this is free text, and a separate argument
+            # that began with `--` would be read as a flag.
+            cmd += [f"--append-subagent-system-prompt={policy['subagent_prompt']}"]
+        if policy.get("forward_subagent_text"):
+            cmd += ["--forward-subagent-text"]
+    if policy.get("permission_prompts") == "none":
+        cmd += ["--permission-prompts", "none"]
     if mcp_config is not None:
         # Still --strict-mcp-config: this file is the whole MCP world the run
         # sees, and it holds one server, gatekeep's own relay.
@@ -629,7 +664,30 @@ def build_command(task: str, policy: dict[str, Any],
         cmd += ["--max-budget-usd", str(policy["max_budget_usd"])]
     if policy.get("restricted"):
         cmd += ["--restricted"]
+    if policy.get("json_schema"):
+        cmd += ["--json-schema", policy["json_schema"]]
+    if policy.get("include_hook_events"):
+        cmd += ["--include-hook-events"]
+    if policy.get("no_session_persistence"):
+        cmd += ["--no-session-persistence"]
     return cmd
+
+
+def permission_mode(policy: dict[str, Any]) -> str:
+    """The narrower of the role's mode and the server's.
+
+    A role may tighten GATEKEEP_PERMISSION_MODE and never loosen it: the server
+    setting is the operator's floor, and a role is text anyone with a session
+    can edit. A mode outside the known order is the operator's own choice and
+    is left alone.
+    """
+    server = config.PERMISSION_MODE
+    wanted = policy.get("permission_mode") or ""
+    if not wanted or wanted not in roles.MODE_ORDER:
+        return server
+    if server not in roles.MODE_ORDER:
+        return server
+    return min(wanted, server, key=roles.MODE_ORDER.index)
 
 
 def run_status(run_id: int) -> str:
@@ -686,13 +744,17 @@ def run_cli(run_id: int, worktree: Path, task: str, policy: dict[str, Any],
     """
     cmd = build_command(task, policy, prompt_file, mcp_config)
     timeout = policy.get("timeout_seconds") or config.RUN_TIMEOUT_SECONDS
-    bits = [f"--permission-mode {config.PERMISSION_MODE}"]
+    bits = [f"--permission-mode {permission_mode(policy)}"]
     if mcp_config is not None:
         bits.append("--permission-prompt-tool (asks you)")
     if policy.get("slug"):
         bits.append(f"--role {policy['slug']}")
     if policy.get("model"):
         bits.append(f"--model {policy['model']}")
+    if policy.get("effort"):
+        bits.append(f"--effort {policy['effort']}")
+    if policy.get("allow_subagents"):
+        bits.append("(subagents allowed)")
     if policy.get("max_budget_usd"):
         bits.append(f"--max-budget-usd {policy['max_budget_usd']}")
     if account is not None:

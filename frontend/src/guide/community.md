@@ -12,9 +12,9 @@ Readable is not the same as recommended. Publishing is a separate step on the re
 
 **Repositories** lists published repositories with their topics, stars and open counts. Open one to read it or to quick-start it in a sandbox.
 
-**Roles** lists shared roles. **Copy to my roles** puts a copy in your library. It arrives able to commit nothing and pre-approving nothing, whatever the original says, and the author's later edits do not reach your copy.
+**Roles** lists shared roles. **Copy to my roles** puts a copy in your library. It arrives able to commit nothing, pre-approving nothing and with subagents off, whatever the original says, and the author's later edits do not reach your copy.
 
-**Agents** lists shared agent recipes. **Copy to my agents** copies the provider, model and role into your account. No token comes with it, and its role comes only if the owner shared that too; otherwise the copy arrives with no role rather than a borrowed one.
+**Agents** lists shared agent recipes. **Copy to my agents** copies the provider, model and role into your account, and only those overrides that cannot widen what the role allows. No token comes with it, and its role comes only if the owner shared that too; otherwise the copy arrives with no role rather than a borrowed one.
 
 **Setups** lists shared pipelines: a repository's board columns, the role behind each stage with its instructions, the notes for agents and the monthly budget. **Read it** opens the roles and notes. Pick one of your repositories under **onto…** and press **Copy setup**: the columns are copied onto its board, which must have no cards yet; each stage gets a fresh agent of yours on a closed copy of the role, committing nothing and pre-approving nothing until you widen it; the notes and budget come across. The setup, verify and start commands never do. A command is shell you would run on your own machine, so you set those yourself. To share yours, tick **Publish the pipeline as a Setup** on the repository's Settings tab; a private repository's setup cannot be published, and going private delists it.
 

@@ -1,10 +1,13 @@
 import { useEffect, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { api, Agent, AgentRole, AgentToken, Repo, Run } from '../lib/api'
+import { api, Agent, AgentRole, AgentToken, CliOptions, Repo, Run } from '../lib/api'
 import { usePinGate } from '../lib/pin'
 import { useAsync } from '../lib/useAsync'
 import { fullDate, timeAgo } from '../lib/format'
 import { Alert, Avatar, CopyField, Empty, Icon, Loading, RunBadge, Spinner } from '../components/ui'
+import {
+  FlagName, OPTION_GROUPS, OptionField, OptionPanel, OptionRow, OptionValue,
+} from '../components/CliOptions'
 
 const SCOPES: { id: string; label: string; hint: string }[] = [
   { id: 'repo:read', label: 'Read code', hint: 'Clone and fetch, browse the API' },
@@ -55,6 +58,9 @@ export function AgentDetailPage() {
         <SharePanel agent={agent} role={roles.data?.roles.find((r) => r.id === agent.role_id)}
           onSaved={data.reload} />
       </div>
+
+      <OverridesPanel agent={agent} role={roles.data?.roles.find((r) => r.id === agent.role_id)}
+        onSaved={data.reload} />
 
       {error && <Alert>{error}</Alert>}
 
@@ -285,6 +291,112 @@ function RolePicker({ agent, roles, onSaved }: {
             ? current.description
             : 'Without a role this agent gets no instructions, no budget and may commit anything.'}
         </p>
+      </div>
+    </div>
+  )
+}
+
+/** What an option is when neither the role nor the agent sets it. */
+const UNSET: Record<string, OptionValue> = { prompt_mode: 'append' }
+
+function shown(field: OptionField, value: OptionValue): string {
+  if (field.kind === 'bool') return value ? 'on' : 'off'
+  if (field.kind === 'select') {
+    const choice = field.choices!.find((c) => c.value === String(value ?? ''))
+    if (choice) return choice.label
+  }
+  if (value === '' || value === undefined || value === null) return 'not set'
+  const text = String(value)
+  return text.length > 140 ? `${text.slice(0, 140)}…` : text
+}
+
+/** The role's CLI options this agent sets differently. Ticking an option
+ *  copies the role's value in to edit; unticking hands it back to the role.
+ *  The model has lived on the agent since before roles, so it saves to its
+ *  own column and reads the same way here. */
+function OverridesPanel({ agent, role, onSaved }: {
+  agent: Agent; role?: AgentRole; onSaved: () => void
+}) {
+  const initial = (): CliOptions => ({
+    ...(agent.options ?? {}), ...(agent.model ? { model: agent.model } : {}),
+  })
+  const [draft, setDraft] = useState<CliOptions>(initial)
+  const [busy, setBusy] = useState(false)
+  const [saved, setSaved] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  useEffect(() => { setDraft(initial()); setSaved(false) }, [agent])
+
+  const inherited = (key: string): OptionValue =>
+    role ? (role as unknown as Record<string, OptionValue>)[key] ?? UNSET[key] ?? ''
+      : UNSET[key] ?? ''
+  const stored = initial()
+  const dirty = JSON.stringify(draft) !== JSON.stringify(stored)
+  const count = Object.keys(draft).length
+
+  function toggle(key: string, on: boolean) {
+    const next = { ...draft }
+    if (on) next[key] = inherited(key) ?? ''
+    else delete next[key]
+    setDraft(next); setSaved(false)
+  }
+
+  async function save() {
+    setBusy(true); setError(null)
+    try {
+      const { model, ...options } = draft
+      await api.patch(`/api/agents/${agent.id}`, { model: model ?? '', options })
+      setSaved(true); onSaved()
+    } catch (e: any) { setError(e.message ?? 'Could not save the overrides') }
+    setBusy(false)
+  }
+
+  return (
+    <div className="panel" style={{ marginBottom: 18 }}>
+      <div className="panel-head">
+        <Icon name="settings" size={13} /> <b>Overrides</b>
+        <span className="muted tiny">{count ? `${count} set` : 'none — follows the role'}</span>
+        <span className="grow" />
+        <button className="btn primary sm" disabled={busy || !dirty} onClick={save}>
+          {busy ? <Spinner /> : saved && !dirty ? 'Saved' : 'Save'}
+        </button>
+      </div>
+      <div className="panel-body">
+        {error && <Alert>{error}</Alert>}
+        <p className="muted tiny" style={{ marginTop: 0 }}>
+          Tick an option to set it differently for this agent. Anything unticked
+          follows {role ? <>the <b>{role.name}</b> role</> : 'gatekeep\'s defaults, since this agent has no role'}.
+          What the agent may commit always comes from the role. Runs already
+          queued keep what they started with.
+        </p>
+        <div className="options-grid" style={{ marginTop: 0 }}>
+          {OPTION_GROUPS.map((g) => (
+            // Opened by what is saved, not the draft, so unticking the last
+            // override in a group does not fold it shut under the pointer.
+            <OptionPanel key={g.id} group={{ ...g, closed: !g.fields.some((f) => f.key in stored) }}>
+              {g.fields.map((f) => {
+                const on = f.key in draft
+                return (
+                  <div className="override-row" key={f.key}>
+                    <input type="checkbox" checked={on} aria-label={`Override ${f.label}`}
+                      onChange={(e) => toggle(f.key, e.target.checked)} />
+                    {on ? (
+                      <OptionRow field={f} value={draft[f.key]} idPrefix="ov"
+                        onChange={(v) => { setDraft({ ...draft, [f.key]: v }); setSaved(false) }} />
+                    ) : (
+                      <div>
+                        <div className="tiny"><b>{f.label}</b><FlagName field={f} /></div>
+                        <div className="inherited">
+                          {role ? 'Role: ' : 'Default: '}<span className="mono">{shown(f, inherited(f.key))}</span>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )
+              })}
+            </OptionPanel>
+          ))}
+        </div>
       </div>
     </div>
   )

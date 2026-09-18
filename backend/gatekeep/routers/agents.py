@@ -9,6 +9,8 @@ from __future__ import annotations
 import sqlite3
 from typing import Any
 
+import json
+
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field, field_validator
 
@@ -34,6 +36,8 @@ class AgentBody(BaseModel):
     provider: str = Field(default="claude-code", max_length=64)
     model: str = Field(default="", max_length=96)
     role_id: int | None = None
+    # The role's CLI options this agent sets differently: roles.OVERRIDABLE.
+    options: dict[str, Any] = Field(default_factory=dict)
 
 
 class AgentPatch(BaseModel):
@@ -42,6 +46,8 @@ class AgentPatch(BaseModel):
     model: str | None = Field(default=None, max_length=96)
     status: str | None = None
     role_id: int | None = None
+    # The whole set, replacing what was there. {} goes back to the role.
+    options: dict[str, Any] | None = None
 
 
 class TokenBody(BaseModel):
@@ -82,6 +88,21 @@ class EventBody(BaseModel):
     message: str = Field(min_length=1, max_length=8000)
 
 
+def _options(raw: dict[str, Any] | None) -> str:
+    """Overrides as the column stores them, or a 400 naming the problem."""
+    try:
+        checked = rolelib.check_overrides(raw or {})
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if checked.get("effort") == "ultracode" and not checked.get("allow_subagents"):
+        # Not a combination the role can settle for us: whether the role allows
+        # subagents can change after this is saved, so ask for it here too.
+        raise HTTPException(status_code=400,
+                            detail="ultracode effort runs subagents — override "
+                                   "allow subagents on as well")
+    return json.dumps(checked, separators=(",", ":")) if checked else ""
+
+
 def _own_agent(conn: sqlite3.Connection, actor: Actor, agent_id: int) -> sqlite3.Row:
     row = conn.execute("SELECT * FROM agents WHERE id=? AND owner_id=?",
                        (agent_id, actor.user_id)).fetchone()
@@ -100,6 +121,7 @@ def _agent_json(row: sqlite3.Row) -> dict[str, Any]:
     data = dict(row)
     data["published"] = bool(row["published"])
     data["topics"] = community.split_topics(row["topics"])
+    data["options"] = rolelib.load_overrides(row["options"])
     return data
 
 
@@ -114,6 +136,8 @@ def _shared_agent(row: sqlite3.Row, *, mine: bool) -> dict[str, Any]:
     return {
         "id": row["id"], "name": row["name"], "description": row["description"],
         "provider": row["provider"], "model": row["model"],
+        # Only what an adopter would receive — see roles.close_overrides.
+        "options": rolelib.close_overrides(rolelib.load_overrides(row["options"])),
         "created_at": row["created_at"],
         "topics": community.split_topics(row["topics"]),
         "published": True, "mine": mine,
@@ -208,12 +232,13 @@ def create_agent(body: AgentBody, actor: Actor = Depends(require_human),
     if dup:
         raise HTTPException(status_code=409, detail="you already have an agent by that name")
     role_id = _own_role(conn, actor, body.role_id)
+    options = _options(body.options)
     cur = conn.execute(
         """INSERT INTO agents (owner_id, name, description, provider, model,
-                               role_id, status, created_at)
-           VALUES (?,?,?,?,?,?, 'idle', ?)""",
+                               role_id, options, status, created_at)
+           VALUES (?,?,?,?,?,?,?, 'idle', ?)""",
         (actor.user_id, body.name, body.description, body.provider, body.model,
-         role_id, now()),
+         role_id, options, now()),
     )
     audit(conn, actor, "agent.create", None, body.name)
     return _agent_json(conn.execute("SELECT * FROM agents WHERE id=?",
@@ -250,6 +275,10 @@ def patch_agent(agent_id: int, body: AgentPatch,
         if key == "role_id":
             val = _own_role(conn, actor, val)
         fields.append(f"{key} = ?"); values.append(val)
+    if body.options is not None:
+        # Human-only like the rest of this PATCH, and for the reason a role
+        # edit is: an override can widen what the role lets a run do.
+        fields.append("options = ?"); values.append(_options(body.options))
     if fields:
         values.append(agent_id)
         conn.execute(f"UPDATE agents SET {', '.join(fields)} WHERE id=?", values)
@@ -325,12 +354,15 @@ def adopt_agent(agent_id: int, actor: Actor = Depends(require_human),
         role_id = rolelib.adopt(conn, actor.user_id, role)
 
     name = _free_name(conn, actor.user_id, src["name"])
+    # The overrides travel through the same closing pass the role does: any
+    # that could widen what the role allows stay behind.
+    kept = rolelib.close_overrides(rolelib.load_overrides(src["options"]))
     cur = conn.execute(
         """INSERT INTO agents (owner_id, name, description, provider, model,
-                               role_id, status, created_at)
-           VALUES (?,?,?,?,?,?, 'idle', ?)""",
+                               role_id, options, status, created_at)
+           VALUES (?,?,?,?,?,?,?, 'idle', ?)""",
         (actor.user_id, name, src["description"], src["provider"], src["model"],
-         role_id, now()))
+         role_id, json.dumps(kept, separators=(",", ":")) if kept else "", now()))
     audit(conn, actor, "agent.adopt", None,
           f"{name} from {src['owner_name']}"
           + (" with its role" if role_id else " (no role)"))

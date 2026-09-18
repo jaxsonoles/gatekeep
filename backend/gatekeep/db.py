@@ -182,6 +182,24 @@ CREATE TABLE IF NOT EXISTS agent_roles (
     -- none | docs | code. Enforced by the worker at `git add`, because the CLI
     -- has no way to confine a file tool to a path.
     write_scope      TEXT NOT NULL DEFAULT 'none',
+    -- The rest of what `claude -p` takes, one column per flag gatekeep lets a
+    -- role set. roles.OPTIONS says what each accepts; what is not here is
+    -- pinned by the worker (hard rules 5, 6, 7, 25, 26).
+    fallback_model   TEXT NOT NULL DEFAULT '',
+    advisor          TEXT NOT NULL DEFAULT '',
+    autocompact      TEXT NOT NULL DEFAULT '',
+    prompt_mode      TEXT NOT NULL DEFAULT 'append',   -- append | replace
+    exclude_dynamic_prompt INTEGER NOT NULL DEFAULT 0,
+    permission_mode  TEXT NOT NULL DEFAULT '',        -- '' = GATEKEEP_PERMISSION_MODE
+    permission_prompts TEXT NOT NULL DEFAULT '',      -- '' = the relay asks, 'none'
+    -- Lifts the Task denial every other role carries. Cleared on import.
+    allow_subagents  INTEGER NOT NULL DEFAULT 0,
+    subagents        TEXT NOT NULL DEFAULT '',        -- --agents JSON
+    subagent_prompt  TEXT NOT NULL DEFAULT '',
+    forward_subagent_text INTEGER NOT NULL DEFAULT 0,
+    json_schema      TEXT NOT NULL DEFAULT '',
+    include_hook_events INTEGER NOT NULL DEFAULT 0,
+    no_session_persistence INTEGER NOT NULL DEFAULT 0,
     builtin          INTEGER NOT NULL DEFAULT 0,
     -- Hash of the shipped markdown this was seeded from. A human edit clears
     -- it, which is how an edited built-in survives the next boot's re-seed.
@@ -204,6 +222,9 @@ CREATE TABLE IF NOT EXISTS agents (
     provider    TEXT NOT NULL DEFAULT 'claude-code',
     model       TEXT NOT NULL DEFAULT '',
     role_id     INTEGER REFERENCES agent_roles(id) ON DELETE SET NULL,
+    -- JSON: the role's CLI options this agent sets differently. A key present
+    -- overrides, a key absent inherits. roles.OVERRIDABLE is the list.
+    options     TEXT NOT NULL DEFAULT '',
     status      TEXT NOT NULL DEFAULT 'idle',
     -- Listed under Community Tools. What gets shared is the recipe — provider,
     -- model, role — never the account: tokens are not part of a listing and an
@@ -818,6 +839,21 @@ MIGRATIONS: tuple[tuple[str, str, str], ...] = (
     ("automations", "last_run_id", "INTEGER REFERENCES agent_runs(id) ON DELETE SET NULL"),
     ("agent_runs", "kind", "TEXT NOT NULL DEFAULT 'card'"),
     ("agent_runs", "head_sha", "TEXT NOT NULL DEFAULT ''"),
+    ("agent_roles", "fallback_model", "TEXT NOT NULL DEFAULT ''"),
+    ("agent_roles", "advisor", "TEXT NOT NULL DEFAULT ''"),
+    ("agent_roles", "autocompact", "TEXT NOT NULL DEFAULT ''"),
+    ("agent_roles", "prompt_mode", "TEXT NOT NULL DEFAULT 'append'"),
+    ("agent_roles", "exclude_dynamic_prompt", "INTEGER NOT NULL DEFAULT 0"),
+    ("agent_roles", "permission_mode", "TEXT NOT NULL DEFAULT ''"),
+    ("agent_roles", "permission_prompts", "TEXT NOT NULL DEFAULT ''"),
+    ("agent_roles", "allow_subagents", "INTEGER NOT NULL DEFAULT 0"),
+    ("agent_roles", "subagents", "TEXT NOT NULL DEFAULT ''"),
+    ("agent_roles", "subagent_prompt", "TEXT NOT NULL DEFAULT ''"),
+    ("agent_roles", "forward_subagent_text", "INTEGER NOT NULL DEFAULT 0"),
+    ("agent_roles", "json_schema", "TEXT NOT NULL DEFAULT ''"),
+    ("agent_roles", "include_hook_events", "INTEGER NOT NULL DEFAULT 0"),
+    ("agent_roles", "no_session_persistence", "INTEGER NOT NULL DEFAULT 0"),
+    ("agents", "options", "TEXT NOT NULL DEFAULT ''"),
 )
 
 # Indexes over migrated columns. They cannot live in SCHEMA, which runs before

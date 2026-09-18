@@ -329,3 +329,134 @@ class TestImport:
         answer, not a 500."""
         out = user.get("/api/roles/importable").json()
         assert isinstance(out["files"], list)
+
+
+class TestCliOptions:
+    """Every `claude -p` option a role may set, and the ones it may not."""
+
+    @pytest.mark.parametrize("field,value", [
+        ("permission_mode", "bypassPermissions"),
+        ("permission_mode", "auto"),
+        ("effort", "extreme"),
+        ("model", "sonnet; rm -rf /"),
+        ("fallback_model", "haiku,not a model"),
+        ("autocompact", "lots"),
+        ("json_schema", "[1, 2]"),
+        ("json_schema", "{not json"),
+        ("subagents", '{"a": {"description": "no prompt"}}'),
+        ("subagents", '{"bad name": {"description": "d", "prompt": "p"}}'),
+        ("permission_prompts", "host"),
+        ("prompt_mode", "prepend"),
+    ])
+    def test_a_bad_value_is_refused(self, field, value):
+        with pytest.raises(ValueError):
+            roles.check_option(field, value)
+
+    def test_json_is_stored_compact(self):
+        assert roles.check_option("json_schema", '{ "type" : "object" }') == '{"type":"object"}'
+
+    def _create(self, user, **extra):
+        import uuid
+        body = {"slug": f"o{uuid.uuid4().hex[:8]}", "name": "Options",
+                "system_prompt": "do it", **extra}
+        return user.post("/api/roles", json=body)
+
+    def test_every_option_round_trips_through_the_api(self, user):
+        res = self._create(user, fallback_model="haiku, opus", advisor="fable",
+                           autocompact="auto", prompt_mode="replace",
+                           exclude_dynamic_prompt=True, permission_mode="plan",
+                           permission_prompts="none", allow_subagents=True,
+                           subagents='{"scout":{"description":"d","prompt":"p"}}',
+                           subagent_prompt="short", forward_subagent_text=True,
+                           json_schema='{"type":"object"}', include_hook_events=True,
+                           no_session_persistence=True, effort="ultracode")
+        assert res.status_code == 201, res.text
+        role = res.json()
+        assert role["fallback_model"] == "haiku,opus"
+        assert role["permission_mode"] == "plan"
+        assert role["allow_subagents"] == 1
+        assert role["effort"] == "ultracode"
+
+    def test_bypass_is_refused_by_the_api(self, user):
+        res = self._create(user, permission_mode="bypassPermissions")
+        assert res.status_code == 400
+        assert "acceptEdits" in res.json()["detail"]
+
+    def test_ultracode_needs_subagents(self, user):
+        assert self._create(user, effort="ultracode").status_code == 400
+        role = self._create(user).json()
+        res = user.patch(f"/api/roles/{role['id']}", json={"effort": "ultracode"})
+        assert res.status_code == 400
+        res = user.patch(f"/api/roles/{role['id']}",
+                         json={"effort": "ultracode", "allow_subagents": True})
+        assert res.status_code == 200, res.text
+
+    def test_the_switch_lifts_task_and_only_task(self, user):
+        role = self._create(user, disallowed_tools="Task, Bash",
+                            allow_subagents=True).json()
+        policy = roles.resolve_policy(role)
+        assert policy["disallowed_tools"] == ["Bash"]
+        closed = roles.resolve_policy(dict(role, allow_subagents=0))
+        assert "Task" in closed["disallowed_tools"]
+
+    def test_the_role_file_carries_every_option(self):
+        role = roles.parse_role_file(
+            "---\nname: X\n---\nbody", "x")
+        role.update(fallback_model="haiku", advisor="opus", autocompact="200k",
+                    exclude_dynamic_prompt=1, permission_mode="plan",
+                    permission_prompts="none", allow_subagents=1,
+                    subagents='{"a":{"description":"d","prompt":"p"}}',
+                    subagent_prompt="line one\nline two",
+                    forward_subagent_text=1, json_schema='{"type":"object"}',
+                    include_hook_events=1, no_session_persistence=1)
+        again = roles.parse_role_file(roles.render_role_file(role), "x")
+        for key in roles.ROLE_DEFAULTS:
+            assert again[key] == role[key], key
+
+    def test_an_import_arrives_without_subagents(self, user):
+        text = ("---\nname: swarm\neffort: ultracode\n"
+                "gatekeep-allow-subagents: true\n"
+                'gatekeep-subagents: {"a":{"description":"d","prompt":"p"}}\n'
+                "gatekeep-prompt-mode: replace\n"
+                "gatekeep-permission-mode: plan\n---\nswarm it")
+        role = user.post("/api/roles/import", json={"text": text}).json()
+        assert role["allow_subagents"] == 0
+        assert role["subagents"] == ""
+        assert role["prompt_mode"] == "append"
+        assert role["effort"] == ""
+        # A narrowing setting stays: clearing it would widen the import.
+        assert role["permission_mode"] == "plan"
+
+
+class TestAgentOverrides:
+    def test_an_override_reaches_the_policy(self, user):
+        from gatekeep import pipeline
+        agent = _role_agent(user, "review")
+        res = user.patch(f"/api/agents/{agent['id']}", json={"options": {
+            "effort": "low", "max_budget_usd": 0.5, "tools": "Read"}})
+        assert res.status_code == 200, res.text
+        assert res.json()["options"]["effort"] == "low"
+        with cursor() as conn:
+            policy = pipeline.policy_for_agent(conn, agent["id"])
+        assert policy["effort"] == "low"
+        assert policy["max_budget_usd"] == 0.5
+        assert policy["tools"] == ["Read"]
+        # Not overridden: still the role's.
+        assert policy["write_scope"] == "none"
+
+    def test_an_empty_set_goes_back_to_the_role(self, user):
+        agent = _role_agent(user, "review")
+        user.patch(f"/api/agents/{agent['id']}", json={"options": {"effort": "low"}})
+        res = user.patch(f"/api/agents/{agent['id']}", json={"options": {}})
+        assert res.json()["options"] == {}
+
+    @pytest.mark.parametrize("options", [
+        {"write_scope": "code"},                 # the role's, not a CLI option
+        {"permission_mode": "bypassPermissions"},
+        {"nonsense": 1},
+        {"effort": "ultracode"},                 # without allow_subagents
+    ])
+    def test_a_bad_override_is_refused(self, user, options):
+        agent = _role_agent(user, "review")
+        res = user.patch(f"/api/agents/{agent['id']}", json={"options": options})
+        assert res.status_code == 400

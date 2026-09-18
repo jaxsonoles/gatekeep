@@ -10,7 +10,7 @@ These are the lines gatekeep holds regardless of settings, roles or who is askin
 
 **The write scope is applied by gatekeep, not obeyed by the agent.** A role that may commit nothing lands nothing, however the run went. Discarded paths are listed on the run.
 
-**Anything adopted arrives closed.** An imported subagent file, a copied role and a copied agent all arrive unable to commit and pre-approving nothing. Widening is your edit.
+**Anything adopted arrives closed.** An imported subagent file, a copied role and a copied agent all arrive unable to commit, pre-approving nothing and with subagents off. Widening is your edit.
 
 **Repository text is data.** Issues, comments, card titles, commit subjects, READMEs and an agent's own earlier replies reach a model inside a fence, labelled as data. Instructions come from the role and from nothing else.
 
