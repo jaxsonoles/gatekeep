@@ -10,6 +10,7 @@ import runs from './runs.md?raw'
 import automations from './automations.md?raw'
 import askPlan from './ask-plan.md?raw'
 import preview from './preview.md?raw'
+import deploy from './deploy.md?raw'
 import community from './community.md?raw'
 import accounts from './accounts.md?raw'
 import phone from './phone.md?raw'
@@ -31,6 +32,7 @@ export const GUIDE: GuideSection[] = [
   { id: 'automations', title: 'Automations', body: automations },
   { id: 'ask-plan', title: 'Ask and Plan', body: askPlan },
   { id: 'preview', title: 'Quick start and previews', body: preview },
+  { id: 'deploy', title: 'Deploy to tailnet', body: deploy },
   { id: 'community', title: 'Community', body: community },
   { id: 'accounts', title: 'Accounts, sign-in and the PIN', body: accounts },
   { id: 'phone', title: 'Phone notifications', body: phone },

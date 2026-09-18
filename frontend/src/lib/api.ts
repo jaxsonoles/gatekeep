@@ -302,6 +302,9 @@ export interface Repo {
   /** Whether Quick start is worth offering to *this* viewer: the owner with a
    *  command set, or a visitor to a published repo on a host that can sandbox. */
   can_quick_start: boolean
+  /** The default branch running on the tailnet, if the owner turned that on.
+   *  Null in a light listing. */
+  deploy?: Deploy | null
 
   created_at: string; updated_at: string
   stars: number; open_issues: number; open_pulls: number; card_count: number
@@ -641,6 +644,52 @@ export interface PreviewSuggestions {
   next_port: number | null
   free_ports: number
   preview_host: string
+}
+
+/* ---------- deploy ---------- */
+
+/** 'off' is the switch off (or never touched). 'failed' only when nothing is
+ *  serving: a push that did not boot leaves the last good commit up and says
+ *  so in `detail` while the status stays 'running'. */
+export type DeployStatus = 'off' | 'starting' | 'running' | 'failed'
+
+export interface Deploy {
+  enabled: boolean
+  status: DeployStatus
+  /** The commit the live process was built from. */
+  sha: string
+  /** Where to open it. Only while it is running, so a button is never a dead link. */
+  url: string | null
+  /* Owner-only from here on. */
+  /** Why the switch cannot be turned on right now; null when it can. */
+  reason?: string | null
+  detail?: string
+  /** The HTTPS port on the node, fixed while the switch stays on. */
+  tsport?: number | null
+  /** The address whatever the state, so the owner can see what it will be. */
+  address?: string | null
+  generation?: number
+  attempts?: number
+  ready_at?: string | null
+  updated_at?: string | null
+}
+
+export interface DeployServerState {
+  enabled: boolean
+  source: 'setting' | 'env'
+  env_default: boolean
+  /** Deployments currently on, and how many the instance allows. */
+  count: number
+  max: number
+  tailnet: {
+    ok: boolean
+    /** The node's MagicDNS name every deployment is served under. */
+    dns_name: string
+    /** What stands in the way, with the command that fixes it. */
+    error: string | null
+  }
+  tsport_min: number
+  tsport_max: number
 }
 
 /* ---------- kanban ---------- */

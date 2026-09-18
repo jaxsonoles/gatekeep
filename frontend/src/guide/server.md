@@ -8,6 +8,12 @@ The switch that executes runs. On means dispatched cards are picked up within a 
 
 A fresh install ships with the worker off, so starting the server never begins executing AI runs on its own. Turn it on when you are ready for the first run.
 
+### Deploy to tailnet
+
+The switch that lets a repository owner put their default branch on the tailnet at all. Off, and the **Deploy to tailnet** switch on every repository page is disabled. On, and an owner can flip it with their PIN. **Turn deployments on** and **Turn deployments off** ask for yours. Turning it off starts nothing new and stops nothing already running; that stays with each owner's switch.
+
+The panel says how many deployments are on, the node name they are served under, and whether this server may change its Tailscale serve configuration. When it may not, the panel shows the command that fixes it, run once on the server as root: `sudo tailscale set --operator=<the user gatekeep runs as>`. A fresh install ships with deployments off.
+
 ### Telegram bot
 
 One bot serves every account on the server: each person links their own phone to it and gets their own messages. Make a bot in Telegram with **@BotFather** (`/newbot`), paste its token under **Telegram bot** and press **Connect bot**. gatekeep checks it with Telegram before keeping it, and the token is never shown again. The badge turns into the bot's name.

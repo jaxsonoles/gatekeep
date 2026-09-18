@@ -36,10 +36,17 @@ def _cli(tmp_path, monkeypatch, body: str, name: str = "agent"):
 
 @pytest.fixture()
 def coder_cli(tmp_path, monkeypatch):
-    """Writes a file and reports, like an implement run."""
+    """Writes a file and reports, like an implement run.
+
+    The second line is what makes each pass a *different* pass: it appends, so
+    a coder answering a review leaves a commit the reviewer has not seen. A
+    stub that wrote the same bytes every time would be a coder that changed
+    nothing, which gatekeep now stops rather than sends back for review.
+    """
     return _cli(tmp_path, monkeypatch,
                 "mkdir -p src\n"
                 "printf 'print(1)\\n' > src/feature.py\n"
+                "echo pass >> src/passes.txt\n"
                 "echo '{\"type\":\"result\",\"result\":\"Added the feature and a test.\","
                 "\"num_turns\":3}'\n", "coder")
 
@@ -1305,6 +1312,74 @@ class TestTheLoop:
         issue = open_issue(user, repo)
         send(user, repo, issue["card_number"], "spec")
         assert drain(limit=20) == 1
+        assert card_column(user, repo, issue["card_number"]) == "backlog"
+
+    def test_an_account_that_cannot_answer_is_not_retried(
+            self, user, repo, agent, tmp_path, monkeypatch):
+        """A session limit is not the card's failure. Running it again spends
+        a pass on the same sentence three seconds later, which is how an
+        outage parked cards at the cap with no work done."""
+        _cli(tmp_path, monkeypatch,
+             "echo '{\"type\":\"result\",\"result\":"
+             "\"You'\"'\"'ve hit your session limit · resets 4:10am (UTC)\"}'\n"
+             "exit 1\n", "limited")
+        set_loop(user, repo)
+        set_pipeline(user, repo, implement=agent["id"])
+        issue = open_issue(user, repo)
+        send(user, repo, issue["card_number"], "implement")
+
+        assert drain(limit=20) == 1, "one run, not a storm"
+        assert card_column(user, repo, issue["card_number"]) == "backlog"
+        assert auto_runs_of(user, repo, issue["card_number"]) == 0, \
+            "an outage does not spend the card's passes"
+        run = user.get(f"/api/runs/{card_of(user, repo, issue['card_number'])['run_id']}"
+                       ).json()["run"]
+        assert "session limit" in run["fail_reason"], run["fail_reason"]
+        assert not any("## Run failed" in c["body"]
+                       for c in comments_on(user, repo, issue["number"])), \
+            "a quota notice is not context for the next agent"
+
+    def test_an_unchanged_branch_is_not_reviewed_twice(
+            self, user, repo, agent, reviewer, coder_cli, talker_cli, monkeypatch,
+            tmp_path):
+        """The reviewer has already judged this exact tree. Asking again gets
+        the same answer, and that pair is the loop that ate card #2."""
+        issue = self._start(user, repo, agent, reviewer, coder_cli)
+        talker_cli("Verdict: request changes\n\nMissing a test.")
+        worker.execute(worker.claim_next())          # review: changes -> implement
+
+        # An implementer that finds the work already done and commits nothing.
+        _cli(tmp_path, monkeypatch,
+             "echo '{\"type\":\"result\",\"result\":\"Already done; nothing to change.\"}'\n",
+             "idle-coder")
+        worker.execute(worker.claim_next())
+
+        assert card_column(user, repo, issue["card_number"]) == "backlog"
+        assert worker.claim_next() is None, "no second review of the same tree"
+        last = card_of(user, repo, issue["card_number"])["run_id"]
+        assert any("has not changed since the last review" in m
+                   for m in run_events(user, last))
+
+    def test_a_review_that_stopped_early_still_delivers_its_verdict(
+            self, user, repo, agent, reviewer, coder_cli, tmp_path, monkeypatch):
+        """The CLI stopping on its own budget drops the result text. The
+        verdict was already written, and it is the only thing the card was
+        waiting for — losing it sent the implementer back with nothing."""
+        issue = self._start(user, repo, agent, reviewer, coder_cli)
+        _cli(tmp_path, monkeypatch,
+             "echo '{\"type\":\"assistant\",\"message\":{\"content\":"
+             "[{\"type\":\"text\",\"text\":\"Verdict: request changes"
+             "\\n\\nThe empty case is untested.\"}]}}'\n"
+             "echo '{\"type\":\"result\",\"subtype\":\"error_max_budget_usd\"}'\n"
+             "exit 1\n", "broke-reviewer")
+        worker.execute(worker.claim_next())
+
+        bodies = [c["body"] for c in comments_on(user, repo, issue["number"])]
+        assert any("The empty case is untested." in b for b in bodies), bodies
+        assert any(b.startswith("## Review") for b in bodies), \
+            "kept under the review heading, so the next pass cannot lose it"
+        assert worker.claim_next() is None, \
+            "the verdict is in hand, so the review is not bought a second time"
         assert card_column(user, repo, issue["card_number"]) == "backlog"
 
     def test_a_setup_failure_is_not_retried(self, user, repo, agent, coder_cli):

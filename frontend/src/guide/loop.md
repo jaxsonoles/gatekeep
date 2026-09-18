@@ -31,7 +31,13 @@ Then gatekeep opens a review run on its own. This is the one run nobody presses 
 - An explicit approve opens a **pull request**. The card moves to Review, which on the board means "a pull request is waiting for you".
 - Anything else, a request for changes, a hedge like "fine with fixes", or no verdict line at all, sends the card back to the implementer with the findings on the issue: to Backlog for you, or, with **Loop until it lands** on, straight into the next implement run.
 
+An approval that only says so twice still approves: "approve, no change needed" and "approve, nothing to fix" open the pull request. A condition attached to the approval does not. "Approve once the test lands" is a condition, and the card goes back.
+
+A review that runs out of budget after it has written its verdict still delivers it. The run is recorded as failed, because it was, but the verdict is posted on the issue as a review rather than as an exit code, so the next implement pass reads the findings. That review is not run again, because its answer is already on the issue, and the card waits in Backlog for you to send it on.
+
 If no review agent is set, the pull request opens as soon as the implement run lands. An implement run that changed nothing is not reviewed; the card goes to Backlog with the agent's summary on the run.
+
+A branch is also never reviewed twice unchanged. If an implement run leaves the branch exactly as the last review found it, the card stops in Backlog and says "the branch has not changed since the last review". That is the two agents disagreeing about a tree neither is editing, and it is yours to settle: read the findings on the issue and either make the change yourself or edit the issue to say what you want instead.
 
 The reviewer is told what the repository's check said about the branch and is asked not to run the suite itself. The implementer is asked to run only the tests for what it changed. gatekeep runs the whole check after every implement run, so neither has to.
 
@@ -42,6 +48,8 @@ Read the reviewer's findings on the issue. Press **Implement** again and the nex
 With **Loop until it lands** on under the repository's **Agents** tab, you do not press anything: gatekeep opens the next implement run itself, the run reads the findings, and the branch goes back to the reviewer when it lands. The same happens when a run fails: a run that timed out, ran out of budget, exited badly or failed the repository's check runs again, starting from the reason on the issue. The card's run log says which automatic pass it is on.
 
 The loop is capped. Each card gets three automatic passes between two presses of yours (the server setting `GATEKEEP_LOOP_PASSES`). The review that follows every implement run does not count. After the third pass the card waits in Backlog and the phone says so. Pressing any stage button starts the count over. A run you stopped, a spec, a setup command that failed and a check that timed out are never retried.
+
+Nor is a run that stopped because Claude Code could not answer, such as a session or usage limit reached, or a sign-in that expired. That is not the card's failure, and running it again straight away would only reach the same limit and spend the card's passes getting there. The card waits in Backlog, the run says which limit it hit, and the reason is kept off the issue so the next agent does not read your quota notice as part of the task. Send the card on again once the limit resets.
 
 ### 6. Merge
 

@@ -80,7 +80,7 @@ def _under_preview_dir(path: Path) -> bool:
     return config.PREVIEW_DIR.resolve() in resolved.parents
 
 
-def _proc_start_time(pid: int) -> int | None:
+def proc_start_time(pid: int) -> int | None:
     """The kernel's start time for `pid`, in clock ticks since boot. With the
     pid it names one process for good: a recycled pid gets a new one."""
     try:
@@ -96,7 +96,7 @@ def _proc_start_time(pid: int) -> int | None:
         return None
 
 
-def _we_started(row: sqlite3.Row) -> bool:
+def we_started(row: sqlite3.Row) -> bool:
     """Whether the row's pid is still the process we spawned.
 
     PIDs are recycled, and a preview row can outlive its process by a restart.
@@ -113,7 +113,7 @@ def _we_started(row: sqlite3.Row) -> bool:
         return False
     stamp = row["start_time"]
     if stamp is not None:
-        return _proc_start_time(pid) == stamp
+        return proc_start_time(pid) == stamp
     # A row from before start_time was recorded. The old heuristic, for the
     # one restart it takes for such rows to be gone.
     try:
@@ -124,7 +124,7 @@ def _we_started(row: sqlite3.Row) -> bool:
 
 
 
-def _terminate(pid: int) -> int | None:
+def terminate_group(pid: int) -> int | None:
     """SIGTERM the process group, then SIGKILL what is left.
 
     The group, not the process: the command runs under a shell, so signalling
@@ -157,7 +157,7 @@ def _terminate(pid: int) -> int | None:
 # ports
 # --------------------------------------------------------------------------- #
 
-def _port_free(port: int) -> bool:
+def port_free(port: int) -> bool:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         try:
             sock.bind((config.PREVIEW_HOST, port))
@@ -171,7 +171,7 @@ def _allocate_port(conn: sqlite3.Connection) -> int:
         f"SELECT port FROM previews WHERE status IN ({','.join('?' * len(LIVE))})",
         LIVE)}
     for port in range(config.PREVIEW_PORT_MIN, config.PREVIEW_PORT_MAX + 1):
-        if port not in taken and _port_free(port):
+        if port not in taken and port_free(port):
             return port
     raise RuntimeError(
         f"no free port in {config.PREVIEW_PORT_MIN}-{config.PREVIEW_PORT_MAX}")
@@ -194,10 +194,10 @@ def free_port_count() -> int:
             f"SELECT port FROM previews WHERE status IN ({','.join('?' * len(LIVE))})",
             LIVE)}
     return sum(1 for p in range(config.PREVIEW_PORT_MIN, config.PREVIEW_PORT_MAX + 1)
-               if p not in taken and _port_free(p))
+               if p not in taken and port_free(p))
 
 
-def _accepting(port: int) -> bool:
+def accepting(port: int) -> bool:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.settimeout(0.5)
         return sock.connect_ex((config.PREVIEW_HOST, port)) == 0
@@ -464,7 +464,7 @@ def start(repo: sqlite3.Row, ref: str, user_id: int, user_name: str,
         worktree = config.PREVIEW_DIR / f"preview-{preview_id}"
         log_path = config.PREVIEW_DIR / f"preview-{preview_id}.log"
         try:
-            _checkout(git_dir, worktree, sha)
+            checkout_detached(git_dir, worktree, sha)
         except RuntimeError as exc:
             _mark_failed(preview_id, str(exc))
             raise
@@ -510,7 +510,7 @@ def start(repo: sqlite3.Row, ref: str, user_id: int, user_name: str,
 
         with cursor() as conn:
             conn.execute("UPDATE previews SET pid=?, start_time=? WHERE id=?",
-                         (proc.pid, _proc_start_time(proc.pid), preview_id))
+                         (proc.pid, proc_start_time(proc.pid), preview_id))
             row = get(conn, preview_id)
 
 
@@ -519,7 +519,7 @@ def start(repo: sqlite3.Row, ref: str, user_id: int, user_name: str,
     return row
 
 
-def _checkout(git_dir: Path, worktree: Path, sha: str) -> None:
+def checkout_detached(git_dir: Path, worktree: Path, sha: str) -> None:
     """A detached worktree at `sha`. Detached on purpose: a preview must not be
     able to move the ref it is previewing (rule 6's reasoning, one step over)."""
     if worktree.exists() and _under_preview_dir(worktree):
@@ -559,7 +559,7 @@ def _probe(preview_id: int, port: int, proc: subprocess.Popen) -> None:
         if code is not None:
             _mark_exited(preview_id, code)
             return
-        if _accepting(port):
+        if accepting(port):
             with cursor() as conn:
                 # Only from 'starting': a stop that landed while we were probing
                 # has already had the last word, and must not be undone here.
@@ -677,8 +677,8 @@ def stop(preview_id: int, detail: str = "") -> sqlite3.Row | None:
                 """UPDATE previews SET status='stopped', stopped_at=?, detail=?
                    WHERE id=?""", (now(), detail[:1000], preview_id))
 
-    if _we_started(row):
-        code = _terminate(row["pid"])
+    if we_started(row):
+        code = terminate_group(row["pid"])
         if code is not None:
             with cursor() as conn:
                 conn.execute("UPDATE previews SET exit_code=? WHERE id=?",
@@ -757,7 +757,7 @@ def _reconcile(conn: sqlite3.Connection) -> None:
     for row in rows:
         if _probe_owns(row):
             continue
-        if not _we_started(row):
+        if not we_started(row):
             conn.execute(
                 """UPDATE previews SET status='exited', stopped_at=?,
                           detail='the command is no longer running',
@@ -774,7 +774,7 @@ def sweep() -> None:
     for row in rows:
         if _probe_owns(row):
             continue
-        if not _we_started(row):
+        if not we_started(row):
             _mark_exited(row["id"], None)
             if row["worktree"]:
                 _teardown(_git_dir_for(row["repo_id"]), Path(row["worktree"]))
@@ -1096,3 +1096,13 @@ def forward(row: sqlite3.Row, method: str, path: str, query: str,
         raise ProxyError(f"the preview did not answer: {exc}") from exc
     finally:
         conn.close()
+
+# Shared with deploy.py under their public names; the old spellings stay for
+# the one release it takes callers to move.
+_proc_start_time = proc_start_time
+_we_started = we_started
+_terminate = terminate_group
+_port_free = port_free
+_accepting = accepting
+_checkout = checkout_detached
+age = _age
