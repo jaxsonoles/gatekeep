@@ -963,6 +963,7 @@ a systemd unit, or a container.
 | `GATEKEEP_PREVIEW_MAX_SECONDS` | `14400` | hard lifetime cap |
 | `GATEKEEP_DEPLOY` | `0` | default for the Server switch that allows deployments at all |
 | `GATEKEEP_DEPLOY_DIR` | `$DATA_DIR/deploys` | where deployment checkouts are built |
+| `GATEKEEP_APP_DATA_DIR` | `$DATA_DIR/appdata` | one folder per repository, handed to its deployment as `APP_DATA_DIR`; never removed |
 | `GATEKEEP_DEPLOY_PORT_MIN` / `_MAX` | `8950` / `8999` | loopback ports handed to deployed apps |
 | `GATEKEEP_DEPLOY_TSPORT_MIN` / `_MAX` | `8443` / `8499` | HTTPS ports served on the tailnet, one per deployment |
 | `GATEKEEP_DEPLOY_MAX` | `5` | deployments the instance may keep running |

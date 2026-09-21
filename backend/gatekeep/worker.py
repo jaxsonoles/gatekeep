@@ -45,8 +45,8 @@ from collections import deque
 from pathlib import Path
 from typing import Any
 
-from . import (claudecode, config, gitcmd, homecopy, hostaccount, notify, pipeline,
-               prompts, relay, roles, transcript)
+from . import (apps, claudecode, config, gitcmd, homecopy, hostaccount, notify,
+               pipeline, prompts, relay, roles, transcript)
 from .auth import Actor, audit
 from .db import cursor, now, set_setting, setting
 from .hostaccount import AccountError, HostAccount
@@ -1752,7 +1752,7 @@ def _execute(run: sqlite3.Row) -> None:
             hand_back(run_id, run["card_id"], branch, again=not blocked and not saved)
             return
 
-        verify_cmd = (repo["verify_cmd"] or "").strip()
+        verify_cmd = apps.check_command(repo, (repo["verify_cmd"] or "").strip())
         if not sha and not (verify_cmd and _branch_carries_work(git_dir, repo, run, branch)):
             _finish(run_id, "succeeded",
                     summary or "Agent finished without changing any files.",
@@ -2002,9 +2002,10 @@ def _execute_task(run: sqlite3.Row) -> None:
             return
 
         verify_status, vcode = "", None
-        if sha and repo is not None and (repo["verify_cmd"] or "").strip():
-            verify_status, vcode = run_verify(run_id, workdir,
-                                              repo["verify_cmd"].strip(), away)
+        check = apps.check_command(repo, (repo["verify_cmd"] or "").strip()) \
+            if repo is not None else ""
+        if sha and check:
+            verify_status, vcode = run_verify(run_id, workdir, check, away)
 
         pull = None
         if sha and repo is not None:

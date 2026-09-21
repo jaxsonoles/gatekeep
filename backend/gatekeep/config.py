@@ -285,6 +285,10 @@ DEPLOY_ENABLED = os.environ.get("GATEKEEP_DEPLOY", "") not in ("", "0", "false",
 # PREVIEW_DIR, which the preview reaper sweeps for leftovers at every boot.
 DEPLOY_DIR = Path(os.environ.get("GATEKEEP_DEPLOY_DIR", DATA_DIR / "deploys")).resolve()
 
+# Where an app keeps what must outlive a redeploy, one folder per repository,
+# handed to it as APP_DATA_DIR. Never removed by gatekeep.
+APP_DATA_DIR = Path(os.environ.get("GATEKEEP_APP_DATA_DIR", DATA_DIR / "appdata")).resolve()
+
 # The app's own port, loopback only (PREVIEW_HOST). Disjoint from the preview
 # range so a `ss -ltn` still says which is which. Two per deployment during a
 # redeploy, while the new copy boots beside the old one.

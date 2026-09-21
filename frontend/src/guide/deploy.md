@@ -12,7 +12,7 @@ Then, on the repository page, tick **Deploy to tailnet**. It asks for your PIN, 
 
 A fresh detached checkout of the default branch, in a directory of its own. The setup command runs first, if one is set under **Agents**, then the start command, with `$PORT` and `$HOST` set exactly as Quick start sets them. The app must bind `$HOST`. One that ignores it and binds every interface is stopped, not served, and the reason says so, because such an app would be reachable on the LAN at its raw port with no TLS in front of it.
 
-The environment also carries `GATEKEEP_DEPLOY=1` and `GATEKEEP_DEPLOY_URL`, so an app that wants to know it is deployed, or where, can read them.
+The environment also carries `GATEKEEP_DEPLOY=1` and `GATEKEEP_DEPLOY_URL`, so an app that wants to know it is deployed, or where, can read them, and `APP_DATA_DIR`, a folder that outlasts every redeploy. The start command, and not the setup command, also gets the keys saved on the repository's **App** tab.
 
 ### When the branch moves
 
@@ -20,7 +20,9 @@ Every push to the default branch, and every merged pull request, redeploys. The 
 
 A commit that does not build or boot changes nothing. The last good commit keeps serving, and the **Preview** tab's Deployment panel shows what went wrong, with the command's output. gatekeep tries a commit three times, then waits for the branch to move. **Redeploy** on that panel builds and starts the current head again on the same address, whatever happened last time.
 
-Because the checkout is replaced at every push, anything the app writes inside it is gone after a redeploy. Keep state somewhere outside, such as a path under the home directory.
+Because the checkout is replaced at every push, anything the app writes inside it is gone after a redeploy. Keep state in the folder `APP_DATA_DIR` names: one per repository, kept across every redeploy, and never deleted by gatekeep, not even when the deployment is turned off.
+
+An app made with **New app** has a **Deploy** button on its **App** tab that merges the waiting pull request and turns this switch on in one step, with one PIN. See **Apps**.
 
 ### If it stops on its own
 

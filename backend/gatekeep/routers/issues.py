@@ -5,12 +5,12 @@ import sqlite3
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
-from .. import deploy, gitcmd
+from .. import gitcmd
 from ..access import (check_participate, check_read, check_write, create_pull_row, git_dir,
                       load_repo)
 from ..auth import Actor, audit, current_actor, optional_actor
 from ..db import get_db, now, retry_on_conflict
-from ..pipeline import ensure_card, file_issue, settle_pull
+from ..pipeline import ensure_card, file_issue, merge_pull_row, settle_pull
 
 router = APIRouter(prefix="/api/repos/{owner}/{name}", tags=["issues"])
 
@@ -348,14 +348,6 @@ def merge_pull(owner: str, name: str, number: int, body: MergeBody | None = None
             raise HTTPException(status_code=409,
                                 detail=f"branch no longer exists: {ref}") from e
 
-    # The merge commit is the person's, the way a merge from their own clone
-    # would be. An agent merging on a pulls:write token is attributed to the
-    # account that minted it, which is also who the audit row names.
-    who = conn.execute("SELECT username, display_name, email FROM users WHERE id=?",
-                       (actor.user_id,)).fetchone()
-    author = who["display_name"] or who["username"]
-    email = who["email"] or f"{who['username']}@gatekeep.local"
-
     # Rebase writes no commit of its own, so it takes no text. For the other
     # two, an edited title or message replaces the default pair as one.
     default = merge_message(gd, row, body.method)
@@ -367,7 +359,7 @@ def merge_pull(owner: str, name: str, number: int, body: MergeBody | None = None
     text = title + ("\n\n" + message if message else "") + "\n"
 
     try:
-        sha = gitcmd.merge_branch(gd, base, head, body.method, text, author, email)
+        sha = merge_pull_row(conn, repo, actor, row, body.method, text)
     except gitcmd.MergeConflict as e:
         raise HTTPException(
             status_code=409,
@@ -376,17 +368,6 @@ def merge_pull(owner: str, name: str, number: int, body: MergeBody | None = None
                     "conflicts": e.files}) from e
     except gitcmd.GitError as e:
         raise HTTPException(status_code=409, detail=str(e)) from e
-
-    ts = now()
-    conn.execute(
-        """UPDATE pulls SET state='merged', merged_at=?, updated_at=?,
-                            merge_method=?, merge_sha=? WHERE id=?""",
-        (ts, ts, body.method, sha, row["id"]))
-    conn.execute("UPDATE repos SET updated_at=? WHERE id=?", (ts, repo["id"]))
-    audit(conn, actor, "pull.merge", repo["id"],
-          f"#{number} {head} -> {base} ({body.method}) {sha[:12]}")
-    deploy.after_push(conn, repo, [f"refs/heads/{base}"])
-    settle_pull(conn, repo, actor, row, "merged")
     return {"merged": True, "sha": sha, "method": body.method}
 
 

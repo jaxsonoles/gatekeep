@@ -43,6 +43,7 @@ An agent can set any of these differently from its role, apart from what the rol
 | Plan | opus | $2.00 | docs | turning a specification into a file-by-file plan |
 | Implement | sonnet | $8.00 | code | writing the change and the tests that prove it |
 | Test | sonnet | $3.00 | code | adding or repairing tests |
+| App | sonnet | $2.00 | code | building a small web app from gatekeep's template, for **New app** |
 | Review | opus | $2.00 | nothing | reading the diff and giving the verdict that opens a pull request |
 | Docs | haiku | $1.00 | docs | bringing prose documentation in line with the code |
 | Planner | opus | $0.75 | nothing | the Plan tab's conversation partner |

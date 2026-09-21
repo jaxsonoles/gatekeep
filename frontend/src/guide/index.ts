@@ -2,6 +2,7 @@
 // order; the id is the anchor. Adding a feature means adding to a file here or
 // adding a file and a row (CLAUDE.md, "The guide").
 import start from './start.md?raw'
+import apps from './apps.md?raw'
 import loop from './loop.md?raw'
 import board from './board.md?raw'
 import agents from './agents.md?raw'
@@ -24,6 +25,7 @@ export type GuideSection = { id: string; title: string; body: string }
 
 export const GUIDE: GuideSection[] = [
   { id: 'start', title: 'Start here', body: start },
+  { id: 'apps', title: 'Apps', body: apps },
   { id: 'loop', title: 'The development loop', body: loop },
   { id: 'board', title: 'Issues and the board', body: board },
   { id: 'agents', title: 'Agents and tokens', body: agents },

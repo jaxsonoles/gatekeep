@@ -486,15 +486,22 @@ def start(repo: sqlite3.Row, ref: str, user_id: int, user_name: str,
             # type; sandboxed, that shell is inside bwrap and gatekeep's own argv is
             # a list. start_new_session so the whole tree can be signalled later
             # — killing the shell alone leaves the server holding the port.
+            env = preview_env(port, sandboxed=sandboxed)
+            if user_id == repo["owner_id"]:
+                # The owner trying their own app gets its secrets; nobody
+                # else's preview ever does (rule 30).
+                from . import apps
+                with cursor() as conn:
+                    env.update(apps.secret_env(conn, repo["id"]))
             if sandboxed:
                 proc = subprocess.Popen(
                     sandbox_argv(worktree) + ["/bin/sh", "-c", command],
-                    cwd=str(worktree), env=preview_env(port, sandboxed=True),
+                    cwd=str(worktree), env=env,
                     stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                     start_new_session=True)
             else:
                 proc = subprocess.Popen(
-                    command, cwd=str(worktree), env=preview_env(port), shell=True,
+                    command, cwd=str(worktree), env=env, shell=True,
                     stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                     start_new_session=True)
 

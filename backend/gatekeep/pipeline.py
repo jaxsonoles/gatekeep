@@ -833,6 +833,37 @@ def card_for_pull(conn: sqlite3.Connection, repo_id: int,
         (repo_id, pull_number)).fetchone()
 
 
+def merge_pull_row(conn: sqlite3.Connection, repo: sqlite3.Row, actor: Actor,
+                   pull: sqlite3.Row, method: str, text: str) -> str:
+    """Merge an open pull and record it: the pull, the audit row, the deployer
+    and the card. Shared by the Merge button and an app's Deploy, so the two
+    cannot drift. Raises gitcmd.MergeConflict or gitcmd.GitError; returns the
+    new tip."""
+    from . import deploy, gitcmd
+
+    # The merge commit is the person's, the way a merge from their own clone
+    # would be. An agent merging on a pulls:write token is attributed to the
+    # account that minted it, which is also who the audit row names.
+    who = conn.execute("SELECT username, display_name, email FROM users WHERE id=?",
+                       (actor.user_id,)).fetchone()
+    author = who["display_name"] or who["username"]
+    email = who["email"] or f"{who['username']}@gatekeep.local"
+    git_dir = gitcmd.repo_path(repo["owner_name"], repo["name"])
+    base, head = pull["base_branch"], pull["head_branch"]
+    sha = gitcmd.merge_branch(git_dir, base, head, method, text, author, email)
+    ts = now()
+    conn.execute(
+        """UPDATE pulls SET state='merged', merged_at=?, updated_at=?,
+                            merge_method=?, merge_sha=? WHERE id=?""",
+        (ts, ts, method, sha, pull["id"]))
+    conn.execute("UPDATE repos SET updated_at=? WHERE id=?", (ts, repo["id"]))
+    audit(conn, actor, "pull.merge", repo["id"],
+          f"#{pull['number']} {head} -> {base} ({method}) {sha[:12]}")
+    deploy.after_push(conn, repo, [f"refs/heads/{base}"])
+    settle_pull(conn, repo, actor, pull, "merged")
+    return sha
+
+
 def settle_pull(conn: sqlite3.Connection, repo: sqlite3.Row, actor: Actor,
                 pull: sqlite3.Row, state: str) -> None:
     """A person decided the pull. Merged: the card is done and its issue is
