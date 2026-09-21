@@ -235,6 +235,20 @@ class TestNeeds:
         assert needs == [{"name": "OPENWEATHER_API_KEY",
                           "description": "the OpenWeatherMap key", "set": False}]
 
+    def test_the_code_wins_over_the_plan(self, user, app_repo):
+        with cursor() as conn:
+            issue = conn.execute("SELECT id FROM issues WHERE repo_id=?",
+                                 (app_repo["id"],)).fetchone()
+            conn.execute(
+                "INSERT INTO issue_comments (issue_id, body, author_kind, author_name, "
+                "created_at) VALUES (?, ?, 'agent', 'App planner', '2026-01-01')",
+                (issue["id"], "## Spec\n\nPlan.\n\n## Needs\n\nOWM_KEY: the key\n"))
+        assert [n["name"] for n in user.get(f"{base(app_repo)}/app").json()["needs"]] \
+            == ["OWM_KEY"]
+        waiting_pull(user, app_repo, "passed")
+        assert [n["name"] for n in user.get(f"{base(app_repo)}/app").json()["needs"]] \
+            == ["OPENWEATHER_API_KEY"]
+
     def test_read_from_the_plan(self):
         plan = ("Plan.\n\n## Needs\n\n- `WEATHER_KEY`: the key\nSOME_URL: where\n\n"
                 "## Open questions\n\nNone.\n")

@@ -200,7 +200,10 @@ def needs(conn: sqlite3.Connection, repo: sqlite3.Row) -> list[dict[str, Any]]:
             continue
         for name, what in _config_needs(blob.get("content") or "").items():
             found.setdefault(name, what)
-    plan = conn.execute(
+    # The plan is only a forecast of what the code will read. Once the code
+    # says, it is the answer: a plan that named the key differently would
+    # otherwise ask forever for a key nothing reads.
+    plan = None if found else conn.execute(
         """SELECT c.body FROM issue_comments c JOIN issues i ON i.id = c.issue_id
            WHERE i.repo_id=? AND c.author_kind='agent' AND c.body LIKE '## Spec%'
            ORDER BY c.id DESC LIMIT 1""", (repo["id"],)).fetchone()
