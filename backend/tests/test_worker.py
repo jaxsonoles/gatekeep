@@ -103,6 +103,21 @@ class TestEnvironment:
             assert name not in env
         assert "PATH" in env
 
+    def test_runs_get_no_background_shells_and_a_capped_command(self, monkeypatch):
+        """Every run that timed out spent its clock polling a suite it had
+        started in the background (#35, #39, #62, #66)."""
+        monkeypatch.setattr(config, "RUN_BASH_SECONDS", 300)
+        env = worker.agent_env()
+        assert env["CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"] == "1"
+        assert env["BASH_MAX_TIMEOUT_MS"] == "300000"
+        assert env["BASH_DEFAULT_TIMEOUT_MS"] == "300000"
+
+    def test_a_stall_never_undercuts_a_permission_prompt(self, monkeypatch):
+        """A question waiting on a person is silent by design."""
+        monkeypatch.setattr(config, "RUN_STALL_SECONDS", 60)
+        monkeypatch.setattr(config, "PROMPT_SECONDS", 600)
+        assert worker.stall_seconds() > 600
+
     def test_the_rest_of_the_environment_survives(self, monkeypatch):
         monkeypatch.setenv("PATH_MARKER", "kept")
         assert worker.agent_env()["PATH_MARKER"] == "kept"
@@ -660,6 +675,27 @@ class TestTheWorkerCanAlwaysStop:
         detail = user.get(f"/api/runs/{run['id']}").json()["run"]
         assert detail["status"] == "failed"
         assert detail["exit_code"] == worker.EXIT_TIMEOUT
+
+    def test_a_run_that_goes_quiet_mid_work_is_stopped_as_stalled(
+            self, user, repo, agent, tmp_path, monkeypatch):
+        """Talking at first, then nothing: a command waiting on something that
+        never finishes. Stopped at the stall limit, well before the deadline,
+        with its own reason."""
+        self._stub(tmp_path, monkeypatch,
+                   "echo '{\"type\":\"system\",\"subtype\":\"init\"}'\n"
+                   "sleep 120\n", "stalling-agent")
+        monkeypatch.setattr(config, "RUN_TIMEOUT_SECONDS", 120)
+        monkeypatch.setattr(worker, "stall_seconds", lambda: 2)
+        run = self._run(user, repo, agent)
+        started = time.time()
+        worker.execute(worker.claim_next())
+
+        assert time.time() - started < 30
+        detail = user.get(f"/api/runs/{run['id']}").json()["run"]
+        assert detail["status"] == "failed"
+        assert detail["exit_code"] == worker.EXIT_STALLED
+        cause, _ = worker.diagnose(worker.EXIT_STALLED)
+        assert "printed nothing" in cause
 
     def test_the_whole_process_group_dies_not_just_the_shell(
             self, user, repo, agent, tmp_path, monkeypatch):

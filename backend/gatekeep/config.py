@@ -115,6 +115,16 @@ TRANSCRIPT_MAX_BYTES = int(os.environ.get("GATEKEEP_TRANSCRIPT_MAX_BYTES",
 AGENT_CLI = os.environ.get("GATEKEEP_AGENT_CLI", "claude")
 RUN_TIMEOUT_SECONDS = int(os.environ.get("GATEKEEP_RUN_TIMEOUT", "1800"))
 
+# The longest one shell command in a run may take, and a run with no shells in
+# the background. Runs that timed out spent their clock starting the whole
+# suite in the background and polling it; the check gatekeep runs afterwards
+# is the full suite, so a run needs neither.
+RUN_BASH_SECONDS = int(os.environ.get("GATEKEEP_RUN_BASH_SECONDS", "300"))
+
+# A run that has printed nothing for this long is stuck, not working. Never
+# shorter than a permission prompt's wait, which is silent by design.
+RUN_STALL_SECONDS = int(os.environ.get("GATEKEEP_RUN_STALL_SECONDS", "600"))
+
 # How long a repo's own verify command gets before it is killed. Shorter than the
 # run timeout: a check that has not answered in ten minutes is not going to.
 VERIFY_TIMEOUT_SECONDS = int(os.environ.get("GATEKEEP_VERIFY_TIMEOUT", "600"))

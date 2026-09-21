@@ -942,6 +942,8 @@ a systemd unit, or a container.
 | `GATEKEEP_PERMISSION_MODE` | `acceptEdits` | passed to the CLI |
 | `GATEKEEP_RUN_MAX_BUDGET` | `5.0` | USD ceiling for a run whose role sets none |
 | `GATEKEEP_RUN_TIMEOUT` | `1800` | seconds before a run is killed |
+| `GATEKEEP_RUN_BASH_SECONDS` | `300` | longest one shell command in a run may take; runs get no background shells |
+| `GATEKEEP_RUN_STALL_SECONDS` | `600` | a run silent this long is stopped (never less than a prompt's wait) |
 | `GATEKEEP_WORK_DIR` | `$DATA_DIR/work` | where run checkouts are built |
 | `GATEKEEP_PREVIEW_DIR` | `$DATA_DIR/previews` | where preview checkouts are built |
 | `GATEKEEP_CHAT_DIR` | `$DATA_DIR/chat` | where an Ask checkout is built |

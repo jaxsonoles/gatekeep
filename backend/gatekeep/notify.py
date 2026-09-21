@@ -295,6 +295,8 @@ def _outcome(run: sqlite3.Row) -> str:
         return "timed out"
     if code == worker.EXIT_TURNS:
         return "stopped at the turn budget"
+    if code == worker.EXIT_STALLED:
+        return "went silent"
     if code is None:
         return "could not start"
     return f"agent exited with code {code}"

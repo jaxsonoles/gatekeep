@@ -186,6 +186,10 @@ def diagnose(exit_code: int | None, verify_status: str = "",
     if subtype == "error_max_turns" or exit_code == EXIT_TURNS:
         return (_sentence("The agent hit its turn budget before it finished"),
                 _sentence("Raise the role's turn budget or split the card"))
+    if exit_code == EXIT_STALLED:
+        return (_sentence(f"The agent printed nothing for {stall_seconds()}s, so it was stopped"),
+                _sentence("Read the last command in the log; it likely waited on something "
+                          "that never finished"))
     if exit_code == EXIT_TIMEOUT:
         return (_sentence("The agent ran out of time before it finished"),
                 _sentence("Raise the role's time limit or split the card; the branch is kept"))
@@ -476,6 +480,19 @@ def git_identity() -> dict[str, str]:
             "GIT_COMMITTER_EMAIL": config.AGENT_GIT_EMAIL}
 
 
+def cli_limits() -> dict[str, str]:
+    """The CLI's own shell limits: no background shells, and a cap on one
+    command, so a run cannot spend its clock polling a suite it started."""
+    ms = str(config.RUN_BASH_SECONDS * 1000)
+    return {"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1",
+            "BASH_DEFAULT_TIMEOUT_MS": ms,
+            "BASH_MAX_TIMEOUT_MS": ms}
+
+
+def stall_seconds() -> int:
+    return max(config.RUN_STALL_SECONDS, config.PROMPT_SECONDS + 60)
+
+
 def agent_env() -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if k not in BANNED_ENV}
     # Where Anthropic's installer puts the CLI. A service manager's PATH rarely
@@ -485,6 +502,7 @@ def agent_env() -> dict[str, str]:
     if local_bin not in path.split(":"):
         env["PATH"] = f"{path}:{local_bin}"
     env.update(git_identity())
+    env.update(cli_limits())
     return env
 
 
@@ -718,6 +736,7 @@ def _pump(stream, sink, on_close=None) -> None:
 # distinct so the board can say which one happened.
 EXIT_TIMEOUT = 124
 EXIT_TURNS = 125
+EXIT_STALLED = 126
 EXIT_CANCELLED = 130
 
 _IDLE = object()          # the queue had nothing this tick, which is not EOF
@@ -773,7 +792,8 @@ def run_cli(run_id: int, worktree: Path, task: str, policy: dict[str, Any],
             # The account's supervisor holds its own deadline a little past ours,
             # so a gatekeep that dies mid-run still leaves nothing running.
             proc = hostaccount.popen(account, cmd, cwd=str(worktree),
-                                     timeout=timeout + 60, extra_env=git_identity())
+                                     timeout=timeout + 60,
+                                     extra_env={**git_identity(), **cli_limits()})
     except OSError as exc:
         log_event(run_id, "error", f"could not start {config.AGENT_CLI}: {exc}")
         return 1, str(exc), {}
@@ -791,6 +811,8 @@ def run_cli(run_id: int, worktree: Path, task: str, policy: dict[str, Any],
     turns = 0
     budget = policy.get("max_turns") or 0
     deadline = time.time() + timeout
+    stall = stall_seconds()
+    heard_at = time.time()
     checked_at = 0.0
     kept = transcript.Writer(run_id)
 
@@ -808,6 +830,7 @@ def run_cli(run_id: int, worktree: Path, task: str, policy: dict[str, Any],
             if line is None:
                 break                             # stdout closed: the CLI is done
             if line is not _IDLE:
+                heard_at = time.time()
                 line = line.strip()
                 if line:
                     kept.write(line)
@@ -838,6 +861,8 @@ def run_cli(run_id: int, worktree: Path, task: str, policy: dict[str, Any],
             # and a silent one is still checked twice a second.
             if time.time() > deadline:
                 return stop(EXIT_TIMEOUT, f"timed out after {timeout}s")
+            if time.time() - heard_at > stall:
+                return stop(EXIT_STALLED, f"stopped: nothing printed for {stall}s")
             if time.time() - checked_at > 2:
                 checked_at = time.time()
                 if run_status(run_id) in TERMINAL:
@@ -1675,11 +1700,12 @@ def _execute(run: sqlite3.Row) -> None:
         # From here every failure is one the next pass can act on, so the
         # report goes on the issue first and the card is handed back after:
         # a retried run reads the issue, and a person reads the same thing.
-        if code in (EXIT_TIMEOUT, EXIT_TURNS):
+        if code in (EXIT_TIMEOUT, EXIT_TURNS, EXIT_STALLED):
             note = summary or f"agent stopped (exit {code})"
             _finish(run_id, "failed", note, code, "skipped", stats=stats, tell=False)
             report_failure(run_id, run["card_id"],
                            "The agent hit its time limit." if code == EXIT_TIMEOUT
+                           else "The agent went silent and was stopped." if code == EXIT_STALLED
                            else "The agent hit its turn budget.")
             hand_back(run_id, run["card_id"], branch, again=True)
             return
@@ -1946,10 +1972,11 @@ def _execute_task(run: sqlite3.Row) -> None:
             return
         if code != 0:
             note = ("The automation hit its time limit." if code == EXIT_TIMEOUT
+                    else "The automation went silent and was stopped." if code == EXIT_STALLED
                     else "The automation hit its turn budget." if code == EXIT_TURNS
                     else f"The agent exited with code {code} before finishing.")
             _finish(run_id, "failed", answer or f"agent exited with code {code}", code,
-                    "skipped" if code in (EXIT_TIMEOUT, EXIT_TURNS) else "",
+                    "skipped" if code in (EXIT_TIMEOUT, EXIT_TURNS, EXIT_STALLED) else "",
                     stats=stats, cause=note,
                     fix="Read the log below; the automation runs again on its next trigger.")
             return
