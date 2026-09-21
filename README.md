@@ -942,6 +942,8 @@ a systemd unit, or a container.
 | `GATEKEEP_PERMISSION_MODE` | `acceptEdits` | passed to the CLI |
 | `GATEKEEP_RUN_MAX_BUDGET` | `5.0` | USD ceiling for a run whose role sets none |
 | `GATEKEEP_RUN_TIMEOUT` | `1800` | seconds before a run is killed |
+| `GATEKEEP_RUN_BASH_SECONDS` | `300` | longest one shell command in a run may take; runs get no background shells |
+| `GATEKEEP_RUN_STALL_SECONDS` | `600` | a run silent this long is stopped (never less than a prompt's wait) |
 | `GATEKEEP_WORK_DIR` | `$DATA_DIR/work` | where run checkouts are built |
 | `GATEKEEP_PREVIEW_DIR` | `$DATA_DIR/previews` | where preview checkouts are built |
 | `GATEKEEP_CHAT_DIR` | `$DATA_DIR/chat` | where an Ask checkout is built |
@@ -961,6 +963,7 @@ a systemd unit, or a container.
 | `GATEKEEP_PREVIEW_MAX_SECONDS` | `14400` | hard lifetime cap |
 | `GATEKEEP_DEPLOY` | `0` | default for the Server switch that allows deployments at all |
 | `GATEKEEP_DEPLOY_DIR` | `$DATA_DIR/deploys` | where deployment checkouts are built |
+| `GATEKEEP_APP_DATA_DIR` | `$DATA_DIR/appdata` | one folder per repository, handed to its deployment as `APP_DATA_DIR`; never removed |
 | `GATEKEEP_DEPLOY_PORT_MIN` / `_MAX` | `8950` / `8999` | loopback ports handed to deployed apps |
 | `GATEKEEP_DEPLOY_TSPORT_MIN` / `_MAX` | `8443` / `8499` | HTTPS ports served on the tailnet, one per deployment |
 | `GATEKEEP_DEPLOY_MAX` | `5` | deployments the instance may keep running |

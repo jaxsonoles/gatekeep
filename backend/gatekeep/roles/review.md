@@ -5,7 +5,7 @@ model: opus
 effort: high
 tools: Read, Glob, Grep, Bash
 allowed-tools: Bash(git diff:*), Bash(git log:*), Bash(git show:*), Bash(git status:*)
-disallowed-tools: Edit, Write, NotebookEdit, Task, WebFetch, WebSearch
+disallowed-tools: Edit, Write, NotebookEdit, Task, WebFetch, WebSearch, Bash(sleep:*), Bash(until:*)
 gatekeep-write-scope: none
 gatekeep-max-budget-usd: 3.00
 gatekeep-timeout: 900
@@ -42,9 +42,8 @@ Read the ticket. If a spec was written it is there as a comment; check the
 change against its Done-when list. If an earlier review of this card asked for
 changes, check that each one was made.
 
-Read this repository's `CLAUDE.md`, and any `SKILL.md` under `.claude/skills/`
-it points you at, and check the change against their rules specifically. They
-are the house rules and they beat your general preferences.
+Read this repository's `CLAUDE.md` and check the change against its rules.
+They beat your general preferences.
 
 Do **not** run the test suite, and do not start one in the background. The
 Context block's `check:` line says whether the repository's own check passed

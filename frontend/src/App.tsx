@@ -36,6 +36,7 @@ import { CommitsPage } from './pages/repo/Commits'
 import { CommitPage } from './pages/repo/Commit'
 import { BranchesPage } from './pages/repo/Branches'
 import { PreviewPage } from './pages/repo/Preview'
+import { AppPage } from './pages/repo/App'
 import { IssuesPage } from './pages/repo/Issues'
 import { IssueDetailPage } from './pages/repo/IssueDetail'
 import { NewIssuePage } from './pages/repo/NewIssue'
@@ -147,6 +148,7 @@ export function App() {
         <Route path="commit/:sha" element={<CommitPage />} />
         <Route path="branches" element={<BranchesPage />} />
         <Route path="preview" element={<PreviewPage />} />
+        <Route path="app" element={<AppPage />} />
         <Route path="board" element={<BoardPage />} />
         <Route path="ask" element={<AskPage />} />
         <Route path="plan" element={<PlanPage />} />

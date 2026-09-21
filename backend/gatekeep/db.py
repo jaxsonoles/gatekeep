@@ -95,6 +95,9 @@ CREATE TABLE IF NOT EXISTS repos (
     -- stage roles' instructions to every account here.
     setup_published INTEGER NOT NULL DEFAULT 0,
     setup_topics    TEXT NOT NULL DEFAULT '',
+    -- Made by New app: started from gatekeep's web app template, with
+    -- gatekeep's own start and check commands. What the app page keys off.
+    is_app          INTEGER NOT NULL DEFAULT 0,
     created_at     TEXT NOT NULL,
     updated_at     TEXT NOT NULL,
     UNIQUE (owner_id, name)
@@ -490,6 +493,17 @@ CREATE TABLE IF NOT EXISTS deployments (
 );
 CREATE INDEX IF NOT EXISTS idx_deployments_enabled ON deployments(enabled);
 
+-- An app's secrets, set by its owner and handed to its preview and its
+-- deployment as environment variables. Write-only through the API: a read
+-- returns the names. Never given to an agent run, a setup or a check.
+CREATE TABLE IF NOT EXISTS app_env (
+    repo_id    INTEGER NOT NULL REFERENCES repos(id) ON DELETE CASCADE,
+    name       TEXT NOT NULL,
+    value      TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (repo_id, name)
+);
+
 -- ---- conversations ---------------------------------------------------------
 -- Asking about a repository rather than handing it work. A run is one shot with
 -- a branch to show for it; a conversation is a back-and-forth that produces
@@ -854,6 +868,7 @@ MIGRATIONS: tuple[tuple[str, str, str], ...] = (
     ("agent_roles", "include_hook_events", "INTEGER NOT NULL DEFAULT 0"),
     ("agent_roles", "no_session_persistence", "INTEGER NOT NULL DEFAULT 0"),
     ("agents", "options", "TEXT NOT NULL DEFAULT ''"),
+    ("repos", "is_app", "INTEGER NOT NULL DEFAULT 0"),
 )
 
 # Indexes over migrated columns. They cannot live in SCHEMA, which runs before

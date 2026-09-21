@@ -273,6 +273,8 @@ export interface Repo {
   id: number; name: string; owner: string; full_name: string
   description: string; default_branch: string
   is_private: boolean; agent_write: boolean; agent_approval: boolean
+  /** Made by New app, from gatekeep's template. Draws the App tab. */
+  is_app: boolean
   /** Answers an obviously-safe tool call without a person; unsafe still asks. */
   auto_approve: boolean
   /** Answers every tool call without a person. Wider than auto_approve, which
@@ -668,6 +670,21 @@ export interface PreviewSuggestions {
  *  serving: a push that did not boot leaves the last good commit up and says
  *  so in `detail` while the status stays 'running'. */
 export type DeployStatus = 'off' | 'starting' | 'running' | 'failed'
+
+/** The App tab: what the app asks for, what is waiting, and whether it is live.
+ *  Secrets come back as names and set-or-not, never as values. */
+export interface AppState {
+  is_app: boolean
+  needs: { name: string; description: string; set: boolean; unused?: boolean }[]
+  /** The newest open pull, and its Build's check. */
+  pull: { number: number; title: string; head_branch: string; check: string | null } | null
+  card: { number: number; stage: string; column_role: string; run_status: string | null;
+          run_id: number | null } | null
+  deploy: Deploy
+  /** Why Deploy would be refused right now; null when it can go. */
+  refusal: string | null
+  merged?: number | null
+}
 
 export interface Deploy {
   enabled: boolean

@@ -29,7 +29,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from . import config, gitcmd, preview, tailnet
+from . import apps, config, gitcmd, preview, tailnet
 from .auth import Actor, audit
 from .db import cursor, now, set_setting, setting
 
@@ -544,6 +544,10 @@ def _deploy(row: sqlite3.Row, repo: sqlite3.Row, git_dir: Path, head: str,
             give_up("this repository has no start command")
             return
         log.write(f"$ {command}\n".encode())
+        # The app's secrets and data folder reach the start command only, never
+        # the setup before it (rule 30).
+        with cursor() as conn:
+            env = {**env, **apps.deploy_env(conn, repo)}
         try:
             proc = subprocess.Popen(
                 command, cwd=str(worktree), env=env, shell=True, stdout=log,

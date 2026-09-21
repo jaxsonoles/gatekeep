@@ -42,7 +42,7 @@ export function TopBar() {
           <span className="lamp" />worker {worker ? 'on' : 'off'}
         </span>
       )}
-      <Link to="/new" className="btn" title="New repository">
+      <Link to="/new" className="btn" title="New app or repository">
         <Icon name="plus" size={16} /> New
       </Link>
       {user && (

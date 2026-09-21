@@ -78,6 +78,9 @@ export function RepoLayout() {
   // Branches is not among them: it is reached from the count in the head, which
   // is what lets the whole row fit the grid.
   const tabs: Tab[] = [
+    ...(mine && data.is_app
+      ? [{ slug: 'app', icon: 'globe', label: 'App', to: `${base}/app` }]
+      : []),
     ...(mine || data.can_quick_start
       ? [{ slug: 'preview', icon: 'preview', label: mine ? 'Preview' : 'Quick start',
            to: withRef(`${base}/preview`) }]
