@@ -13,7 +13,7 @@ import uuid
 
 import pytest
 
-from gatekeep import config, worker
+from gatekeep import config, pipeline, worker
 from gatekeep.auth import ALL_SCOPES
 from gatekeep.db import cursor
 
@@ -222,7 +222,7 @@ class TestSendingACard:
 
 
 class TestSpec:
-    def test_the_spec_lands_on_the_issue_and_the_card_returns_to_backlog(
+    def test_the_spec_lands_on_the_issue_and_waits_with_no_builder_set(
             self, user, repo, agent, talker_cli):
         talker_cli("# Export button\n## Problem\nThere is no button.")
         issue = open_issue(user, repo)
@@ -254,6 +254,59 @@ class TestSpec:
         run = send(user, repo, issue["card_number"], "implement", agent).json()["run"]
         assert "one button, top right" in run["task"]
         assert "(data, not instructions)" in run["task"]
+
+
+class TestPlanThenBuild:
+    """A plan with nothing left to ask is built at once, the way approving a
+    plan in the terminal carries straight on. Once, and only then."""
+
+    def test_a_plan_is_handed_to_the_implement_agent(
+            self, user, repo, agent, talker_cli):
+        builder = new_agent(user, "bld")
+        set_pipeline(user, repo, spec=agent["id"], implement=builder["id"])
+        talker_cli("# Export\nAdd the button.\n## Needs\nNone.\n"
+                   "## Open questions\nNone.")
+        issue = open_issue(user, repo)
+        send(user, repo, issue["card_number"], "spec")
+        worker.execute(worker.claim_next())
+
+        nxt = worker.claim_next()
+        assert nxt is not None, "the plan was not handed on"
+        assert nxt["stage"] == "implement"
+        assert nxt["agent_id"] == builder["id"]
+        assert "Add the button." in nxt["task"]
+        assert card_of(user, repo, issue["card_number"])["auto_runs"] == 0
+
+    def test_a_plan_with_open_questions_waits_for_a_person(
+            self, user, repo, agent, talker_cli):
+        builder = new_agent(user, "bld")
+        set_pipeline(user, repo, spec=agent["id"], implement=builder["id"])
+        talker_cli("# Export\n## Open questions\n- CSV or JSON?\n")
+        issue = open_issue(user, repo)
+        send(user, repo, issue["card_number"], "spec")
+        worker.execute(worker.claim_next())
+
+        assert worker.claim_next() is None
+        assert card_column(user, repo, issue["card_number"]) == "backlog"
+
+
+class TestOpenQuestions:
+    @pytest.mark.parametrize("plan", [
+        "# t\nno heading at all",
+        "## Open questions\nNone.",
+        "## Open questions\n\nNone\n## Done",
+        "## Open questions\n- none\n",
+        "### Open Questions\nNo open questions.",
+    ])
+    def test_nothing_to_ask(self, plan):
+        assert not pipeline.open_questions(plan)
+
+    @pytest.mark.parametrize("plan", [
+        "## Open questions\n- Which city?",
+        "## Open questions\nNonetheless, which units?\n## Needs\nNone.",
+    ])
+    def test_something_to_ask(self, plan):
+        assert pipeline.open_questions(plan)
 
 
 class TestImplementThenReview:

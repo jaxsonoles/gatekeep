@@ -10,7 +10,7 @@ The repository's **Agents** tab, **Verify command**. Without it, Review means "t
 
 ### Spec first when you cannot describe done
 
-**Write a spec** costs about a dollar and posts a plan on the issue before any code is written. Read it, correct it, then **Implement**. For a one-liner, skip it.
+**Plan** costs under a dollar and posts a plan on the issue before any code is written, then the build starts on it. If you want to read the plan before anything is built, leave the board's implement agent unset and press **Build** yourself. For a one-liner, skip the plan and press **Build**.
 
 ### Name a review agent
 

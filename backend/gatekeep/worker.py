@@ -1179,9 +1179,9 @@ def _branch_carries_work(git_dir: Path, repo: sqlite3.Row, run: sqlite3.Row,
 def advance_card(run_id: int, card_id: int | None, branch: str) -> None:
     """Land a successful run's card by the stage it was sent to.
 
-    spec       -> the spec is posted on the issue; the card returns to Backlog
-                  for the person to send on. Nothing was committed and no pull
-                  is opened: a plan is not a code change.
+    spec       -> the plan is posted on the issue and handed to the implement
+                  agent, as gatekeep, once. A plan with open questions, or a
+                  board with no implement agent, waits in Backlog instead.
     implement  -> handed to the review agent when the board names one, as
                   gatekeep, once. With no reviewer the pull opens now.
     review     -> the verdict is posted on the issue. An explicit approve opens
@@ -1210,9 +1210,29 @@ def advance_card(run_id: int, card_id: int | None, branch: str) -> None:
         if stage == "spec":
             posted = pipeline.report_to_issue(conn, repo, card, finished,
                                               "## Spec")
-            pipeline.land(conn, card_id, "backlog", branch)
-            note = ("spec posted on the issue" if posted
-                    else "spec finished — no linked issue to post it on")
+            why = ""
+            if not posted:
+                why = "no linked issue to post it on"
+            elif pipeline.open_questions(finished["summary"] or ""):
+                why = "the plan has open questions — waiting for you"
+            else:
+                # The plan is the brief, so building it is gatekeep's one free
+                # hop, as review is after an implement: once per plan, and a
+                # spec is never retried, so nothing here can loop.
+                try:
+                    handed, _ = pipeline.auto_dispatch(conn, repo, board, card,
+                                                       "implement", branch,
+                                                       counted=False)
+                except pipeline.BudgetExceeded:
+                    why = "the monthly budget is spent — waiting for you"
+                else:
+                    if handed is None:
+                        why = "no implement agent set under Pipeline — waiting for you"
+            if handed is None:
+                pipeline.land(conn, card_id, "backlog", branch)
+            note = ("plan posted — building it" if handed is not None
+                    else f"plan posted — {why}" if posted
+                    else f"plan finished — {why}")
         elif stage == "implement":
             git_dir = gitcmd.repo_path(repo["owner_name"], repo["name"])
             stalled = False

@@ -57,7 +57,7 @@ Also under a repository's **Agents** tab, **Auto-approve safe commands** answers
 
 ### Auto mode
 
-**Auto mode**, beside it on the same tab, is wider still: it answers every tool prompt a run makes, not just the safe ones, so pressing **Implement** is the only thing you do before reading the pull request. Turn it on only for a repository you already trust — see [Runs and the worker](#runs) for what it gives up and how a settled call reads afterwards.
+**Auto mode**, beside it on the same tab, is wider still: it answers every tool prompt a run makes, not just the safe ones, so pressing **Build** is the only thing you do before reading the pull request. Turn it on only for a repository you already trust — see [Runs and the worker](#runs) for what it gives up and how a settled call reads afterwards.
 
 ### Loop until it lands
 

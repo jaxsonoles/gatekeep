@@ -74,8 +74,8 @@ export function PipelineBadges({ card, repo }: { card: PipelineCard; repo: strin
 }
 
 const STAGE_HINT: Record<string, string> = {
-  spec: 'Reads the code and posts a specification on the issue. Nothing is committed. Good for anything bigger than a one-liner.',
-  implement: 'Writes the change and its tests on a branch, then hands it to the reviewer. Approved work arrives as a pull request.',
+  spec: 'Reads the code and posts a plan on the issue, then the implement agent builds it. A plan with open questions waits for you.',
+  implement: 'Builds the change and its tests on a branch, then hands it to the reviewer, or opens the pull request if there is none.',
   review: 'Reviews the branch again and posts the verdict on the issue.',
 }
 
@@ -119,7 +119,7 @@ export function StageButtons({ repo, board, agents, card, onDone, onError }: {
             disabled={inFlight || !!busy} title={STAGE_HINT[stage]}
             onClick={() => press(stage)}>
             {busy === stage ? <Spinner /> : <Icon name="run" size={12} />}
-            {' '}{stage === 'spec' ? 'Write a spec' : stage === 'implement' ? 'Implement' : 'Review again'}
+            {' '}{stage === 'spec' ? 'Plan' : stage === 'implement' ? 'Build' : 'Review again'}
           </button>
         ))}
         {inFlight && <span className="tiny muted">a run is in flight</span>}
@@ -179,7 +179,7 @@ export function PipelineSettings({ repo, board, agents, onDone }: {
     <div className="pipeline-settings">
       {error && <div className="alert error tiny">{error}</div>}
       <div className="pipeline-flow tiny muted">
-        issue → <b>spec</b> (optional) → <b>implement</b> → <b>review</b> → pull request → you
+        issue → <b>spec</b> (Plan, optional, builds on its own) → <b>implement</b> (Build) → <b>review</b> → pull request → you
       </div>
       <div className="row wrap" style={{ gap: 10, alignItems: 'flex-end' }}>
         {STAGES.map((stage) => (

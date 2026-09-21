@@ -8,6 +8,7 @@ be the wrong way round.
 from __future__ import annotations
 
 import json
+import re
 import secrets
 import sqlite3
 from typing import Any
@@ -676,6 +677,23 @@ def reviewed_tip(conn: sqlite3.Connection, card_id: int) -> str:
            WHERE card_id=? AND stage='review' AND status='succeeded'
            ORDER BY id DESC LIMIT 1""", (card_id,)).fetchone()
     return (row["head_sha"] or "") if row is not None else ""
+
+
+_QUESTIONS = re.compile(r"^#{1,4}\s*open questions\s*$", re.I | re.M)
+_NONE = re.compile(r"^\W*(none|no open questions|n/?a)\b", re.I)
+
+
+def open_questions(plan: str) -> bool:
+    """Whether a plan asks something a person must answer before it is
+    built. Only an explicit section with something other than "None" in it
+    counts: a plan without the heading has nothing to wait on."""
+    m = _QUESTIONS.search(plan)
+    if not m:
+        return False
+    rest = plan[m.end():]
+    nxt = re.search(r"^#{1,4}\s", rest, re.M)
+    body = (rest[:nxt.start()] if nxt else rest).strip()
+    return bool(body) and not _NONE.match(body)
 
 
 def review_verdict(summary: str) -> str | None:

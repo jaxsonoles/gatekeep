@@ -10,17 +10,19 @@ Everything you write in an issue reaches the agent as data, inside a fence, labe
 
 On the issue's page there is a pipeline panel with the stage buttons.
 
-- **Write a spec** has an agent read the code and post a specification on the issue. Nothing is committed. Use it for anything bigger than a one-liner, or anything you cannot yet describe precisely yourself.
-- **Implement** has an agent write the change and its tests on a branch, then hands the branch to the reviewer.
+- **Plan** runs the spec stage: an agent reads the code and posts a plan on the issue. Nothing is committed. When the plan lands, the implement stage starts on it by itself. Use it for anything bigger than a one-liner.
+- **Build** runs the implement stage: an agent writes the change and its tests on a branch, then hands the branch to the reviewer. Press it directly to skip the plan.
 - **Review again** re-reviews the branch a card already has and posts a fresh verdict.
 
 Pressing a button moves the card to Ready. Ready means queued. When the worker claims it, the card moves to In progress and a run opens. You can follow the run live from the card, the issue, or the Runs tab.
 
 If the board has no agent set for that stage, the button asks you to pick one for this run. Set them once under **Pipeline** on the board and it stops asking.
 
-### 3. A spec comes back
+### 3. A plan comes back, and is built
 
-The spec agent posts its specification as a comment on the issue, and the card returns to Backlog. Read it. If it is wrong, edit the issue or reply in a comment, then press **Write a spec** again or go on to **Implement**. The implement agent reads the issue and every comment on it, so the spec is its brief.
+The spec agent posts its plan as a comment on the issue, under **## Spec**. If the board names an implement agent, gatekeep starts the build straight away, once, and the plan is its brief. This is the same step as approving a plan in Claude Code and letting it carry on.
+
+The plan ends with **Open questions**. If anything is listed there, the card waits in Backlog instead of being built. Answer in a comment or edit the issue, then press **Build**, or press **Plan** again for a new plan. The card also waits when the board has no implement agent set.
 
 ### 4. An implement run lands, and gets reviewed
 
@@ -43,7 +45,7 @@ The reviewer is told what the repository's check said about the branch and is as
 
 ### 5. Changes were requested
 
-Read the reviewer's findings on the issue. Press **Implement** again and the next run reads them and works on the same branch. Or fix it yourself: clone the branch, push, and press **Review again**.
+Read the reviewer's findings on the issue. Press **Build** again and the next run reads them and works on the same branch. Or fix it yourself: clone the branch, push, and press **Review again**.
 
 With **Loop until it lands** on under the repository's **Agents** tab, you do not press anything: gatekeep opens the next implement run itself, the run reads the findings, and the branch goes back to the reviewer when it lands. The same happens when a run fails: a run that timed out, ran out of budget, exited badly or failed the repository's check runs again, starting from the reason on the issue. The card's run log says which automatic pass it is on.
 

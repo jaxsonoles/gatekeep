@@ -110,8 +110,9 @@ export function IssueDetailPage() {
                 ) : null}
                 {card && card.stage === 'spec' && card.run_status === 'succeeded' && (
                   <p className="hint tiny" style={{ marginTop: 8 }}>
-                    The spec is below. Read it, edit the issue if it is wrong, then
-                    press Implement.
+                    The plan is below and waits for you: it has open questions, or
+                    no implement agent is set. Answer in a comment or edit the
+                    issue, then press Build.
                   </p>
                 )}
                 {card && card.stage === 'review' && card.run_status === 'succeeded'
