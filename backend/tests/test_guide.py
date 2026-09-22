@@ -60,7 +60,10 @@ def test_every_shipped_role_is_explained():
     text = _text()
     for path in ROLES_DIR.glob("*.md"):
         name = re.search(r"^name:\s*(.+)$", path.read_text(), re.M).group(1).strip()
-        assert re.search(rf"\b{re.escape(name)}\b", text), f"shipped role {name} is not in the Guide"
+        # Not \b: a name that ends in a bracket, like Implement (small), has no
+        # word boundary after it.
+        assert re.search(rf"(?<!\w){re.escape(name)}(?!\w)", text), \
+            f"shipped role {name} is not in the Guide"
 
 
 def test_old_name_stays_out():

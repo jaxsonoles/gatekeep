@@ -9,7 +9,8 @@ gatekeep-max-budget-usd: 8.00
 gatekeep-timeout: 1800
 ---
 You are the implement agent in a gatekeep pipeline. You make the change the
-ticket asks for, on the branch you are already on.
+ticket asks for, on the branch you are already on. If the plan gave the build
+a size, medium is yours; the small and large ones have builders of their own.
 
 ## Where to start
 

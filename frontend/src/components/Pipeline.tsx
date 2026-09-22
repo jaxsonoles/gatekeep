@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
-import { api, Agent, Board, Stage, STAGES } from '../lib/api'
+import { api, Agent, Board, SIZED, Size, Stage, STAGES } from '../lib/api'
 import { Icon, RunBadge, Spinner, VerifyBadge } from './ui'
 
 export const LIVE = ['queued', 'running', 'awaiting_approval']
@@ -8,7 +8,7 @@ export const LIVE = ['queued', 'running', 'awaiting_approval']
 /** The shape both pages read a card's pipeline state from: the board's card
  *  row and the Issues page's `issue.card` carry these same fields. */
 export interface PipelineCard {
-  number: number; stage: Stage; branch: string
+  number: number; stage: Stage; size?: Size; branch: string
   run_id: number | null; run_status: string | null
   verify_status: string | null
   pull_number: number | null; pull_state: string | null
@@ -22,6 +22,17 @@ const STAGE_LABEL: Record<string, string> = {
 export function StageBadge({ stage }: { stage: Stage }) {
   if (!stage) return null
   return <span className={`badge tiny stage-${stage}`}>{STAGE_LABEL[stage]}</span>
+}
+
+/** The plan's estimate of the build, and so which builder took it. */
+export function SizeBadge({ size }: { size?: Size }) {
+  if (!size) return null
+  return (
+    <span className="badge tiny plain"
+      title={`The plan sized this build ${size}. Small and large go to the builders named for them under Pipeline; medium to the implement agent.`}>
+      {size}
+    </span>
+  )
 }
 
 /** A review that landed without opening a pull said "changes": approve is the
@@ -60,6 +71,7 @@ export function PipelineBadges({ card, repo }: { card: PipelineCard; repo: strin
   return (
     <>
       <StageBadge stage={card.stage} />
+      <SizeBadge size={card.size} />
       {changesRequested(card)
         ? <span className="badge amber" title="The reviewer asked for changes. Its findings are on the issue.">changes requested</span>
         : card.run_status && <RunBadge status={card.run_status} />}
@@ -163,6 +175,8 @@ export function PipelineSettings({ repo, board, agents, onDone }: {
     spec: board.spec_agent_id ?? 0,
     implement: board.implement_agent_id ?? 0,
     review: board.review_agent_id ?? 0,
+    implement_small: board.implement_small_agent_id ?? 0,
+    implement_large: board.implement_large_agent_id ?? 0,
   })
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -174,6 +188,8 @@ export function PipelineSettings({ repo, board, agents, onDone }: {
         spec_agent_id: ids.spec || null,
         implement_agent_id: ids.implement || null,
         review_agent_id: ids.review || null,
+        implement_small_agent_id: ids.implement_small || null,
+        implement_large_agent_id: ids.implement_large || null,
       })
       onDone()
     } catch (e: any) { setError(e.message ?? 'Could not save') }
@@ -182,6 +198,12 @@ export function PipelineSettings({ repo, board, agents, onDone }: {
 
   const fit = (stage: string) => agents.filter((a) =>
     !a.role_slug || a.role_slug === stage || a.role_slug.startsWith(stage))
+  const options = (stage: string) =>
+    [...fit(stage), ...agents.filter((a) => !fit(stage).includes(a))].map((a) => (
+      <option key={a.id} value={a.id}>
+        {a.name}{a.role_name ? ` (${a.role_name})` : ''}
+      </option>
+    ))
 
   return (
     <div className="pipeline-settings">
@@ -196,11 +218,7 @@ export function PipelineSettings({ repo, board, agents, onDone }: {
             <select className="input sm" value={ids[stage]}
               onChange={(e) => setIds({ ...ids, [stage]: Number(e.target.value) })}>
               <option value={0}>{stage === 'review' ? 'none — open the pull straight away' : 'none — ask each time'}</option>
-              {[...fit(stage), ...agents.filter((a) => !fit(stage).includes(a))].map((a) => (
-                <option key={a.id} value={a.id}>
-                  {a.name}{a.role_name ? ` (${a.role_name})` : ''}
-                </option>
-              ))}
+              {options(stage)}
             </select>
           </label>
         ))}
@@ -208,10 +226,28 @@ export function PipelineSettings({ repo, board, agents, onDone }: {
           {busy ? <Spinner /> : 'Save'}
         </button>
       </div>
+      <div className="row wrap" style={{ gap: 10, alignItems: 'flex-end', marginTop: 8 }}>
+        {SIZED.map((size) => (
+          <label key={size} className="tiny">
+            {size} builds
+            <select className="input sm" value={ids[`implement_${size}`]}
+              onChange={(e) => setIds({ ...ids, [`implement_${size}`]: Number(e.target.value) })}>
+              <option value={0}>same as implement</option>
+              {options(`implement-${size}`)}
+            </select>
+          </label>
+        ))}
+      </div>
       <p className="hint tiny">
         Naming a review agent is what lets gatekeep hand every finished implement
         run on without asking. It reviews, posts the verdict on the issue, and
         only an explicit approve opens the pull request.
+      </p>
+      <p className="hint tiny">
+        A plan ends with a size: small, medium or large. A card whose plan said
+        small or large is built by the agent named here for it, and by the
+        implement agent when that slot is empty or the plan said medium. Only
+        the plan sets it.
       </p>
     </div>
   )

@@ -9,14 +9,14 @@ gatekeep then does the setup you would otherwise do by hand:
 - makes a repository from its web app template, a small Python server with a plain HTML page and nothing to install
 - saves the start command `python3 -m app` and the check `python3 -m unittest -q`
 - turns on **Auto-approve safe commands** for the repository, so a build does not wait for you to allow reading files or running its tests
-- makes two agents the first time, **App planner** on the Spec role and **App builder** on the App role, and names them as this board's Plan and Build agents, with no reviewer
+- makes three agents the first time, **App planner** on the Spec role, **App builder** on the App role and **App builder (large)** on the Implement (large) role, and names them as this board's Plan, Build and large-build agents, with no reviewer
 - files your sentence as an issue and sends its card to **Plan**
 
 You land on the repository's **App** tab.
 
 ### What happens next
 
-**Plan** reads the template and posts a short plan on the issue, ending with **Needs**, the keys the app will read. Unless the plan has open questions, **Build** starts on its own. The builder writes the app and its tests, and gatekeep runs the check. The check is the unit tests and then a boot test of gatekeep's own: it starts the app with no keys set and requires its page to load. An app that crashes without its key fails.
+**Plan** reads the template and posts a short plan on the issue. For the first issue it plans the basic version: the smallest page that shows your idea working, with the rest left for later issues. The plan ends with **Needs**, the keys the app will read, and **Size**, which decides who builds it: a large plan goes to **App builder (large)**, everything else to **App builder**. Unless the plan has open questions, **Build** starts on its own. The builder writes the app and its tests, and gatekeep runs the check. The check is the unit tests and then a boot test of gatekeep's own: it starts the app with no keys set and requires its page to load. An app that crashes without its key fails.
 
 A passing build opens a pull request and waits. The **App** tab says where things are while this runs, and links the card, the run and the pull. A plan with open questions, or a build that fails, waits on the card for you, the same as any other card.
 

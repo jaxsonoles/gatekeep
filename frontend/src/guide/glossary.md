@@ -5,6 +5,7 @@
 | **Board** | One per repository. Columns with roles; cards move between them as runs happen. |
 | **Column role** | backlog, ready, doing, review, done or plain. The role is what gatekeep moves cards by; the name is a label. |
 | **Stage** | One of spec, implement or review. What you send a card to. |
+| **Size** | The plan's one-word estimate of a build: small, medium or large. Kept on the card, and it picks which implement agent builds it. |
 | **Pipeline** | The fixed order spec, implement, review, pull request, and the setting that names an agent for each stage. |
 | **Run** | One execution: one agent, one task, one checkout, one branch, one log. |
 | **Worker** | The loop inside gatekeep that executes queued runs, several at once. Off until an admin turns it on. |

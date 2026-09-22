@@ -1210,6 +1210,13 @@ def advance_card(run_id: int, card_id: int | None, branch: str) -> None:
         if stage == "spec":
             posted = pipeline.report_to_issue(conn, repo, card, finished,
                                               "## Spec")
+            # The plan's own estimate of the build, written before the handoff
+            # so it is what picks the builder, and rewritten by every plan: one
+            # that says nothing puts the card back on the default builder.
+            size = pipeline.spec_size(finished["summary"] or "")
+            conn.execute("UPDATE cards SET size=? WHERE id=?", (size, card_id))
+            card = conn.execute("SELECT * FROM cards WHERE id=?", (card_id,)).fetchone()
+            which = f"{size} build" if size else ""
             why = ""
             if not posted:
                 why = "no linked issue to post it on"

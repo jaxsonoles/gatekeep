@@ -24,6 +24,8 @@ The spec agent posts its plan as a comment on the issue, under **## Spec**. If t
 
 The plan ends with **Open questions**. If anything is listed there, the card waits in Backlog instead of being built. Answer in a comment or edit the issue, then press **Build**, or press **Plan** again for a new plan. The card also waits when the board has no implement agent set.
 
+The plan also ends with **Size**: small, medium or large, the agent's estimate of how much building there is. That one word is how the builder is chosen. A small plan goes to the agent named under **small builds** on the board's **Pipeline**, a large one to **large builds**, and medium or no size to the implement agent, as does any size whose slot is empty. The size stays on the card, so a **Build** you press later and a pass the loop opens go to the same builder, until the next plan says otherwise. Nothing but a plan sets it.
+
 ### 4. An implement run lands, and gets reviewed
 
 When the implement agent finishes, gatekeep commits what the role allows onto the card's branch and, if the repository has a verify command, runs it. A card only moves forward if that command passes.
