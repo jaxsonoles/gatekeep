@@ -5,6 +5,7 @@ import { usePinGate } from '../lib/pin'
 import { useAsync } from '../lib/useAsync'
 import { fullDate, timeAgo } from '../lib/format'
 import { DiffSummary, DiffView } from '../components/DiffView'
+import { Markdown } from '../components/Markdown'
 import { Alert, Avatar, Empty, Icon, Loading, RunBadge, VerifyBadge } from '../components/ui'
 import { StageBadge } from '../components/Pipeline'
 
@@ -241,7 +242,7 @@ export function RunDetailPage() {
           <div className="summary-card">
             <div className="rail-label">Agent summary</div>
             {run.summary
-              ? <div className="lede">{run.summary}</div>
+              ? <Markdown source={run.summary} />
               : <div className="lede muted">This run finished without reporting a summary.</div>}
             <div className="row tiny faint" style={{ gap: 10, marginTop: 2 }}>
               {diff.data && <span>{diff.data.commits.length} commits</span>}

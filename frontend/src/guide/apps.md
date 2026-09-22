@@ -47,3 +47,7 @@ Every deploy replaces the app's files. What the app must keep, such as saved cit
 ### Changing an app
 
 File an issue on the repository, or put a card on its board, and send it to **Plan**. The same planner and builder take it from there, and **Deploy** lands the result.
+
+### A repository is an app too
+
+**Repository** on the New page starts from the same template, with the same start command and check, and is deployed to your tailnet as it is made. What it does not do is name agents or file an issue: you plan it with **Plan it with an agent first**, or file its issues yourself, and pick its agents under **Pipeline**. Untick **Start from the web dashboard template** for a bare repository with a README and nothing set.

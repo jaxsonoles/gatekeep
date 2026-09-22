@@ -192,9 +192,23 @@ def refusal(conn: sqlite3.Connection, repo: sqlite3.Row) -> str | None:
         return "the repository cannot be found on disk"
     if not git_dir.exists() or gitcmd.is_empty(git_dir):
         return "there is nothing to deploy — the repository is empty"
+    return _room_refusal(conn, repo["id"])
+
+
+def instance_refusal(conn: sqlite3.Connection) -> str | None:
+    """The part of `refusal` that is about this server and not one repository,
+    for a repository that does not exist yet: creating one with the switch on
+    decides here, before anything touches the disk, whether it will be
+    deployed or created with a sentence saying why not."""
+    if not instance_enabled(conn):
+        return "deployments are off on this instance — an admin turns them on under Server"
+    return _room_refusal(conn, None)
+
+
+def _room_refusal(conn: sqlite3.Connection, repo_id: int | None) -> str | None:
     others = conn.execute(
         "SELECT COUNT(*) FROM deployments WHERE enabled=1 AND repo_id != ?",
-        (repo["id"],)).fetchone()[0]
+        (repo_id or 0,)).fetchone()[0]
     if others >= config.DEPLOY_MAX:
         return (f"{others} deployments are running on this instance "
                 f"(the cap is {config.DEPLOY_MAX}) — turn one off first")

@@ -6,7 +6,7 @@ Columns have a name and a role. The name is a label you can change. The role is 
 
 | Role | Meaning |
 |---|---|
-| backlog | Issues land here. Send one to spec or straight to implement. |
+| backlog | Issues land here, and a card comes back here when its review asked for changes. Send one to spec or straight to implement. |
 | ready | Queued. The worker picks these up in order. |
 | doing | An agent is working. |
 | review | A pull request is waiting for you. |
@@ -18,7 +18,7 @@ You can rename a column, change its role, set a WIP limit, add columns with **Co
 
 ### Cards
 
-Click a card's title to open it. From there you can send it to a stage with the same buttons the issue page has, open the issue or the current run, or **Remove from the board**. Removing a card does not close the issue. A card with a run queued or running cannot be removed: open the run from its **Run #** button and press **Stop run** first. Otherwise the run would keep going with no card to reach it from, and the worker would stay busy with it while everything behind it waited.
+Click a card's title to open it. From there you can send it to a stage with the same buttons the issue page has, open the issue or the current run, or **Remove from the board**. A card whose review asked for changes wears a **changes requested** badge in Backlog, in place of the run's green one; the findings are on the issue, and **Build** sends them to the implementer on the same branch. Removing a card does not close the issue. A card with a run queued or running cannot be removed: open the run from its **Run #** button and press **Stop run** first. Otherwise the run would keep going with no card to reach it from, and the worker would stay busy with it while everything behind it waited.
 
 Cards can be dragged between columns, and dropping one between two others keeps that order. Dragging is bookkeeping: only a stage button starts a run for the built-in worker. A card sitting in Ready with no run is what an external agent polling the claim endpoint takes next (see Agents and tokens).
 
