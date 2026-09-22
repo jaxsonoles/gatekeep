@@ -16,6 +16,10 @@ The repository's **Agents** tab, **Verify command**. Without it, Review means "t
 
 Under **Pipeline** on the board. With a reviewer set, every implement run is read by a second agent before it reaches you, and only an explicit approve opens a pull request. The shipped Review role uses the strongest model with a two-dollar cap, which is cheap for what it catches.
 
+### Name the sized builders
+
+**Pipeline** has **small builds** and **large builds** beside implement. Put the shipped Implement (small) and Implement (large) roles on them and the plan decides: a one-route change costs a fraction of a full build, and a rebuild gets the strongest model and the time to finish, without you choosing either.
+
 ### Keep roles narrow and widen on purpose
 
 Give an agent the role for its job and no wider. A Docs agent that can only commit docs cannot break the build even if it tries. When you import or copy a role it arrives unable to commit; read it, then widen it yourself. Leave **Allow subagents** off and the pre-approved list short.

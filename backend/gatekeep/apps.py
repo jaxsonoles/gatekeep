@@ -33,6 +33,9 @@ VERIFY_CMD = "python3 -m unittest -q"
 
 PLANNER = ("App planner", "spec")
 BUILDER = ("App builder", "app")
+# The plan sizes each build (rule 22). Small falls back to App builder, which
+# is already the cheap tier; large gets the strongest model and room to finish.
+BUILDER_LARGE = ("App builder (large)", "implement-large")
 
 ENV_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
 # What gatekeep itself sets, or what would change how the process starts
@@ -257,6 +260,7 @@ def create(conn: sqlite3.Connection, actor: Actor, name: str, idea: str,
     # refusal must not leave a bare repository behind for the next try to trip on.
     planner = ensure_agent(conn, actor, *PLANNER)
     builder = ensure_agent(conn, actor, *BUILDER)
+    big = ensure_agent(conn, actor, *BUILDER_LARGE)
     git_dir = gitcmd.init_repo(owner["username"], name, "main")
     gitcmd.commit_files(git_dir, "main", template_files(name, idea),
                         owner["display_name"] or owner["username"],
@@ -278,18 +282,22 @@ def create(conn: sqlite3.Connection, actor: Actor, name: str, idea: str,
 
     board = pipeline.ensure_board(conn, repo_id)
     conn.execute(
-        "UPDATE boards SET spec_agent_id=?, implement_agent_id=?, review_agent_id=NULL "
-        "WHERE id=?", (planner, builder, board["id"]))
+        "UPDATE boards SET spec_agent_id=?, implement_agent_id=?, review_agent_id=NULL, "
+        "implement_large_agent_id=? WHERE id=?", (planner, builder, big, board["id"]))
     audit(conn, actor, "board.pipeline", repo_id,
-          f"spec #{planner}, implement #{builder}, review off")
+          f"spec #{planner}, implement #{builder}, implement large #{big}, review off")
     board = conn.execute("SELECT * FROM boards WHERE id=?", (board["id"],)).fetchone()
 
     repo = conn.execute(
         """SELECT r.*, u.username AS owner_name FROM repos r
            JOIN users u ON u.id = r.owner_id WHERE r.id=?""", (repo_id,)).fetchone()
     title = (idea.strip().splitlines()[0] if idea.strip() else f"Build {name}")[:120]
-    body = (f"{idea.strip()}\n\nBuild this as the app in this repository, "
-            "following its CLAUDE.md.")
+    # The first issue asks for the basic version, not the idea entire: the
+    # smallest page that shows it working is what gets deployed today, and
+    # every later issue grows it.
+    body = (f"{idea.strip()}\n\nBuild the first version of this as the app in "
+            "this repository, following its CLAUDE.md: the basic page that shows "
+            "the idea working, and nothing more. Later issues grow it.")
     issue, _ = retry_on_conflict(pipeline.file_issue)(conn, repo, actor, title, body,
                                                       on_board=True)
     card = conn.execute(

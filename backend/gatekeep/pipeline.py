@@ -266,6 +266,8 @@ def _task_for(conn: sqlite3.Connection, card: sqlite3.Row, repo: sqlite3.Row,
                f"default branch: {repo['default_branch']}"]
     if card["stage"]:
         context.append(f"stage:          {card['stage']}")
+    if _get(card, "size"):
+        context.append(f"size:           {card['size']}, as the plan judged the build")
     if card["stage"] == "review":
         # What the reviewer would otherwise spend its budget finding out. The
         # repository's own check already ran against this branch; its verdict
@@ -352,6 +354,15 @@ def open_run(conn: sqlite3.Connection, actor: Actor, repo: sqlite3.Row,
 # and the card records the last one it was sent to.
 STAGES = ("spec", "implement", "review")
 
+# How big a plan says its build is. The one place an implement run's agent
+# is chosen by something other than a person: the spec ends with a `## Size`
+# and gatekeep sends a small or large build to the builder the board names
+# for that size. It is a closed list parsed like the verdict, never inferred
+# from the plan's length; medium, no size and an empty slot all mean the
+# default implement agent.
+SIZES = ("small", "medium", "large")
+SIZED = ("small", "large")
+
 # A reviewer opens a pull only by saying so. The line is parsed, not inferred:
 # a review that forgets it is treated as "not approved", because the expensive
 # mistake is a pull nobody asked for, not a card back in the backlog. An approve
@@ -409,8 +420,16 @@ def move_to(conn: sqlite3.Connection, card_id: int, column: sqlite3.Row,
         (column["id"], _tail_position(conn, column["id"]), branch, now(), card_id))
 
 
-def stage_agent(board: sqlite3.Row, stage: str) -> int | None:
-    return board[f"{stage}_agent_id"] if stage in STAGES else None
+def stage_agent(board: sqlite3.Row, stage: str, size: str = "") -> int | None:
+    """The board's agent for a stage. Only implement is sized: a plan judges
+    how much building there is, never who reviews it."""
+    if stage not in STAGES:
+        return None
+    if stage == "implement" and size in SIZED:
+        sized = _get(board, f"implement_{size}_agent_id")
+        if sized:
+            return sized
+    return board[f"{stage}_agent_id"]
 
 
 def in_flight(conn: sqlite3.Connection, card: sqlite3.Row) -> bool:
@@ -440,7 +459,8 @@ def dispatch_stage(conn: sqlite3.Connection, repo: sqlite3.Row, board: sqlite3.R
         raise ValueError(f"card #{card['number']} already has a run in flight")
     check_blocker(conn, card)
     check_budget(conn, repo)
-    agent_id = agent_id or (stage_agent(board, stage) if stage else None) \
+    agent_id = agent_id \
+        or (stage_agent(board, stage, _get(card, "size") or "") if stage else None) \
         or card["agent_id"]
     if not agent_id:
         raise ValueError(f"no agent for the {stage} stage — pick one under "
@@ -508,7 +528,7 @@ def auto_dispatch(conn: sqlite3.Connection, repo: sqlite3.Row, board: sqlite3.Ro
         if used >= config.LOOP_PASSES:
             return None, (f"{config.LOOP_PASSES} automatic passes are spent "
                           "— waiting for you")
-    agent_id = stage_agent(board, stage)
+    agent_id = stage_agent(board, stage, _get(card, "size") or "")
     if not agent_id:
         return None, f"no {stage} agent set under Pipeline — waiting for you"
     if counted:
@@ -694,6 +714,28 @@ def open_questions(plan: str) -> bool:
     nxt = re.search(r"^#{1,4}\s", rest, re.M)
     body = (rest[:nxt.start()] if nxt else rest).strip()
     return bool(body) and not _NONE.match(body)
+
+
+_SIZE_HEADING = re.compile(r"^#{1,4}\s*size\s*$", re.I | re.M)
+_SIZE_LINE = re.compile(r"^[\s>*_-]*size\s*[:=—–-][\s*_`]*([a-z]+)", re.I | re.M)
+
+
+def spec_size(plan: str) -> str:
+    """The size a plan gave its own build: one of SIZES, or '' when it did
+    not say. A `## Size` section wins, and only its first word counts; a
+    `Size: small` line is accepted too. Anything not on the list is '' —
+    "huge" picks nobody, the default builder does."""
+    m = _SIZE_HEADING.search(plan or "")
+    if m:
+        rest = plan[m.end():]
+        nxt = re.search(r"^#{1,4}\s", rest, re.M)
+        body = (rest[:nxt.start()] if nxt else rest)
+        words = re.findall(r"[a-z]+", body.lower())
+        return words[0] if words and words[0] in SIZES else ""
+    m = _SIZE_LINE.search(plan or "")
+    if m and m.group(1).lower() in SIZES:
+        return m.group(1).lower()
+    return ""
 
 
 def review_verdict(summary: str) -> str | None:

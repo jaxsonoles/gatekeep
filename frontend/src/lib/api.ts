@@ -732,12 +732,20 @@ export interface DeployServerState {
 export type Stage = '' | 'spec' | 'implement' | 'review'
 export const STAGES: Exclude<Stage, ''>[] = ['spec', 'implement', 'review']
 
+/** How big the newest plan said a card's build is. Written by gatekeep when a
+ *  spec lands; small and large pick the board's sized builders. */
+export type Size = '' | 'small' | 'medium' | 'large'
+export const SIZED: Exclude<Size, '' | 'medium'>[] = ['small', 'large']
+
 export interface Board {
   id: number; repo_id: number; name: string; created_at: string
   /** The pipeline: which agent each stage runs. Human-set. */
   spec_agent_id: number | null
   implement_agent_id: number | null
   review_agent_id: number | null
+  /** The builders a plan's size picks instead of implement; null falls back. */
+  implement_small_agent_id: number | null
+  implement_large_agent_id: number | null
 }
 
 export type ColumnRole = 'backlog' | 'ready' | 'doing' | 'review' | 'done' | 'plain'
@@ -754,6 +762,7 @@ export interface Card {
   pull_number: number | null; branch: string
   /** The last stage this card was sent to. Written by gatekeep, never by hand. */
   stage: Stage
+  size: Size
   author: Author; created_at: string; updated_at: string
   agent_name: string | null
   run_status: string | null

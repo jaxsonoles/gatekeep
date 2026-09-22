@@ -24,7 +24,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from ..access import check_read, check_write, load_repo
-from ..pipeline import (GAP, STAGES, BudgetExceeded, _slug, _tail_position, _task_for,
+from ..pipeline import (GAP, SIZED, STAGES, BudgetExceeded, _slug, _tail_position, _task_for,
                         backlog_column, check_blocker, check_budget, column_by_role,
                         dispatch_stage, ensure_board, in_flight, insert_card,
                         open_run, policy_for_agent)
@@ -79,6 +79,9 @@ class PipelineBody(BaseModel):
     spec_agent_id: int | None = None
     implement_agent_id: int | None = None
     review_agent_id: int | None = None
+    # The builders a plan's size picks instead of implement; empty falls back.
+    implement_small_agent_id: int | None = None
+    implement_large_agent_id: int | None = None
 
 
 class DispatchBody(BaseModel):
@@ -409,19 +412,23 @@ def set_pipeline(owner: str, name: str, body: PipelineBody,
     repo = load_repo(conn, owner, name)
     check_write(repo, actor)
     board = ensure_board(conn, repo["id"])
-    chosen = {stage: getattr(body, f"{stage}_agent_id") or None for stage in STAGES}
-    for stage, agent_id in chosen.items():
+    slots = (*STAGES, *(f"implement_{size}" for size in SIZED))
+    chosen = {slot: getattr(body, f"{slot}_agent_id") or None for slot in slots}
+    for slot, agent_id in chosen.items():
         if agent_id and not conn.execute(
                 "SELECT 1 FROM agents WHERE id=? AND owner_id=?",
                 (agent_id, repo["owner_id"])).fetchone():
-            raise HTTPException(status_code=400, detail=f"unknown {stage} agent")
+            raise HTTPException(status_code=400,
+                                detail=f"unknown {slot.replace('_', ' ')} agent")
     conn.execute(
-        """UPDATE boards SET spec_agent_id=?, implement_agent_id=?, review_agent_id=?
+        """UPDATE boards SET spec_agent_id=?, implement_agent_id=?, review_agent_id=?,
+                             implement_small_agent_id=?, implement_large_agent_id=?
            WHERE id=?""",
-        (chosen["spec"], chosen["implement"], chosen["review"], board["id"]))
+        (chosen["spec"], chosen["implement"], chosen["review"],
+         chosen["implement_small"], chosen["implement_large"], board["id"]))
     audit(conn, actor, "board.pipeline", repo["id"],
-          ", ".join(f"{stage} #{agent_id}" if agent_id else f"{stage} off"
-                    for stage, agent_id in chosen.items()))
+          ", ".join(f"{slot} #{agent_id}" if agent_id else f"{slot} off"
+                    for slot, agent_id in chosen.items()))
     return dict(conn.execute("SELECT * FROM boards WHERE id=?",
                              (board["id"],)).fetchone())
 

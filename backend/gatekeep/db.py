@@ -367,6 +367,10 @@ CREATE TABLE IF NOT EXISTS boards (
     spec_agent_id      INTEGER REFERENCES agents(id) ON DELETE SET NULL,
     implement_agent_id INTEGER REFERENCES agents(id) ON DELETE SET NULL,
     review_agent_id    INTEGER REFERENCES agents(id) ON DELETE SET NULL,
+    -- The builders a plan's size picks instead of implement_agent_id. Empty
+    -- falls back to it; medium always uses it.
+    implement_small_agent_id INTEGER REFERENCES agents(id) ON DELETE SET NULL,
+    implement_large_agent_id INTEGER REFERENCES agents(id) ON DELETE SET NULL,
     UNIQUE (repo_id, name)
 );
 
@@ -405,6 +409,9 @@ CREATE TABLE IF NOT EXISTS cards (
     -- The last stage this card was sent to: '' | spec | implement | review.
     -- Written by gatekeep from what a run did, never edited by hand.
     stage       TEXT NOT NULL DEFAULT '',
+    -- How big the newest plan said the build is: '' | small | medium | large.
+    -- Written by gatekeep when a spec lands, and it picks the implement agent.
+    size        TEXT NOT NULL DEFAULT '',
     created_at  TEXT NOT NULL,
     updated_at  TEXT NOT NULL,
     -- Another card on the same board this one waits for. Dispatch is refused
@@ -833,6 +840,9 @@ MIGRATIONS: tuple[tuple[str, str, str], ...] = (
     ("agent_runs", "transcript_path", "TEXT NOT NULL DEFAULT ''"),
     ("agent_runs", "priority", "INTEGER NOT NULL DEFAULT 0"),
     ("cards", "blocked_by", "INTEGER REFERENCES cards(id) ON DELETE SET NULL"),
+    ("cards", "size", "TEXT NOT NULL DEFAULT ''"),
+    ("boards", "implement_small_agent_id", "INTEGER REFERENCES agents(id) ON DELETE SET NULL"),
+    ("boards", "implement_large_agent_id", "INTEGER REFERENCES agents(id) ON DELETE SET NULL"),
     ("repos", "setup_cmd", "TEXT NOT NULL DEFAULT ''"),
     ("repos", "budget_usd_month", "REAL NOT NULL DEFAULT 0"),
     ("agent_runs", "relay_token", "TEXT NOT NULL DEFAULT ''"),

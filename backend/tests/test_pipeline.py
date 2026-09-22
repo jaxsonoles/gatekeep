@@ -160,6 +160,10 @@ class TestThePipelineIsHumanOnly:
         res = user.put(f"/api/repos/{repo['full_name']}/board/pipeline",
                        json={"implement_agent_id": other["id"]})
         assert res.status_code == 400
+        res = user.put(f"/api/repos/{repo['full_name']}/board/pipeline",
+                       json={"implement_large_agent_id": other["id"]})
+        assert res.status_code == 400
+        assert "implement large" in res.json()["detail"]
 
 
 class TestIssuesAreTheFrontDoor:
@@ -288,6 +292,106 @@ class TestPlanThenBuild:
 
         assert worker.claim_next() is None
         assert card_column(user, repo, issue["card_number"]) == "backlog"
+
+
+class TestSize:
+    """The plan names how big the build is, and that word — nothing else —
+    picks between the builders the board names. The parse is strict the way
+    the verdict's is: a size off the list is no size."""
+
+    @pytest.mark.parametrize("plan,size", [
+        ("# t\n## Size\nsmall — one route.", "small"),
+        ("## Size\n\n**large**\n\nnew state.\n## Open questions\nNone.", "large"),
+        ("### Size\n- medium", "medium"),
+        ("# t\nSize: small\n", "small"),
+        ("# t\n**Size:** `large`", "large"),
+        ("# t\nno size at all", ""),
+        ("## Size\nhuge", ""),
+        ("## Size\n\n## Needs\nNone.", ""),
+        ("The font size: large is wrong", ""),
+    ])
+    def test_the_plan_sizes_itself(self, plan, size):
+        assert pipeline.spec_size(plan) == size
+
+    def _plan(self, size):
+        return ("# Export\nAdd the button.\n## Open questions\nNone.\n"
+                + (f"## Size\n{size}\n" if size else ""))
+
+    def test_a_small_plan_goes_to_the_small_builder(
+            self, user, repo, agent, talker_cli):
+        builder, small = new_agent(user, "bld"), new_agent(user, "sml")
+        set_pipeline(user, repo, spec=agent["id"], implement=builder["id"],
+                     implement_small=small["id"])
+        talker_cli(self._plan("small"))
+        issue = open_issue(user, repo)
+        send(user, repo, issue["card_number"], "spec")
+        worker.execute(worker.claim_next())
+
+        nxt = worker.claim_next()
+        assert nxt is not None and nxt["agent_id"] == small["id"]
+        assert "size:           small" in nxt["task"]
+        assert card_of(user, repo, issue["card_number"])["size"] == "small"
+
+    @pytest.mark.parametrize("size", ["", "medium", "large"])
+    def test_everything_else_is_the_default_builder(
+            self, user, repo, agent, talker_cli, size):
+        """Medium, no size, and a size whose slot is empty (large here) all
+        mean the implement agent — a plan can only ever pick between agents
+        a person named."""
+        builder, small = new_agent(user, "bld"), new_agent(user, "sml")
+        set_pipeline(user, repo, spec=agent["id"], implement=builder["id"],
+                     implement_small=small["id"])
+        talker_cli(self._plan(size))
+        issue = open_issue(user, repo)
+        send(user, repo, issue["card_number"], "spec")
+        worker.execute(worker.claim_next())
+
+        nxt = worker.claim_next()
+        assert nxt is not None and nxt["agent_id"] == builder["id"]
+        assert card_of(user, repo, issue["card_number"])["size"] == size
+
+    def test_pressing_build_honours_the_plans_size(
+            self, user, repo, agent, talker_cli):
+        """A person's Build after a plan is the plan's build: the size
+        picked at spec time is the card's until the next plan."""
+        talker_cli(self._plan("large"))
+        issue = open_issue(user, repo)
+        send(user, repo, issue["card_number"], "spec", agent)
+        drain()
+        assert card_column(user, repo, issue["card_number"]) == "backlog"
+
+        builder, big = new_agent(user, "bld"), new_agent(user, "big")
+        set_pipeline(user, repo, implement=builder["id"], implement_large=big["id"])
+        run = send(user, repo, issue["card_number"], "implement").json()["run"]
+        assert run["agent_id"] == big["id"]
+
+    def test_an_agent_picked_by_hand_wins(self, user, repo, agent, talker_cli):
+        talker_cli(self._plan("large"))
+        issue = open_issue(user, repo)
+        send(user, repo, issue["card_number"], "spec", agent)
+        drain()
+        builder, big = new_agent(user, "bld"), new_agent(user, "big")
+        set_pipeline(user, repo, implement=builder["id"], implement_large=big["id"])
+        run = send(user, repo, issue["card_number"], "implement", builder).json()["run"]
+        assert run["agent_id"] == builder["id"]
+
+    def test_only_a_plan_sets_it_and_the_next_plan_rewrites_it(
+            self, user, repo, agent, talker_cli):
+        talker_cli(self._plan("small"))
+        issue = open_issue(user, repo)
+        send(user, repo, issue["card_number"], "spec", agent)
+        drain()
+        assert card_of(user, repo, issue["card_number"])["size"] == "small"
+        talker_cli(self._plan(""))
+        send(user, repo, issue["card_number"], "spec", agent)
+        drain()
+        assert card_of(user, repo, issue["card_number"])["size"] == ""
+
+    def test_a_review_is_never_sized(self, user, repo, agent):
+        board = set_pipeline(user, repo, review=agent["id"], implement_large=agent["id"])
+        assert pipeline.stage_agent(board, "review", "large") == agent["id"]
+        assert pipeline.stage_agent(board, "implement", "large") == agent["id"]
+        assert pipeline.stage_agent(board, "implement", "small") is None
 
 
 class TestOpenQuestions:

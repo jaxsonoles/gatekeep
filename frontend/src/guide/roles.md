@@ -41,7 +41,9 @@ An agent can set any of these differently from its role, apart from what the rol
 | Research | sonnet | $1.50 | docs | investigating a question and writing up what it found |
 | Spec | sonnet | $1.00 | nothing | turning an issue into a specification, posted on the issue |
 | Plan | opus | $2.00 | docs | turning a specification into a file-by-file plan |
-| Implement | sonnet | $8.00 | code | writing the change and the tests that prove it |
+| Implement (small) | sonnet, low effort | $2.00 | code | a build the plan sized small: one or two files, nothing new to store or call |
+| Implement | sonnet | $8.00 | code | writing the change and the tests that prove it; every build the plan sized medium or did not size |
+| Implement (large) | opus | $15.00 | code | a build the plan sized large: several files, new state or a new service |
 | Test | sonnet | $3.00 | code | adding or repairing tests |
 | App | sonnet | $2.00 | code | building a small web app from gatekeep's template, for **New app** |
 | Review | opus | $2.00 | nothing | reading the diff and giving the verdict that opens a pull request |
@@ -49,7 +51,7 @@ An agent can set any of these differently from its role, apart from what the rol
 | Planner | opus | $0.75 | nothing | the Plan tab's conversation partner |
 | Supervisor | sonnet | $0.50 | nothing | the Ask tab's answerer |
 
-Spec, Implement and Review are the three the pipeline expects. You can edit any shipped role; doing so stops gatekeep from updating your copy on future upgrades, and makes it shareable.
+Spec, Implement and Review are the three the pipeline expects. Implement (small) and Implement (large) are for the two **small builds** and **large builds** slots under **Pipeline**, which a plan's size picks between; see [Issues and the board](#board). You can edit any shipped role; doing so stops gatekeep from updating your copy on future upgrades, and makes it shareable.
 
 ### Roles are human-only
 
