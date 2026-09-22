@@ -7,7 +7,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field, field_validator
 
-from .. import community, deploy, gitcmd, pipeline
+from .. import apps, community, deploy, gitcmd, pipeline
 from ..access import check_read, check_write, git_dir, load_repo, repo_json
 from ..auth import Actor, audit, current_actor, optional_actor, require_human
 from ..db import get_db, now
@@ -24,6 +24,12 @@ class CreateRepoBody(BaseModel):
     description: str = Field(default="", max_length=500)
     is_private: bool = False
     initialize: bool = True
+    # The form ticks both: a repository here is taken to be an internal tool
+    # with a page, so it starts from the dashboard template, with the start
+    # and check commands that go with it, and is put on the tailnet as it is
+    # made. The API leaves them off so a bare repository is one field away.
+    template: bool = False
+    deploy: bool = False
     default_branch: str = Field(default="main", max_length=64)
 
     @field_validator("name", "default_branch")
@@ -164,40 +170,72 @@ def list_repos(actor: Actor | None = Depends(optional_actor),
 
 
 
+def _deploy_note(conn: sqlite3.Connection, body: CreateRepoBody) -> str:
+    """Why a repository made with `deploy` on is created without its
+    deployment, or "". Decided before the PIN is asked for and before
+    anything touches the disk: a refusal is a sentence on the repository
+    page, never a failed creation."""
+    if not body.initialize:
+        return ("the repository is empty until the plan lands — "
+                "turn Deploy to tailnet on from the repository page then")
+    if not body.template:
+        return "the repository has no start command — set one on the Preview tab first"
+    return deploy.instance_refusal(conn) or ""
+
+
 @router.post("", status_code=201)
 def create_repo(body: CreateRepoBody, actor: Actor = Depends(require_human),
-                conn: sqlite3.Connection = Depends(get_db, scope="function")):
+                conn: sqlite3.Connection = Depends(get_db, scope="function"),
+                offered: str | None = PinHeader):
     owner = conn.execute("SELECT * FROM users WHERE id=?", (actor.user_id,)).fetchone()
     exists = conn.execute("SELECT 1 FROM repos WHERE owner_id=? AND name=?",
                           (actor.user_id, body.name)).fetchone()
     if exists:
         raise HTTPException(status_code=409, detail="you already have a repo by that name")
+    note = _deploy_note(conn, body) if body.deploy else ""
+    if body.deploy and not note:
+        # The same PIN the switch asks for (rule 27), before the repository
+        # exists: a wrong guess makes nothing.
+        demand_pin(conn, actor, offered)
     try:
         gd = gitcmd.init_repo(owner["username"], body.name, body.default_branch)
     except gitcmd.GitError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
 
     if body.initialize:
-        title = f"# {body.name}\n"
-        desc = f"\n{body.description}\n" if body.description else "\n"
-        gitcmd.seed_initial_commit(
-            gd, body.default_branch,
-            {"README.md": title + desc},
-            owner["display_name"] or owner["username"],
-            owner["email"] or "local@gatekeep.local",
-        )
+        if body.template:
+            files = apps.template_files(body.name, body.description)
+        else:
+            title = f"# {body.name}\n"
+            desc = f"\n{body.description}\n" if body.description else "\n"
+            files = {"README.md": title + desc}
+        gitcmd.commit_files(gd, body.default_branch, files,
+                            owner["display_name"] or owner["username"],
+                            owner["email"] or "local@gatekeep.local",
+                            "Initial commit")
 
     ts = now()
     cur = conn.execute(
         """INSERT INTO repos (owner_id, name, description, default_branch,
-                              is_private, created_at, updated_at)
-           VALUES (?,?,?,?,?,?,?)""",
+                              is_private, is_app, preview_cmd, verify_cmd,
+                              created_at, updated_at)
+           VALUES (?,?,?,?,?,?,?,?,?,?)""",
         (actor.user_id, body.name, body.description, body.default_branch,
-         int(body.is_private), ts, ts),
+         int(body.is_private), int(body.template),
+         apps.PREVIEW_CMD if body.template else "",
+         apps.VERIFY_CMD if body.template else "", ts, ts),
     )
-    audit(conn, actor, "repo.create", cur.lastrowid, body.name)
+    audit(conn, actor, "repo.create", cur.lastrowid,
+          f"{body.name} (template)" if body.template else body.name)
     repo = load_repo(conn, owner["username"], body.name)
-    return _summary(conn, repo, actor)
+    if body.deploy and not note:
+        try:
+            deploy.enable(conn, repo, actor)
+        except (RuntimeError, deploy.tailnet.TailnetError) as exc:
+            note = str(exc)
+    data = _summary(conn, repo, actor)
+    data["note"] = f"Created, but not deployed: {note}." if note else ""
+    return data
 
 
 # --------------------------------------------------------------------------- #

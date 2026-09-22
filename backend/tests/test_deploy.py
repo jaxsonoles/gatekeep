@@ -578,3 +578,77 @@ class TestTailnet:
         tailnet.serve_set(config.DEPLOY_TSPORT_MIN + 1, 3000)
         deploy.sweep()
         assert set(fake_tailscale.targets()) == {443, config.DEPLOY_TSPORT_MIN + 1}
+
+
+def make(client, headers=None, **extra):
+    import uuid
+    body = {"name": f"d{uuid.uuid4().hex[:8]}", "description": "a tool",
+            "template": True, "deploy": True, **extra}
+    return client.post("/api/repos", json=body, headers=headers or {})
+
+
+class TestDeployAtCreate:
+    """A repository is put on the tailnet as it is made: the same switch and
+    the same PIN as the head's, asked for before anything exists, and every
+    refusal a sentence on the new repository rather than a failed creation."""
+
+    def test_a_new_repository_is_deployed_as_it_is_made(self, user, pin, deploy_on,
+                                                        fake_tailscale):
+        res = make(user, pin)
+        assert res.status_code == 201, res.text
+        made = res.json()
+        assert made["note"] == ""
+        assert made["deploy"]["enabled"] is True
+        assert made["deploy"]["status"] == "starting"
+
+        row = wait_status(made, "running")
+        assert row["status"] == "running", row["detail"]
+        status, body = fetch(row["port"])
+        assert status == 200 and "<html" in body.lower()
+        assert fake_tailscale.targets() == {config.DEPLOY_TSPORT_MIN: f"http://127.0.0.1:{row['port']}"}
+        assert user.get(base(made)).json()["deploy"]["url"] == \
+            f"https://{NODE}:{config.DEPLOY_TSPORT_MIN}"
+        assert audit_of(user, "repo.deploy")
+
+    def test_without_the_pin_nothing_is_made(self, user, pin, deploy_on):
+        before = {r["name"] for r in user.get("/api/repos?scope=mine").json()["repos"]}
+        res = make(user)
+        assert res.status_code == 428, res.text
+        assert res.json()["detail"]["pin"] == "required"
+        after = {r["name"] for r in user.get("/api/repos?scope=mine").json()["repos"]}
+        assert after == before
+        with cursor() as conn:
+            assert conn.execute("SELECT COUNT(*) FROM deployments WHERE enabled=1"
+                                ).fetchone()[0] == 0
+
+    def test_a_wrong_pin_makes_nothing(self, user, pin, deploy_on):
+        res = make(user, {"X-Gatekeep-Pin": "000000"}, name="wrongpin")
+        assert res.status_code == 403, res.text
+        assert not list(Path(config.REPOS_DIR).glob("*/wrongpin.git"))
+        assert user.get("/api/repos/tester/wrongpin").status_code == 404
+
+    def test_a_refusal_creates_it_without_asking(self, user, pin, fake_tailscale):
+        """Deployments off on the instance: no PIN is asked for, the repository
+        is made, and the note says what to do."""
+        res = make(user)
+        assert res.status_code == 201, res.text
+        made = res.json()
+        assert "deployments are off" in made["note"]
+        assert made["deploy"]["enabled"] is False
+        with cursor() as conn:
+            assert deploy.get(conn, made["id"]) is None
+
+    def test_a_planned_repository_waits_for_its_plan(self, user, pin, deploy_on):
+        res = make(user, initialize=False)
+        assert res.status_code == 201, res.text
+        made = res.json()
+        assert "plan" in made["note"]
+        assert made["is_app"] is True and made["empty"] is True
+        with cursor() as conn:
+            assert deploy.get(conn, made["id"]) is None
+
+    def test_the_cap_is_a_note_too(self, user, pin, deploy_on, monkeypatch):
+        monkeypatch.setattr(config, "DEPLOY_MAX", 0)
+        res = make(user)
+        assert res.status_code == 201, res.text
+        assert "the cap is 0" in res.json()["note"]

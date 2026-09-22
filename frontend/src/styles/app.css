@@ -987,6 +987,14 @@ pre.codeblock {
 }
 .summary-card .rail-label { color: var(--accent); }
 .summary-card .lede { font-size: 15px; line-height: 1.5; color: var(--fg); text-wrap: pretty; }
+/* An agent's summary is markdown with headings and lists, but it sits in a
+   card: headings read as labels, not as sections of a page. */
+.summary-card .md { font-size: 14px; }
+.summary-card .md h1, .summary-card .md h2, .summary-card .md h3, .summary-card .md h4 {
+  font-size: 1em; border: 0; padding: 0; margin: 14px 0 6px; color: var(--accent);
+}
+.summary-card .md p, .summary-card .md ul, .summary-card .md ol, .summary-card .md table { margin-bottom: 10px; }
+.summary-card .md > p:first-child { font-weight: 600; }
 
 /* The scope note under a run: what it could and could not touch. */
 .blast {

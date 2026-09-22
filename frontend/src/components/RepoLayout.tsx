@@ -1,5 +1,5 @@
-import { NavLink, Outlet, useOutletContext, useParams, useSearchParams } from 'react-router-dom'
-import { Fragment, useEffect } from 'react'
+import { NavLink, Outlet, useLocation, useNavigate, useOutletContext, useParams, useSearchParams } from 'react-router-dom'
+import { Fragment, useEffect, useState } from 'react'
 import { api, Repo } from '../lib/api'
 import { useAsync } from '../lib/useAsync'
 import { bytes } from '../lib/format'
@@ -36,6 +36,17 @@ export function RepoLayout() {
   const { owner, repo: name } = useParams()
   const { user } = useSession()
   const [params, setParams] = useSearchParams()
+  const location = useLocation()
+  const navigate = useNavigate()
+  // What creating the repository could not do, said once: the New page hands
+  // it over in the navigation state, and it is cleared so a refresh is quiet.
+  const [note, setNote] = useState<string | null>(
+    () => (location.state as { note?: string } | null)?.note ?? null)
+  useEffect(() => {
+    if ((location.state as { note?: string } | null)?.note) {
+      navigate(location.pathname + location.search, { replace: true, state: null })
+    }
+  }, [location.state, location.pathname, location.search, navigate])
 
   const { data, error, loading, reload } =
     useAsync(() => api.get<Repo>(`/api/repos/${owner}/${name}`), [owner, name])
@@ -187,6 +198,14 @@ export function RepoLayout() {
 
       <div className="repo-layout">
         <main style={{ minWidth: 0 }}>
+          {note && (
+            <div className="row" style={{ marginBottom: 16, gap: 8, alignItems: 'flex-start' }}>
+              <div className="grow"><Alert>{note}</Alert></div>
+              <button className="btn sm" onClick={() => setNote(null)} title="Dismiss">
+                <Icon name="x" size={12} />
+              </button>
+            </div>
+          )}
           <Outlet context={{ repo: data, ref, setRef, reload, mine } satisfies RepoContext} />
 
         </main>

@@ -12,7 +12,7 @@ The supervisor is an ordinary role, **Supervisor** in your role library, so its 
 
 ### Plan
 
-**Plan** exists for a repository with no commits yet. Tick **Plan it with an agent first** when you create one and you land here instead of on an empty page.
+**Plan** exists for a repository with no commits yet. Tick **Plan it with an agent first** when you create one and you land here instead of on an empty page. If the web dashboard template was ticked too, it lands with the plan: the first commit is the template with the plan's README and docs over it.
 
 It behaves like a colleague who has watched projects go wrong the same few ways. It asks one or two questions at a time and follows your answers. It says when the scope is three projects wearing one coat, when the thing already exists, and when the hard part is not the part you are excited about. It gives a recommendation with the reason and takes your disagreement.
 

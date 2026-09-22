@@ -19,6 +19,44 @@ class TestRepoBasics:
         for bad in ("../escape", "has space", "-leading"):
             assert user.post("/api/repos", json={"name": bad}).status_code == 422
 
+    def test_the_template_brings_a_page_and_its_commands(self, user):
+        """A repository made the way the form makes it: the dashboard template
+        as its first commit, and the start and check commands that run it."""
+        import uuid
+        from gatekeep import apps
+        name = f"t{uuid.uuid4().hex[:8]}"
+        res = user.post("/api/repos", json={
+            "name": name, "description": "a tool", "template": True})
+        assert res.status_code == 201, res.text
+        made = res.json()
+        assert made["is_app"] is True
+        assert made["preview_cmd"] == apps.PREVIEW_CMD
+        assert made["verify_cmd"] == apps.VERIFY_CMD
+        assert made["note"] == ""
+        tree = user.get(f"/api/repos/{made['full_name']}/tree").json()
+        names = {e["name"] for e in tree["entries"]}
+        assert {"README.md", "CLAUDE.md", "app", "static", "tests"} <= names
+        readme = user.get(f"/api/repos/{made['full_name']}/readme").json()["readme"]
+        assert readme["content"].startswith(f"# {name}\n\na tool")
+
+    def test_the_default_is_still_a_bare_repository(self, user, repo):
+        assert repo["is_app"] is False
+        assert repo["preview_cmd"] == "" and repo["verify_cmd"] == ""
+        tree = user.get(f"/api/repos/{repo['full_name']}/tree").json()
+        assert [e["name"] for e in tree["entries"]] == ["README.md"]
+
+    def test_deploy_without_a_template_is_a_note_not_a_failure(self, user):
+        import uuid
+        from gatekeep import deploy
+        from gatekeep.db import cursor
+        res = user.post("/api/repos", json={
+            "name": f"n{uuid.uuid4().hex[:8]}", "deploy": True})
+        assert res.status_code == 201, res.text
+        made = res.json()
+        assert "no start command" in made["note"]
+        with cursor() as conn:
+            assert deploy.get(conn, made["id"]) is None
+
     def test_agent_cannot_create_a_repo(self, user, agent_token, as_agent):
         token = agent_token(["repo:write"])
         res = user.post("/api/repos", json={"name": "agentmadeonce"},

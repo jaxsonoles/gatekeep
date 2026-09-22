@@ -2,6 +2,10 @@
 
 A preview is for looking at a branch and is reaped when you stop looking. A deployment is for using a tool, stays up through restarts and reboots, and is the one thing gatekeep runs that anyone on the tailnet can reach.
 
+### A new repository
+
+**Create a repository** on the New page has **Deploy to tailnet** ticked. Creating it asks for your PIN once, and the template's page is at an address of its own within a minute; every merge after that redeploys it. When something stops it, such as deployments being off on the server, the repository is still created, the switch stays off, and its page says why. Untick the box to make the repository without a deployment. The box waits when you have no PIN yet, when **Plan it with an agent first** is ticked, because there is nothing to run until the plan lands, and when the template is unticked, because there is no start command.
+
 ### Turning it on
 
 Three things have to be true first. An admin has turned deployments on under **Server settings**. The repository has a start command, set on its **Preview** tab. And this server's account may change its Tailscale serve configuration, which needs one command run once on the server as root: `sudo tailscale set --operator=<the user gatekeep runs as>`. Until all three hold, the switch is disabled and its tooltip says which one is missing.

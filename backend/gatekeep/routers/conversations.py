@@ -12,7 +12,7 @@ import sqlite3
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field, field_validator
 
-from .. import chat, config, gitcmd
+from .. import apps, chat, config, gitcmd
 from ..access import (check_read, check_write, create_pull_row, git_dir,
                       load_repo)
 from ..auth import Actor, audit, optional_actor, require_human
@@ -245,7 +245,14 @@ def apply_proposal(owner: str, name: str, number: int, seq: int,
             # default branch is the right target, and it is a person's own
             # action that puts it there.
             branch = repo["default_branch"]
-            sha = gitcmd.commit_files(gd, branch, proposal["files"], author,
+            files = proposal["files"]
+            if repo["is_app"]:
+                # Made from the dashboard template but planned first, so the
+                # template is still owed: it lands under the plan's own
+                # README and docs, as the commit create_repo would have made.
+                files = {**apps.template_files(repo["name"], repo["description"]),
+                         **files}
+            sha = gitcmd.commit_files(gd, branch, files, author,
                                       email, "Initial commit")
             gitcmd.run(gd, "symbolic-ref", "HEAD", f"refs/heads/{branch}")
         else:

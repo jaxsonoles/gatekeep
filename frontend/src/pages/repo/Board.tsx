@@ -4,12 +4,12 @@ import { api, Agent, BoardColumn, BoardData, Card } from '../../lib/api'
 import { useAsync } from '../../lib/useAsync'
 import { timeAgo } from '../../lib/format'
 import { useRepo } from '../../components/RepoLayout'
-import { LIVE, PipelineBadges, PipelineSettings, StageButtons } from '../../components/Pipeline'
+import { LIVE, PipelineBadges, PipelineSettings, StageButtons, changesRequested } from '../../components/Pipeline'
 import { Alert, Avatar, Icon, Loading, Spinner } from '../../components/ui'
 
 /** What each lane means. The role decides; the name is yours. */
 const ROLE_HINT: Partial<Record<string, string>> = {
-  backlog: 'Issues land here. Send one to spec, or straight to implement.',
+  backlog: 'Issues land here, and a card comes back here when its review asked for changes. Send one to spec, or straight to implement.',
   ready: 'Queued — the worker picks these up in order',
   doing: 'An agent is working',
   review: 'A pull request is waiting for you',
@@ -310,6 +310,12 @@ function CardDetail({ card, repo, data, agents, base, onChange, onClose }: {
   return (
     <div className="card-detail">
       {card.body && <p className="tiny muted card-body">{card.body}</p>}
+      {changesRequested(card) && (
+        <p className="tiny muted" style={{ margin: '0 0 8px' }}>
+          The reviewer asked for changes. Its findings are on the issue, and
+          <b> Build</b> sends them to the implementer on the same branch.
+        </p>
+      )}
       {error && <Alert>{error}</Alert>}
 
       <div className="row" style={{ gap: 6, marginBottom: 8 }}>

@@ -24,6 +24,12 @@ export function StageBadge({ stage }: { stage: Stage }) {
   return <span className={`badge tiny stage-${stage}`}>{STAGE_LABEL[stage]}</span>
 }
 
+/** A review that landed without opening a pull said "changes": approve is the
+ *  only other way out of a review run, and approve opens one. */
+export function changesRequested(card: PipelineCard): boolean {
+  return card.stage === 'review' && card.run_status === 'succeeded' && !card.pull_number
+}
+
 /** One line saying where a card is, for a reader who never opens the board. */
 export function pipelineSummary(card: PipelineCard | null | undefined,
                                 columnRole?: string): string {
@@ -40,7 +46,7 @@ export function pipelineSummary(card: PipelineCard | null | undefined,
   }
   if (status === 'failed') return `${card.stage || 'run'} failed`
   if (status === 'succeeded' && card.stage === 'spec') return 'spec written'
-  if (status === 'succeeded' && card.stage === 'review') return 'changes requested'
+  if (changesRequested(card)) return 'changes requested'
   if (columnRole === 'done') return 'done'
   return 'in backlog'
 }
@@ -54,7 +60,9 @@ export function PipelineBadges({ card, repo }: { card: PipelineCard; repo: strin
   return (
     <>
       <StageBadge stage={card.stage} />
-      {card.run_status && <RunBadge status={card.run_status} />}
+      {changesRequested(card)
+        ? <span className="badge amber" title="The reviewer asked for changes. Its findings are on the issue.">changes requested</span>
+        : card.run_status && <RunBadge status={card.run_status} />}
       <VerifyBadge status={card.verify_status} />
       {card.pull_number ? (
         <Link className="card-branch mono tiny" to={`/${repo}/pulls/${card.pull_number}`}

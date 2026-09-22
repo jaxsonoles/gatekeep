@@ -274,6 +274,31 @@ class TestApply:
         assert "README.md" in _tree(repo, out["branch"])
         assert "docs/decisions.md" in _tree(repo, out["branch"])
 
+    def test_a_templated_repository_lands_with_its_plan(self, user, planner_cli):
+        """Made from the dashboard template but planned first, so it had no
+        commits: the template arrives with the plan, and the plan's README
+        is the one that stays."""
+        name = f"t{uuid.uuid4().hex[:8]}"
+        res = user.post("/api/repos", json={"name": name, "description": "a tool",
+                                            "template": True, "initialize": False})
+        assert res.status_code == 201, res.text
+        made = res.json()
+        assert made["empty"] is True and made["is_app"] is True
+
+        opened = _plan(user, made)
+        convo = _answered(user, made, opened["number"])
+        msg = _proposed(convo)
+        res = user.post(f"/api/repos/{made['full_name']}/conversations"
+                        f"/{opened['number']}/messages/{msg['seq']}/apply")
+        assert res.status_code == 200, res.text
+        assert res.json()["branch"] == made["default_branch"]
+
+        tree = _tree(made, made["default_branch"])
+        assert {"README.md", "docs/decisions.md", "CLAUDE.md", "app/__main__.py",
+                "tests/test_app.py"} <= set(tree)
+        readme = user.get(f"/api/repos/{made['full_name']}/readme").json()["readme"]
+        assert readme["content"] == PROPOSAL["files"]["README.md"]
+
     def test_an_agent_token_cannot_apply_a_plan(
             self, client, user, empty_repo, planner_cli, agent_token, as_agent):
         """Approving is the human's act; it is the whole point of the step."""
