@@ -344,6 +344,8 @@ export interface Author { kind: string; name: string; id: number | null }
 /** Where an issue's card is in the pipeline, as the Issues page shows it. */
 export interface IssueCard {
   id: number; number: number; stage: Stage; branch: string
+  /** Why the newest plan was not built on its own: '' | questions | done-when. */
+  plan_gap?: string
   pull_number: number | null; pull_state: string | null
   run_id: number | null; run_status: string | null; verify_status: VerifyStatus | null
   agent_id: number | null; agent_name: string | null
@@ -763,6 +765,8 @@ export interface Card {
   /** The last stage this card was sent to. Written by gatekeep, never by hand. */
   stage: Stage
   size: Size
+  /** Why the newest plan was not built on its own: '' | questions | done-when. */
+  plan_gap?: string
   author: Author; created_at: string; updated_at: string
   agent_name: string | null
   run_status: string | null

@@ -22,7 +22,9 @@ If the board has no agent set for that stage, the button asks you to pick one fo
 
 The spec agent posts its plan as a comment on the issue, under **## Spec**. If the board names an implement agent, gatekeep starts the build straight away, once, and the plan is its brief. This is the same step as approving a plan in Claude Code and letting it carry on.
 
-The plan ends with **Open questions**. If anything is listed there, the card waits in Backlog instead of being built. Answer in a comment or edit the issue, then press **Build**, or press **Plan** again for a new plan. The card also waits when the board has no implement agent set.
+Every plan carries three lists: **Done when**, the acceptance criteria, one statement per line that the reviewer marks true or false; **Checks**, the tests or commands the builder should write or run to prove it; and **Out of scope**, what the change leaves alone. The reviewer goes through the Done-when list line by line, so it is the part to read when you want to know what a plan promises. Checks are read as evidence; the only command gatekeep runs is the repository's own **verify command**.
+
+The plan ends with **Open questions**. If anything is listed there, the card waits in Backlog instead of being built. Answer in a comment or edit the issue, then press **Build**, or press **Plan** again for a new plan. A plan with no **Done when** list waits the same way, and the issue page says which of the two held it. Pressing **Build** on such a card builds it anyway; the button warns you first. The card also waits when the board has no implement agent set.
 
 The plan also ends with **Size**: small, medium or large, the agent's estimate of how much building there is. That one word is how the builder is chosen. A small plan goes to the agent named under **small builds** on the board's **Pipeline**, a large one to **large builds**, and medium or no size to the implement agent, as does any size whose slot is empty. The size stays on the card, so a **Build** you press later and a pass the loop opens go to the same builder, until the next plan says otherwise. Nothing but a plan sets it.
 

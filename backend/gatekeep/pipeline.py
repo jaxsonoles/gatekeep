@@ -699,24 +699,60 @@ def reviewed_tip(conn: sqlite3.Connection, card_id: int) -> str:
     return (row["head_sha"] or "") if row is not None else ""
 
 
-_QUESTIONS = re.compile(r"^#{1,4}\s*open questions\s*$", re.I | re.M)
 _NONE = re.compile(r"^\W*(none|no open questions|n/?a)\b", re.I)
+_ITEM = re.compile(r"^\s*(?:[-*+]|\d+[.)])?\s*(?:\[[ xX]\])?\s*(.*?)\s*$")
+
+
+def plan_section(plan: str, heading: str) -> str | None:
+    """The body under a plan's `## <heading>`, at any heading level, up to
+    the next heading. None when the plan has no such section, '' when it is
+    there and empty — the two are different answers to "did it say"."""
+    m = re.search(rf"^#{{1,4}}\s*{re.escape(heading)}\s*$", plan or "", re.I | re.M)
+    if not m:
+        return None
+    rest = plan[m.end():]
+    nxt = re.search(r"^#{1,4}\s", rest, re.M)
+    return (rest[:nxt.start()] if nxt else rest).strip()
+
+
+def _plan_list(plan: str, heading: str) -> list[str]:
+    """The lines of a section as items, bullets and numbers stripped. A
+    section that only says "None" is an empty list, the way `## Open
+    questions` reads it."""
+    body = plan_section(plan, heading)
+    if not body or _NONE.match(body):
+        return []
+    items = []
+    for line in body.splitlines():
+        m = _ITEM.match(line)
+        if m and m.group(1):
+            items.append(m.group(1))
+    return items
 
 
 def open_questions(plan: str) -> bool:
     """Whether a plan asks something a person must answer before it is
     built. Only an explicit section with something other than "None" in it
     counts: a plan without the heading has nothing to wait on."""
-    m = _QUESTIONS.search(plan)
-    if not m:
-        return False
-    rest = plan[m.end():]
-    nxt = re.search(r"^#{1,4}\s", rest, re.M)
-    body = (rest[:nxt.start()] if nxt else rest).strip()
+    body = plan_section(plan, "open questions")
     return bool(body) and not _NONE.match(body)
 
 
-_SIZE_HEADING = re.compile(r"^#{1,4}\s*size\s*$", re.I | re.M)
+def spec_done_when(plan: str) -> list[str]:
+    """The plan's acceptance criteria, one per line under `## Done when`:
+    the statements a reviewer marks true or false. Empty when the plan has
+    no such list, and a plan with none is not built on its own — a spec
+    that cannot say what done means has a question it did not ask."""
+    return _plan_list(plan, "done when")
+
+
+def spec_checks(plan: str) -> list[str]:
+    """The commands or test files the plan says prove it, under `## Checks`.
+    Evidence a reviewer reads, never commands gatekeep runs (rule 13): the
+    card's check is still the repository's own."""
+    return _plan_list(plan, "checks")
+
+
 _SIZE_LINE = re.compile(r"^[\s>*_-]*size\s*[:=—–-][\s*_`]*([a-z]+)", re.I | re.M)
 
 
@@ -725,11 +761,8 @@ def spec_size(plan: str) -> str:
     not say. A `## Size` section wins, and only its first word counts; a
     `Size: small` line is accepted too. Anything not on the list is '' —
     "huge" picks nobody, the default builder does."""
-    m = _SIZE_HEADING.search(plan or "")
-    if m:
-        rest = plan[m.end():]
-        nxt = re.search(r"^#{1,4}\s", rest, re.M)
-        body = (rest[:nxt.start()] if nxt else rest)
+    body = plan_section(plan, "size")
+    if body is not None:
         words = re.findall(r"[a-z]+", body.lower())
         return words[0] if words and words[0] in SIZES else ""
     m = _SIZE_LINE.search(plan or "")

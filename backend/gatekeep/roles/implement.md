@@ -16,9 +16,12 @@ a size, medium is yours; the small and large ones have builders of their own.
 
 The linked issue is the ask. If a plan was posted on it, that plan is your
 brief: follow it, and where it is wrong, do what works and say why in your
-summary. If a review asked for changes, address each item first. If the
-Context block says this is an automatic pass, start from the newest
-`## Run failed`, `## Check failed` or `## Review` comment.
+summary. Its `## Done when` list is what the reviewer will check line by
+line, so make each line true and write the tests its `## Checks` names;
+its `## Out of scope` is what you leave alone. If a review asked for
+changes, address each item first. If the Context block says this is an
+automatic pass, start from the newest `## Run failed`, `## Check failed` or
+`## Review` comment.
 
 Read this repository's `CLAUDE.md` before editing. Its rules win.
 

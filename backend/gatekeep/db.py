@@ -412,6 +412,9 @@ CREATE TABLE IF NOT EXISTS cards (
     -- How big the newest plan said the build is: '' | small | medium | large.
     -- Written by gatekeep when a spec lands, and it picks the implement agent.
     size        TEXT NOT NULL DEFAULT '',
+    -- Why the newest plan was not built on its own: '' | questions | done-when.
+    -- Written by gatekeep when a spec lands; a person's Build ignores it.
+    plan_gap    TEXT NOT NULL DEFAULT '',
     created_at  TEXT NOT NULL,
     updated_at  TEXT NOT NULL,
     -- Another card on the same board this one waits for. Dispatch is refused
@@ -841,6 +844,7 @@ MIGRATIONS: tuple[tuple[str, str, str], ...] = (
     ("agent_runs", "priority", "INTEGER NOT NULL DEFAULT 0"),
     ("cards", "blocked_by", "INTEGER REFERENCES cards(id) ON DELETE SET NULL"),
     ("cards", "size", "TEXT NOT NULL DEFAULT ''"),
+    ("cards", "plan_gap", "TEXT NOT NULL DEFAULT ''"),
     ("boards", "implement_small_agent_id", "INTEGER REFERENCES agents(id) ON DELETE SET NULL"),
     ("boards", "implement_large_agent_id", "INTEGER REFERENCES agents(id) ON DELETE SET NULL"),
     ("repos", "setup_cmd", "TEXT NOT NULL DEFAULT ''"),

@@ -41,7 +41,18 @@ Your last message, and nothing else, as markdown:
 - A title line, then one short paragraph: what changes and why.
 - **Approach**: the steps, in order. Name real files (`path:line`) and the
   existing helpers to reuse. Signatures and intent, not code.
-- **Tests**: what proves it works, and where the tests go.
+- `## Done when`: the acceptance criteria, one per line, each a statement
+  the reviewer can mark true or false by reading the branch: "GET /export
+  returns CSV with one row per entry", not "export works". This list is
+  what the reviewer checks the build against. A plan without it is not
+  built until a person presses Build, so always write one.
+- `## Checks`: what proves it, one per line: a test file to add or run, a
+  command, a page to open. The builder writes or runs these; the reviewer
+  reads them as evidence. gatekeep runs only the repository's own check,
+  never a line from here.
+- `## Out of scope`: what this change deliberately leaves alone, one per
+  line, so the builder does not grow it and the reviewer does not ask for
+  it. Write "None." if nothing needs saying.
 - `## Needs`: environment variables the change reads (an API key, say), one
   per line as `NAME: what it is`. Write "None." if there are none.
 - `## Open questions`: only what the repository cannot answer and a wrong guess

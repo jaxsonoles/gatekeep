@@ -268,8 +268,8 @@ class TestPlanThenBuild:
             self, user, repo, agent, talker_cli):
         builder = new_agent(user, "bld")
         set_pipeline(user, repo, spec=agent["id"], implement=builder["id"])
-        talker_cli("# Export\nAdd the button.\n## Needs\nNone.\n"
-                   "## Open questions\nNone.")
+        talker_cli("# Export\nAdd the button.\n## Done when\n- the button exports\n"
+                   "## Needs\nNone.\n## Open questions\nNone.")
         issue = open_issue(user, repo)
         send(user, repo, issue["card_number"], "spec")
         worker.execute(worker.claim_next())
@@ -285,13 +285,116 @@ class TestPlanThenBuild:
             self, user, repo, agent, talker_cli):
         builder = new_agent(user, "bld")
         set_pipeline(user, repo, spec=agent["id"], implement=builder["id"])
-        talker_cli("# Export\n## Open questions\n- CSV or JSON?\n")
+        talker_cli("# Export\n## Done when\n- exports\n## Open questions\n- CSV or JSON?\n")
         issue = open_issue(user, repo)
         send(user, repo, issue["card_number"], "spec")
         worker.execute(worker.claim_next())
 
         assert worker.claim_next() is None
         assert card_column(user, repo, issue["card_number"]) == "backlog"
+        assert card_of(user, repo, issue["card_number"])["plan_gap"] == "questions"
+
+
+class TestDoneWhen:
+    """A plan says what done means, one line at a time, and gatekeep will not
+    build one that does not: a spec with no acceptance criteria has a question
+    it did not write down. Only the automatic hop refuses — a person pressing
+    Build is the decision, and the card says why it waited."""
+
+    @pytest.mark.parametrize("plan,items", [
+        ("# t\n## Done when\n- GET /export returns CSV\n- one row per entry\n## Needs\nNone.",
+         ["GET /export returns CSV", "one row per entry"]),
+        ("### Done When\n1. a\n2) b\n\n3. c", ["a", "b", "c"]),
+        ("## Done when\n- [ ] the page loads\n- [x] done already", ["the page loads", "done already"]),
+        ("## Done when\nthe button is top right\n", ["the button is top right"]),
+        ("## Done when\nNone.\n## Size\nsmall", []),
+        ("## Done when\n\n## Size\nsmall", []),
+        ("# t\nno such heading\n- a list elsewhere", []),
+        ("## Checks\n- pytest tests/test_x.py\n", []),
+    ])
+    def test_the_plan_says_what_done_means(self, plan, items):
+        assert pipeline.spec_done_when(plan) == items
+
+    @pytest.mark.parametrize("plan,items", [
+        ("## Checks\n- `pytest tests/test_export.py`\n- open /export\n## Size\nsmall",
+         ["`pytest tests/test_export.py`", "open /export"]),
+        ("## Checks\nNone.", []),
+        ("## Done when\n- a\n", []),
+    ])
+    def test_the_plan_names_its_checks(self, plan, items):
+        assert pipeline.spec_checks(plan) == items
+
+    def test_a_plan_without_it_waits_for_a_person(
+            self, user, repo, agent, talker_cli):
+        builder = new_agent(user, "bld")
+        set_pipeline(user, repo, spec=agent["id"], implement=builder["id"])
+        talker_cli("# Export\nAdd the button.\n## Open questions\nNone.\n## Size\nsmall")
+        issue = open_issue(user, repo)
+        send(user, repo, issue["card_number"], "spec")
+        worker.execute(worker.claim_next())
+
+        assert worker.claim_next() is None
+        assert card_column(user, repo, issue["card_number"]) == "backlog"
+        card = card_of(user, repo, issue["card_number"])
+        assert card["plan_gap"] == "done-when"
+        assert card["size"] == "small"
+
+    def test_a_plan_with_it_is_built(self, user, repo, agent, talker_cli):
+        builder = new_agent(user, "bld")
+        set_pipeline(user, repo, spec=agent["id"], implement=builder["id"])
+        talker_cli("# Export\nAdd the button.\n## Done when\n- the button exports\n"
+                   "## Open questions\nNone.")
+        issue = open_issue(user, repo)
+        send(user, repo, issue["card_number"], "spec")
+        worker.execute(worker.claim_next())
+
+        nxt = worker.claim_next()
+        assert nxt is not None and nxt["stage"] == "implement"
+        assert card_of(user, repo, issue["card_number"])["plan_gap"] == ""
+
+    def test_questions_are_named_before_the_missing_list(
+            self, user, repo, agent, talker_cli):
+        """A plan that both asks and omits waits for the answer: the question
+        is the thing a person can act on."""
+        builder = new_agent(user, "bld")
+        set_pipeline(user, repo, spec=agent["id"], implement=builder["id"])
+        talker_cli("# Export\n## Open questions\n- CSV or JSON?\n")
+        issue = open_issue(user, repo)
+        send(user, repo, issue["card_number"], "spec")
+        worker.execute(worker.claim_next())
+        assert card_of(user, repo, issue["card_number"])["plan_gap"] == "questions"
+
+    def test_pressing_build_on_it_proceeds(self, user, repo, agent, talker_cli):
+        """The person is the decision. The gap stays on the card so the button
+        could warn; nothing refuses."""
+        builder = new_agent(user, "bld")
+        set_pipeline(user, repo, spec=agent["id"], implement=builder["id"])
+        talker_cli("# Export\nAdd the button.\n")
+        issue = open_issue(user, repo)
+        send(user, repo, issue["card_number"], "spec")
+        worker.execute(worker.claim_next())
+        assert worker.claim_next() is None
+
+        run = send(user, repo, issue["card_number"], "implement").json()["run"]
+        assert run["stage"] == "implement" and run["agent_id"] == builder["id"]
+        nxt = worker.claim_next()
+        assert nxt is not None and nxt["id"] == run["id"]
+        assert "Add the button." in nxt["task"]
+
+    def test_the_next_plan_rewrites_it(self, user, repo, agent, talker_cli):
+        builder = new_agent(user, "bld")
+        set_pipeline(user, repo, spec=agent["id"], implement=builder["id"])
+        talker_cli("# Export\nAdd the button.\n")
+        issue = open_issue(user, repo)
+        send(user, repo, issue["card_number"], "spec")
+        worker.execute(worker.claim_next())
+        assert card_of(user, repo, issue["card_number"])["plan_gap"] == "done-when"
+
+        talker_cli("# Export\nAdd the button.\n## Done when\n- it exports\n")
+        send(user, repo, issue["card_number"], "spec")
+        worker.execute(worker.claim_next())
+        assert card_of(user, repo, issue["card_number"])["plan_gap"] == ""
+        assert worker.claim_next()["stage"] == "implement"
 
 
 class TestSize:
@@ -314,7 +417,8 @@ class TestSize:
         assert pipeline.spec_size(plan) == size
 
     def _plan(self, size):
-        return ("# Export\nAdd the button.\n## Open questions\nNone.\n"
+        return ("# Export\nAdd the button.\n## Done when\n- it exports\n"
+                "## Open questions\nNone.\n"
                 + (f"## Size\n{size}\n" if size else ""))
 
     def test_a_small_plan_goes_to_the_small_builder(

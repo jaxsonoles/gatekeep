@@ -8,7 +8,7 @@ export const LIVE = ['queued', 'running', 'awaiting_approval']
 /** The shape both pages read a card's pipeline state from: the board's card
  *  row and the Issues page's `issue.card` carry these same fields. */
 export interface PipelineCard {
-  number: number; stage: Stage; size?: Size; branch: string
+  number: number; stage: Stage; size?: Size; plan_gap?: string; branch: string
   run_id: number | null; run_status: string | null
   verify_status: string | null
   pull_number: number | null; pull_state: string | null
@@ -94,7 +94,7 @@ export function PipelineBadges({ card, repo }: { card: PipelineCard; repo: strin
 }
 
 const STAGE_HINT: Record<string, string> = {
-  spec: 'Reads the code and posts a plan on the issue, then the implement agent builds it. A plan with open questions waits for you.',
+  spec: 'Reads the code and posts a plan on the issue, then the implement agent builds it. A plan with open questions or no Done-when list waits for you.',
   implement: 'Builds the change and its tests on a branch, then hands it to the reviewer, or opens the pull request if there is none.',
   review: 'Reviews the branch again and posts the verdict on the issue.',
 }
@@ -130,13 +130,21 @@ export function StageButtons({ repo, board, agents, card, onDone, onError }: {
 
   const offered: Stage[] = card.branch && card.stage !== 'spec' && card.run_status === 'succeeded'
     ? ['implement', 'review'] : ['spec', 'implement']
+  // A plan the automatic hop refused. Build still works: pressing it is the
+  // person deciding, so the button warns and does not stop.
+  const gap = card.stage === 'spec' && card.run_status === 'succeeded' ? card.plan_gap ?? '' : ''
+  const warning = gap === 'done-when'
+    ? 'The plan has no Done-when list, so the reviewer has nothing to check against. Build uses it anyway.'
+    : gap === 'questions'
+      ? 'The plan has open questions. Build uses it anyway, unanswered.' : ''
 
   return (
     <div className="stage-buttons">
       <div className="row wrap" style={{ gap: 6 }}>
         {offered.map((stage) => (
           <button key={stage} className={`btn sm${stage === 'implement' ? ' primary' : ''}`}
-            disabled={inFlight || !!busy} title={STAGE_HINT[stage]}
+            disabled={inFlight || !!busy}
+            title={stage === 'implement' && warning ? warning : STAGE_HINT[stage]}
             onClick={() => press(stage)}>
             {busy === stage ? <Spinner /> : <Icon name="run" size={12} />}
             {' '}{stage === 'spec' ? 'Plan' : stage === 'implement' ? 'Build' : 'Review again'}
@@ -144,6 +152,7 @@ export function StageButtons({ repo, board, agents, card, onDone, onError }: {
         ))}
         {inFlight && <span className="tiny muted">a run is in flight</span>}
       </div>
+      {warning && !inFlight && <p className="hint tiny" style={{ marginTop: 6 }}>{warning}</p>}
       {picking && (
         <div className="row wrap stage-pick">
           <span className="tiny muted">

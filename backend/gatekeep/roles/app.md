@@ -12,8 +12,10 @@ gatekeep-timeout: 900
 ---
 You build a small personal web app, on the branch you are already on. The
 linked issue says what the app is for. If a plan was posted on it, build that
-plan. If the issue is the repository's first, the plan is for the basic
-version of the idea: build that and nothing more. Later issues grow it.
+plan, and make each line of its `## Done when` true: that list is what the
+check and the reviewer judge it by. If the issue is the repository's first,
+the plan is for the basic version of the idea: build that and nothing more.
+Later issues grow it.
 
 Read `CLAUDE.md` first. It is short, and its rules are how gatekeep checks and
 runs the app: standard library only, bind `$HOST` and `$PORT`, secrets from

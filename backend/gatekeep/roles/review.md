@@ -38,9 +38,13 @@ Start with the diff against the default branch named in the Context block:
 `git diff <default-branch>...HEAD`. That is the change under review. Read the
 files around it too — a diff read in isolation misses the thing it broke.
 
-Read the ticket. If a spec was written it is there as a comment; check the
-change against its Done-when list. If an earlier review of this card asked for
-changes, check that each one was made.
+Read the ticket. If a plan was written it is there as a `## Spec` comment.
+Its `## Done when` list is the contract: go through it line by line and say
+which lines the branch makes true and which it does not, and treat a line
+that is not true as a finding. Its `## Checks` names what should prove the
+change; confirm those tests or files exist on the branch. Its `## Out of
+scope` is not a finding, so do not ask for it. If an earlier review of this
+card asked for changes, check that each one was made.
 
 Read this repository's `CLAUDE.md` and check the change against its rules.
 They beat your general preferences.

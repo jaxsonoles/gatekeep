@@ -60,7 +60,7 @@ def _cards_by_issue(conn: sqlite3.Connection, repo_id: int) -> dict[int, dict]:
     """Where each issue's card is in the pipeline — enough for the Issues page
     to show it without a trip to the board. Newest card wins if there are two."""
     rows = conn.execute(
-        """SELECT c.id, c.issue_id, c.number, c.stage, c.size, c.branch, c.pull_number,
+        """SELECT c.id, c.issue_id, c.number, c.stage, c.size, c.plan_gap, c.branch, c.pull_number,
                   c.run_id, c.agent_id, bc.role AS column_role, bc.name AS column_name,
                   r.status AS run_status, r.verify_status, a.name AS agent_name,
                   p.state AS pull_state,

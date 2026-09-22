@@ -1180,8 +1180,9 @@ def advance_card(run_id: int, card_id: int | None, branch: str) -> None:
     """Land a successful run's card by the stage it was sent to.
 
     spec       -> the plan is posted on the issue and handed to the implement
-                  agent, as gatekeep, once. A plan with open questions, or a
-                  board with no implement agent, waits in Backlog instead.
+                  agent, as gatekeep, once. A plan with open questions or no
+                  Done-when list, or a board with no implement agent, waits
+                  in Backlog instead.
     implement  -> handed to the review agent when the board names one, as
                   gatekeep, once. With no reviewer the pull opens now.
     review     -> the verdict is posted on the issue. An explicit approve opens
@@ -1213,15 +1214,25 @@ def advance_card(run_id: int, card_id: int | None, branch: str) -> None:
             # The plan's own estimate of the build, written before the handoff
             # so it is what picks the builder, and rewritten by every plan: one
             # that says nothing puts the card back on the default builder.
-            size = pipeline.spec_size(finished["summary"] or "")
-            conn.execute("UPDATE cards SET size=? WHERE id=?", (size, card_id))
+            plan = finished["summary"] or ""
+            size = pipeline.spec_size(plan)
+            # What keeps the plan from being built on its own, if anything,
+            # kept on the card so the page can say which and the Build button
+            # can warn. A person pressing Build is the decision; only this
+            # automatic hop refuses.
+            gap = ("questions" if pipeline.open_questions(plan)
+                   else "done-when" if not pipeline.spec_done_when(plan) else "")
+            conn.execute("UPDATE cards SET size=?, plan_gap=? WHERE id=?",
+                         (size, gap, card_id))
             card = conn.execute("SELECT * FROM cards WHERE id=?", (card_id,)).fetchone()
             which = f"{size} build" if size else ""
             why = ""
             if not posted:
                 why = "no linked issue to post it on"
-            elif pipeline.open_questions(finished["summary"] or ""):
+            elif gap == "questions":
                 why = "the plan has open questions — waiting for you"
+            elif gap == "done-when":
+                why = "the plan has no Done-when list — waiting for you"
             else:
                 # The plan is the brief, so building it is gatekeep's one free
                 # hop, as review is after an implement: once per plan, and a

@@ -110,9 +110,11 @@ export function IssueDetailPage() {
                 ) : null}
                 {card && card.stage === 'spec' && card.run_status === 'succeeded' && (
                   <p className="hint tiny" style={{ marginTop: 8 }}>
-                    The plan is below and waits for you: it has open questions, or
-                    no implement agent is set. Answer in a comment or edit the
-                    issue, then press Build.
+                    The plan is below and waits for you:{' '}
+                    {card.plan_gap === 'questions' ? 'it has open questions'
+                      : card.plan_gap === 'done-when' ? 'it has no Done-when list'
+                        : 'no implement agent is set'}.
+                    Answer in a comment or edit the issue, then press Build.
                   </p>
                 )}
                 {card && card.stage === 'review' && card.run_status === 'succeeded'
