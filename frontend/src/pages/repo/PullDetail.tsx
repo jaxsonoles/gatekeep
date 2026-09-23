@@ -79,6 +79,17 @@ function ChecksBox({ check, base }: { check: CheckState; base: string }) {
           ))}
         </div>
       )}
+      {check.endpoints !== 'none' && (
+        <div className="itemlist">
+          <div className="itemrow" style={{ padding: '8px 14px' }}>
+            <span className={`badge ${check.endpoints === 'passed' ? 'green' : 'red'}`}>
+              {check.endpoints}
+            </span>
+            <span className="mono tiny grow">endpoints</span>
+            <span className="tiny faint">the branch's app, booted and probed</span>
+          </div>
+        </div>
+      )}
       <div className="panel-body tiny faint" style={{ paddingTop: 8 }}>
         A check is bound to the commit it ran on. A new commit on the branch, or on{' '}
         <span className="mono">{base}</span>, needs a new one.

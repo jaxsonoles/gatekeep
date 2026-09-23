@@ -199,7 +199,7 @@ class TestEvidence:
         run_id = card_of(user, repo, issue["card_number"])["run_id"]
         ev = user.get(f"/api/runs/{run_id}/evidence").json()
         assert ev["status"] == "failed"
-        assert ev["check"] == {"status": "none", "checks": []}
+        assert ev["check"] == {"status": "none", "checks": [], "endpoints": "none"}
 
 
 class TestTheCardBudget:

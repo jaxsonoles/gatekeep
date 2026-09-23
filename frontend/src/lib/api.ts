@@ -394,6 +394,8 @@ export interface CheckState {
   head_sha: string; base_sha: string; stale_base: boolean
   checks: Check[]
   checked_at: string | null; run_id: number | null
+  /** The endpoint check's own verdict on this tip: passed, failed or none. */
+  endpoints: 'passed' | 'failed' | 'none'
 }
 
 /** A run's bundle: what it left, what checked it, what it cost, and what the
@@ -403,7 +405,7 @@ export interface Evidence {
   branch: string; commit_sha: string; head_sha: string; base_sha: string
   verify_status: VerifyStatus; verify_exit_code: number | null
   cost_usd: number | null; num_turns: number | null; duration_ms: number | null
-  check: { status: CheckState['status']; checks: Check[] }
+  check: { status: CheckState['status']; checks: Check[]; endpoints: CheckState['endpoints'] }
   diff: { files: { path: string; additions: number; deletions: number; binary: boolean }[]
           stats: DiffStats } | null
   card: { number: number; title: string; auto_runs: number; passes: number
@@ -769,9 +771,13 @@ export interface DeployServerState {
 /* ---------- kanban ---------- */
 
 /** What a card can be sent to. Spec and implement are a person's choice;
- *  review is the one hop gatekeep makes on its own. '' is a run with no stage. */
-export type Stage = '' | 'spec' | 'implement' | 'review'
-export const STAGES: Exclude<Stage, ''>[] = ['spec', 'implement', 'review']
+ *  review is the hop gatekeep makes on its own after an implement, and
+ *  endpoints the one after a review approves on a repository with a start
+ *  command. '' is a run with no stage. */
+export type Stage = '' | 'spec' | 'implement' | 'review' | 'endpoints'
+export const STAGES: Exclude<Stage, ''>[] = ['spec', 'implement', 'review', 'endpoints']
+/** The stages a person may press; endpoints is gatekeep's alone. */
+export const SENDABLE: Exclude<Stage, ''>[] = ['spec', 'implement', 'review']
 
 /** How big the newest plan said a card's build is. Written by gatekeep when a
  *  spec lands; small and large pick the board's sized builders. */
@@ -787,6 +793,8 @@ export interface Board {
   /** The builders a plan's size picks instead of implement; null falls back. */
   implement_small_agent_id: number | null
   implement_large_agent_id: number | null
+  /** Boots the head and calls its routes after a review approves; null skips it. */
+  endpoints_agent_id: number | null
 }
 
 export type ColumnRole = 'backlog' | 'ready' | 'doing' | 'review' | 'done' | 'plain'

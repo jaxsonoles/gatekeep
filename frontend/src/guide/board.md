@@ -30,10 +30,11 @@ Cards can be dragged between columns, and dropping one between two others keeps 
 
 ### The Pipeline button
 
-**Pipeline**, top right of the board and owner-only, is where you name the agent for each of the three stages: spec, implement and review, and the two sized builders. These are the board's only settings.
+**Pipeline**, top right of the board and owner-only, is where you name the agent for each stage: spec, implement, review and endpoints, and the two sized builders. These are the board's only settings.
 
 - Leaving spec or implement empty makes the button ask you to pick an agent each time.
 - Leaving review empty means the pull request opens as soon as an implement run lands, with no review.
+- Leaving endpoints empty skips the endpoint check. Name one on a repository with a start command and gatekeep boots the branch and calls its routes after the review approves, before the pull request opens; see [the development loop](#loop).
 
 **Small builds** and **large builds** are two more slots under implement. Every plan ends with a **Size** line, small, medium or large, and that word picks the builder: a card whose plan said small goes to the agent in **small builds**, large to **large builds**, and medium, no size, or an empty slot to the implement agent. Only a plan sets a card's size; the badge on the card shows it. Pressing **Build** honours it, and the next plan rewrites it. Picking an agent by hand when the button asks overrides it for that run. The shipped Implement (small) and Implement (large) roles are made for these slots, and **New app** fills the large one for you.
 

@@ -34,7 +34,7 @@ When the implement agent finishes, gatekeep commits what the role allows onto th
 
 Then gatekeep opens a review run on its own. This is the one run nobody presses a button for. The review agent reads the diff and posts a verdict on the issue. Its report starts with a line that says `Verdict: approve` or `Verdict: request changes`.
 
-- An explicit approve opens a **pull request**. The card moves to Review, which on the board means "a pull request is waiting for you".
+- An explicit approve opens a **pull request**. The card moves to Review, which on the board means "a pull request is waiting for you". On a repository with a start command and an **endpoints** agent named under **Pipeline**, one more hop comes first; see below.
 - Anything else, a request for changes, a hedge like "fine with fixes", or no verdict line at all, sends the card back to the implementer with the findings on the issue: to Backlog for you, or, with **Loop until it lands** on, straight into the next implement run.
 
 An approval that only says so twice still approves: "approve, no change needed" and "approve, nothing to fix" open the pull request. A condition attached to the approval does not. "Approve once the test lands" is a condition, and the card goes back.
@@ -46,6 +46,12 @@ If no review agent is set, the pull request opens as soon as the implement run l
 A branch is also never reviewed twice unchanged. If an implement run leaves the branch exactly as the last review found it, the card stops in Backlog and says "the branch has not changed since the last review". That is the two agents disagreeing about a tree neither is editing, and it is yours to settle: read the findings on the issue and either make the change yourself or edit the issue to say what you want instead.
 
 The reviewer is told what the repository's check said about the branch and is asked not to run the suite itself. The implementer is asked to run only the tests for what it changed. gatekeep runs the whole check after every implement run, so neither has to.
+
+### 4b. The endpoint check
+
+For a web app, a green suite and a clean diff still leave one question open: does it run? When the repository has a start command and the board names an **endpoints** agent, gatekeep answers it before the pull request opens. It starts the branch's app on this machine, on loopback, with no secrets and an empty data directory, and opens a run for the agent with a **fetch** tool that reaches that app and nothing else. The agent reads the code to find the routes, calls each one it can reach, checks them against the plan's **Done when** list, and posts a report on the issue under **## Endpoints** ending in `Verdict: pass` or `Verdict: fail`.
+
+A pass opens the pull request. A fail, a report with no verdict line, or an app that never came up sends the card back exactly as a review that asked for changes: to Backlog with the report, or straight into the next implement run with **Loop until it lands** on. The verdict is recorded as a check on the commit, so the same tree is never booted and probed twice, and the pull request's checks box shows it beside the others. This hop is gatekeep's alone: there is no button for it, and a repository without a start command skips it. **New app** names an **App checker** for you.
 
 ### 5. Changes were requested
 

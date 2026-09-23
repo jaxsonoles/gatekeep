@@ -16,7 +16,7 @@ export interface PipelineCard {
 }
 
 const STAGE_LABEL: Record<string, string> = {
-  spec: 'spec', implement: 'implement', review: 'review',
+  spec: 'spec', implement: 'implement', review: 'review', endpoints: 'endpoints',
 }
 
 export function StageBadge({ stage }: { stage: Stage }) {
@@ -36,9 +36,11 @@ export function SizeBadge({ size }: { size?: Size }) {
 }
 
 /** A review that landed without opening a pull said "changes": approve is the
- *  only other way out of a review run, and approve opens one. */
+ *  only other way out of a review run, and approve opens one. An endpoints
+ *  run that landed without a pull failed the same way. */
 export function changesRequested(card: PipelineCard): boolean {
-  return card.stage === 'review' && card.run_status === 'succeeded' && !card.pull_number
+  return (card.stage === 'review' || card.stage === 'endpoints')
+    && card.run_status === 'succeeded' && !card.pull_number
 }
 
 /** One line saying where a card is, for a reader who never opens the board. */
@@ -57,7 +59,7 @@ export function pipelineSummary(card: PipelineCard | null | undefined,
   }
   if (status === 'failed') return `${card.stage || 'run'} failed`
   if (status === 'succeeded' && card.stage === 'spec') return 'spec written'
-  if (changesRequested(card)) return 'changes requested'
+  if (changesRequested(card)) return card.stage === 'endpoints' ? 'endpoint check failed' : 'changes requested'
   if (columnRole === 'done') return 'done'
   return 'in backlog'
 }
@@ -73,7 +75,9 @@ export function PipelineBadges({ card, repo }: { card: PipelineCard; repo: strin
       <StageBadge stage={card.stage} />
       <SizeBadge size={card.size} />
       {changesRequested(card)
-        ? <span className="badge amber" title="The reviewer asked for changes. Its findings are on the issue.">changes requested</span>
+        ? (card.stage === 'endpoints'
+          ? <span className="badge amber" title="The endpoint checker found a route that does not work. Its report is on the issue.">endpoints failed</span>
+          : <span className="badge amber" title="The reviewer asked for changes. Its findings are on the issue.">changes requested</span>)
         : card.run_status && <RunBadge status={card.run_status} />}
       <VerifyBadge status={card.verify_status} />
       {card.pull_number ? (
@@ -97,6 +101,7 @@ const STAGE_HINT: Record<string, string> = {
   spec: 'Reads the code and posts a plan on the issue, then the implement agent builds it. A plan with open questions or no Done-when list waits for you.',
   implement: 'Builds the change and its tests on a branch, then hands it to the reviewer, or opens the pull request if there is none.',
   review: 'Reviews the branch again and posts the verdict on the issue.',
+  endpoints: 'Boots the branch and calls its routes. gatekeep runs this itself after a review approves.',
 }
 
 /** The buttons that send a card to a stage. Shown wherever a person meets a
@@ -186,6 +191,7 @@ export function PipelineSettings({ repo, board, agents, onDone }: {
     review: board.review_agent_id ?? 0,
     implement_small: board.implement_small_agent_id ?? 0,
     implement_large: board.implement_large_agent_id ?? 0,
+    endpoints: board.endpoints_agent_id ?? 0,
   })
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -199,6 +205,7 @@ export function PipelineSettings({ repo, board, agents, onDone }: {
         review_agent_id: ids.review || null,
         implement_small_agent_id: ids.implement_small || null,
         implement_large_agent_id: ids.implement_large || null,
+        endpoints_agent_id: ids.endpoints || null,
       })
       onDone()
     } catch (e: any) { setError(e.message ?? 'Could not save') }
@@ -218,7 +225,7 @@ export function PipelineSettings({ repo, board, agents, onDone }: {
     <div className="pipeline-settings">
       {error && <div className="alert error tiny">{error}</div>}
       <div className="pipeline-flow tiny muted">
-        issue → <b>spec</b> (Plan, optional, builds on its own) → <b>implement</b> (Build) → <b>review</b> → pull request → you
+        issue → <b>spec</b> (Plan, optional, builds on its own) → <b>implement</b> (Build) → <b>review</b> → <b>endpoints</b> (apps only) → pull request → you
       </div>
       <div className="row wrap" style={{ gap: 10, alignItems: 'flex-end' }}>
         {STAGES.map((stage) => (
@@ -226,7 +233,11 @@ export function PipelineSettings({ repo, board, agents, onDone }: {
             {stage}
             <select className="input sm" value={ids[stage]}
               onChange={(e) => setIds({ ...ids, [stage]: Number(e.target.value) })}>
-              <option value={0}>{stage === 'review' ? 'none — open the pull straight away' : 'none — ask each time'}</option>
+              <option value={0}>
+                {stage === 'review' ? 'none — open the pull straight away'
+                  : stage === 'endpoints' ? 'none — skip the endpoint check'
+                  : 'none — ask each time'}
+              </option>
               {options(stage)}
             </select>
           </label>
@@ -251,6 +262,13 @@ export function PipelineSettings({ repo, board, agents, onDone }: {
         Naming a review agent is what lets gatekeep hand every finished implement
         run on without asking. It reviews, posts the verdict on the issue, and
         only an explicit approve opens the pull request.
+      </p>
+      <p className="hint tiny">
+        Naming an endpoints agent adds one more hop on a repository with a start
+        command: after the review approves, gatekeep starts the branch's app on
+        this machine with no secrets, the agent calls every route it can find,
+        and the pull request opens only on an explicit pass. A repository with
+        no start command skips it.
       </p>
       <p className="hint tiny">
         A plan ends with a size: small, medium or large. A card whose plan said

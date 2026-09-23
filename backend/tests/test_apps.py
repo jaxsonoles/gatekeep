@@ -144,13 +144,14 @@ class TestNewApp:
                                  (repo["id"],)).fetchone()
             roles = {r["name"]: r["slug"] for r in conn.execute(
                 """SELECT a.name, ro.slug FROM agents a JOIN agent_roles ro
-                   ON ro.id = a.role_id WHERE a.id IN (?, ?, ?)""",
+                   ON ro.id = a.role_id WHERE a.id IN (?, ?, ?, ?)""",
                 (board["spec_agent_id"], board["implement_agent_id"],
-                 board["implement_large_agent_id"]))}
+                 board["implement_large_agent_id"], board["endpoints_agent_id"]))}
             run = conn.execute("SELECT * FROM agent_runs WHERE repo_id=?",
                                (repo["id"],)).fetchone()
         assert roles == {"App planner": "spec", "App builder": "app",
-                         "App builder (large)": "implement-large"}
+                         "App builder (large)": "implement-large",
+                         "App checker": "endpoints"}
         assert board["review_agent_id"] is None
         assert board["implement_small_agent_id"] is None
         assert run["stage"] == "spec" and run["agent_id"] == board["spec_agent_id"]
@@ -162,10 +163,10 @@ class TestNewApp:
         with cursor() as conn:
             count = conn.execute(
                 "SELECT COUNT(*) FROM agents WHERE name IN "
-                "('App planner','App builder','App builder (large)') "
+                "('App planner','App builder','App builder (large)','App checker') "
                 "AND owner_id=(SELECT owner_id FROM repos WHERE id=?)",
                 (app_repo["id"],)).fetchone()[0]
-        assert count == 3
+        assert count == 4
 
     def test_is_human_only(self, user, agent_token, as_agent):
         from gatekeep.auth import ALL_SCOPES

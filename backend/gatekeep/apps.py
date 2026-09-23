@@ -36,6 +36,9 @@ BUILDER = ("App builder", "app")
 # The plan sizes each build (rule 22). Small falls back to App builder, which
 # is already the cheap tier; large gets the strongest model and room to finish.
 BUILDER_LARGE = ("App builder (large)", "implement-large")
+# The last check before a pull opens: boots the head and calls its routes.
+# An app always has a start command, so the hop always applies to one.
+CHECKER = ("App checker", "endpoints")
 
 ENV_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
 # What gatekeep itself sets, or what would change how the process starts
@@ -266,6 +269,7 @@ def create(conn: sqlite3.Connection, actor: Actor, name: str, idea: str,
     planner = ensure_agent(conn, actor, *PLANNER)
     builder = ensure_agent(conn, actor, *BUILDER)
     big = ensure_agent(conn, actor, *BUILDER_LARGE)
+    checker = ensure_agent(conn, actor, *CHECKER)
     git_dir = gitcmd.init_repo(owner["username"], name, "main")
     gitcmd.commit_files(git_dir, "main", template_files(name, idea),
                         owner["display_name"] or owner["username"],
@@ -288,9 +292,11 @@ def create(conn: sqlite3.Connection, actor: Actor, name: str, idea: str,
     board = pipeline.ensure_board(conn, repo_id)
     conn.execute(
         "UPDATE boards SET spec_agent_id=?, implement_agent_id=?, review_agent_id=NULL, "
-        "implement_large_agent_id=? WHERE id=?", (planner, builder, big, board["id"]))
+        "implement_large_agent_id=?, endpoints_agent_id=? WHERE id=?",
+        (planner, builder, big, checker, board["id"]))
     audit(conn, actor, "board.pipeline", repo_id,
-          f"spec #{planner}, implement #{builder}, implement large #{big}, review off")
+          f"spec #{planner}, implement #{builder}, implement large #{big}, review off, "
+          f"endpoints #{checker}")
     board = conn.execute("SELECT * FROM boards WHERE id=?", (board["id"],)).fetchone()
 
     repo = conn.execute(

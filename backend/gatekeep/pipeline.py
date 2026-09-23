@@ -291,13 +291,17 @@ def _task_for(conn: sqlite3.Connection, card: sqlite3.Row, repo: sqlite3.Row,
         context.append(f"stage:          {card['stage']}")
     if _get(card, "size"):
         context.append(f"size:           {card['size']}, as the plan judged the build")
-    if card["stage"] == "review":
+    if card["stage"] in ("review", "endpoints"):
         # What the reviewer would otherwise spend its budget finding out. The
         # repository's own check already ran against this branch; its verdict
         # is a fact of the run, so it travels here rather than being re-run.
         last = last_run(conn, card["id"], "implement")
         if last is not None:
             context.append(f"check:          {describe_check(last)}")
+    if card["stage"] == "endpoints":
+        context.append("app:            gatekeep has started this branch's app on "
+                       "loopback with no secrets and a scratch data directory; "
+                       "call the fetch tool with a method and a path to reach it")
     elif card["stage"] == "implement" and (_get(repo, "verify_cmd") or "").strip():
         # The same fact, one stage earlier: gatekeep runs this the moment the
         # run stops, against the branch. An agent that does not know that runs
@@ -372,10 +376,15 @@ def open_run(conn: sqlite3.Connection, actor: Actor, repo: sqlite3.Row,
 # --------------------------------------------------------------------------- #
 
 # What a card can be sent to. `spec` and `implement` are a person's choice;
-# `review` is the one hop gatekeep makes on its own, after an implement run
-# lands. A stage is a role for the run and a rule for what happens after it,
-# and the card records the last one it was sent to.
-STAGES = ("spec", "implement", "review")
+# `review` is the hop gatekeep makes on its own after an implement run lands,
+# and `endpoints` the one after a review approves, on a repository with a
+# start command: the head is booted and its routes called before the pull
+# opens. A stage is a role for the run and a rule for what happens after it,
+# and the card records the last one it was sent to. A person may send a card
+# to SENDABLE only; `endpoints` is gatekeep's alone, so a run that boots an
+# app on this machine is never a button an agent token can press.
+STAGES = ("spec", "implement", "review", "endpoints")
+SENDABLE = ("spec", "implement", "review")
 
 # How big a plan says its build is. The one place an implement run's agent
 # is chosen by something other than a person: the spec ends with a `## Size`
@@ -795,22 +804,76 @@ def spec_size(plan: str) -> str:
     return ""
 
 
+def _verdict_line(summary: str, *, head: int | None = 12) -> str | None:
+    """The value after `Verdict:` in the first `head` lines, or the last
+    lines when `head` is None (the endpoint report ends with its verdict).
+    None when there is no such line."""
+    lines = (summary or "").splitlines()
+    lines = lines[:head] if head is not None else lines[-12:]
+    for raw in lines:
+        line = raw.strip().strip("*_#> ").lower()
+        if line.startswith("verdict"):
+            return line[len("verdict"):].lstrip(" :*_-").strip()
+    return None
+
+
 def review_verdict(summary: str) -> str | None:
     """'approve', 'changes', or None when the review never said."""
-    for raw in (summary or "").splitlines()[:12]:
-        line = raw.strip().strip("*_#> ").lower()
-        if not line.startswith("verdict"):
-            continue
-        value = line[len("verdict"):].lstrip(" :*_-").strip()
-        if any(value.startswith(w) for w in _CHANGES):
-            return "changes"
-        words = value.replace(",", " ").replace(".", " ").split()
-        if words and words[0] in _APPROVE:
-            if _conditional(words[1:]):
-                return "changes"
-            return "approve"
+    value = _verdict_line(summary)
+    if value is None:
         return None
+    if any(value.startswith(w) for w in _CHANGES):
+        return "changes"
+    words = value.replace(",", " ").replace(".", " ").split()
+    if words and words[0] in _APPROVE:
+        if _conditional(words[1:]):
+            return "changes"
+        return "approve"
     return None
+
+
+_PASS = ("pass", "passed", "passing", "ok")
+_FAIL = ("fail", "failed", "failing")
+
+
+def endpoint_verdict(summary: str) -> str:
+    """'pass' or 'fail', with the review's bias: absent, hedged or anything
+    else is 'fail'. The endpoint report ends with its verdict, so the line is
+    looked for at the end as well as the start."""
+    value = _verdict_line(summary, head=None)
+    if value is None:
+        value = _verdict_line(summary)
+    if value is None:
+        return "fail"
+    words = value.replace(",", " ").replace(".", " ").split()
+    if not words:
+        return "fail"
+    if words[0] in _FAIL:
+        return "fail"
+    if words[0] in _PASS and not _conditional(words[1:]):
+        return "pass"
+    return "fail"
+
+
+def endpoints_passed(conn: sqlite3.Connection, repo_id: int, head_sha: str) -> bool:
+    """Whether the endpoint check has already passed on this exact tree, so
+    a second review of the same head does not boot and probe it again
+    (`reviewed_tip`'s reasoning)."""
+    if not head_sha:
+        return False
+    return conn.execute(
+        """SELECT 1 FROM checks WHERE repo_id=? AND head_sha=? AND kind='endpoints'
+           AND status='passed' LIMIT 1""", (repo_id, head_sha)).fetchone() is not None
+
+
+def wants_endpoints(conn: sqlite3.Connection, repo: sqlite3.Row, board: sqlite3.Row,
+                    head_sha: str) -> bool:
+    """Whether a pull for this head is owed the endpoint hop first: the
+    repository has a start command, the board names a checker, and this
+    tree has not already passed it."""
+    return (bool((_get(repo, "preview_cmd") or "").strip())
+            and bool(stage_agent(board, "endpoints"))
+            and not endpoints_passed(conn, repo["id"], head_sha))
 
 
 # --------------------------------------------------------------------------- #
@@ -969,7 +1032,7 @@ def evidence(conn: sqlite3.Connection, run: sqlite3.Row,
         "cost_usd": run["cost_usd"],
         "num_turns": run["num_turns"],
         "duration_ms": run["duration_ms"],
-        "check": {"status": "none", "checks": []},
+        "check": {"status": "none", "checks": [], "endpoints": "none"},
         "diff": None,
         "base_sha": "",
         "card": None,
@@ -987,7 +1050,9 @@ def evidence(conn: sqlite3.Connection, run: sqlite3.Row,
     if run["head_sha"]:
         rows = checks.newest_batch(conn, repo["id"], run["head_sha"])
         out["check"] = {"status": checks.batch_status(rows),
-                        "checks": [checks.to_json(r, owner_view=owner_view) for r in rows]}
+                        "checks": [checks.to_json(r, owner_view=owner_view) for r in rows],
+                        "endpoints": checks.endpoints_status(conn, repo["id"],
+                                                             run["head_sha"])}
         if out["base_sha"]:
             try:
                 out["diff"] = gitcmd.diff_stat(git_dir, out["base_sha"], run["head_sha"])

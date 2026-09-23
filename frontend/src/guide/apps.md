@@ -9,7 +9,7 @@ gatekeep then does the setup you would otherwise do by hand:
 - makes a repository from its web app template, a small Python server with a plain HTML page and nothing to install
 - saves the start command `python3 -m app` and the check `python3 -m unittest -q`
 - turns on **Auto-approve safe commands** for the repository, so a build does not wait for you to allow reading files or running its tests
-- makes three agents the first time, **App planner** on the Spec role, **App builder** on the App role and **App builder (large)** on the Implement (large) role, and names them as this board's Plan, Build and large-build agents, with no reviewer
+- makes four agents the first time, **App planner** on the Spec role, **App builder** on the App role, **App builder (large)** on the Implement (large) role and **App checker** on the Endpoint checker role, and names them as this board's Plan, Build, large-build and endpoints agents, with no reviewer
 - files your sentence as an issue and sends its card to **Plan**
 
 You land on the repository's **App** tab.

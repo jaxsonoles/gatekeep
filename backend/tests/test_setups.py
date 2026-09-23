@@ -107,7 +107,8 @@ class TestAdopting:
                                json={"target_repo_id": target["id"]})
         assert res.status_code == 201, res.text
         made = res.json()
-        assert made["columns"] == 5 and made["stages_unset"] == ["spec", "review"]
+        assert made["columns"] == 5
+        assert made["stages_unset"] == ["spec", "review", "endpoints"]
         assert len(made["agents"]) == 1 and len(made["roles"]) == 1
 
         board = second_user.get(f"/api/repos/{target['full_name']}/board").json()

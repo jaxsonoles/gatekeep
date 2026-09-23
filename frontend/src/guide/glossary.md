@@ -4,7 +4,8 @@
 | **Card** | The issue's shadow on the board. It carries the stage it was last sent to, its branch, and its position in a column. |
 | **Board** | One per repository. Columns with roles; cards move between them as runs happen. |
 | **Column role** | backlog, ready, doing, review, done or plain. The role is what gatekeep moves cards by; the name is a label. |
-| **Stage** | One of spec, implement or review. What you send a card to. |
+| **Stage** | One of spec, implement, review or endpoints. You send a card to the first three; endpoints is gatekeep's own hop. |
+| **Endpoint check** | gatekeep starts the branch's app with no secrets and an agent calls its routes with the **fetch** tool. Pass opens the pull request; fail sends the card back like a review asking for changes. |
 | **Size** | The plan's one-word estimate of a build: small, medium or large. Kept on the card, and it picks which implement agent builds it. |
 | **Done when** | The plan's acceptance criteria, one per line. The reviewer checks the branch against them. A plan without the list is not built until you press **Build**. |
 | **Pipeline** | The fixed order spec, implement, review, pull request, and the setting that names an agent for each stage. |

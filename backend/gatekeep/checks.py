@@ -248,21 +248,35 @@ def batch_status(rows: list[sqlite3.Row]) -> str:
 
 def newest_batch(conn: sqlite3.Connection, repo_id: int,
                  head_sha: str) -> list[sqlite3.Row]:
-    """Every row of the newest batch on this head, in the order they ran."""
+    """Every row of the newest batch on this head, in the order they ran.
+    The endpoint check is its own verdict on the head, from a run of its
+    own, so it is read by `endpoints_status` and never mistaken for the
+    newest batch of the repository's checks."""
     if not head_sha:
         return []
     latest = conn.execute(
-        """SELECT batch FROM checks WHERE repo_id=? AND head_sha=?
+        """SELECT batch FROM checks WHERE repo_id=? AND head_sha=? AND kind != 'endpoints'
            ORDER BY id DESC LIMIT 1""", (repo_id, head_sha)).fetchone()
     if latest is None:
         return []
     return conn.execute(
-        "SELECT * FROM checks WHERE repo_id=? AND head_sha=? AND batch=? ORDER BY id",
+        """SELECT * FROM checks WHERE repo_id=? AND head_sha=? AND batch=?
+           AND kind != 'endpoints' ORDER BY id""",
         (repo_id, head_sha, latest["batch"])).fetchall()
 
 
 def head_status(conn: sqlite3.Connection, repo_id: int, head_sha: str) -> str:
     return batch_status(newest_batch(conn, repo_id, head_sha))
+
+
+def endpoints_status(conn: sqlite3.Connection, repo_id: int, head_sha: str) -> str:
+    """The newest endpoint verdict on this head: passed, failed, or 'none'."""
+    if not head_sha:
+        return "none"
+    row = conn.execute(
+        """SELECT status FROM checks WHERE repo_id=? AND head_sha=? AND kind='endpoints'
+           ORDER BY id DESC LIMIT 1""", (repo_id, head_sha)).fetchone()
+    return row["status"] if row is not None else "none"
 
 
 def to_json(row: sqlite3.Row, *, owner_view: bool) -> dict[str, Any]:
@@ -316,4 +330,5 @@ def pull_state(conn: sqlite3.Connection, repo: sqlite3.Row, pull: sqlite3.Row,
         "checks": [to_json(r, owner_view=owner_view) for r in rows],
         "checked_at": rows[-1]["finished_at"] if rows else None,
         "run_id": rows[-1]["run_id"] if rows else None,
+        "endpoints": endpoints_status(conn, repo["id"], head),
     }

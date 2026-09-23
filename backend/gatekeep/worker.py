@@ -550,20 +550,96 @@ def run_account(run: sqlite3.Row) -> HostAccount | None:
     return account
 
 
-def relay_config(run_id: int, token: str) -> str:
+def relay_config(run_id: int, token: str, port: int | None = None) -> str:
     """The one MCP server a run gets: gatekeep's own relay, as source on the
     command line the way hostside travels, under the system interpreter so
     another account can run it. The URL is loopback, which is the only
-    address gatekeep binds."""
+    address gatekeep binds. `port` is the app an endpoints run may reach with
+    the relay's second tool, `fetch`; without it the tool is not offered."""
     source = Path(relay.__file__).read_text(encoding="utf-8")
+    env = {"GATEKEEP_RELAY_URL": f"http://{config.HOST}:{config.PORT}",
+           "GATEKEEP_RELAY_RUN": str(run_id),
+           "GATEKEEP_RELAY_TOKEN": token,
+           "GATEKEEP_RELAY_WAIT": str(config.PROMPT_SECONDS)}
+    if port:
+        env["GATEKEEP_RELAY_PORT"] = str(port)
     return json.dumps({"mcpServers": {relay.SERVER_NAME: {
-        "command": config.HOST_PYTHON,
-        "args": ["-I", "-c", source],
-        "env": {"GATEKEEP_RELAY_URL": f"http://{config.HOST}:{config.PORT}",
-                "GATEKEEP_RELAY_RUN": str(run_id),
-                "GATEKEEP_RELAY_TOKEN": token,
-                "GATEKEEP_RELAY_WAIT": str(config.PROMPT_SECONDS)},
-    }}})
+        "command": config.HOST_PYTHON, "args": ["-I", "-c", source], "env": env}}})
+
+
+class BootFailed(Exception):
+    """The head's app did not come up for the endpoint check. The message is
+    what a person reads; `output` is what the app printed."""
+
+    def __init__(self, message: str, output: str = "") -> None:
+        super().__init__(message)
+        self.output = output
+
+
+def boot_app(run_id: int, workdir: Path, repo: sqlite3.Row,
+             account: HostAccount | None) -> tuple[subprocess.Popen, int, Path]:
+    """Start the branch's app for an endpoints run the way a deploy would,
+    minus everything a deploy has that a check must not: no secrets, a
+    scratch data directory, loopback only. Returns (process, port, log).
+    Raises BootFailed when the port never answers."""
+    from . import preview
+
+    command = (repo["preview_cmd"] or "").strip()
+    with cursor() as conn:
+        port = preview._allocate_port(conn)
+    env = preview.preview_env(port)
+    data_dir = config.WORK_DIR / f"run-{run_id}.data"
+    shutil.rmtree(data_dir, ignore_errors=True)
+    data_dir.mkdir(parents=True, exist_ok=True)
+    env["APP_DATA_DIR"] = str(data_dir)
+    log_path = config.WORK_DIR / f"run-{run_id}.app.log"
+    log_event(run_id, "system", f"starting the app on 127.0.0.1:{port} for the endpoint "
+                                "check — no secrets, scratch data directory")
+    try:
+        log = log_path.open("wb", buffering=0)
+    except OSError as exc:
+        raise BootFailed(f"could not open a log for the app: {exc}") from exc
+    try:
+        if account is None:
+            proc = subprocess.Popen(
+                command, cwd=str(workdir), env=env, shell=True, stdout=log,
+                stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                start_new_session=True)
+        else:
+            proc = hostaccount.popen(account, ["/bin/sh", "-c", command],
+                                     cwd=str(workdir),
+                                     timeout=config.RUN_TIMEOUT_SECONDS + 120,
+                                     merge_stderr=True,
+                                     extra_env={"PORT": str(port), "HOST": env["HOST"],
+                                                "APP_DATA_DIR": str(data_dir)})
+            threading.Thread(target=_pump, daemon=True,
+                             args=(proc.stdout, lambda line: log.write(line.encode()))).start()
+    except OSError as exc:
+        log.close()
+        raise BootFailed(f"could not start the app: {exc}") from exc
+    deadline = time.monotonic() + config.PREVIEW_BOOT_SECONDS
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            printed = preview.tail_log({"log_path": str(log_path)}, 4000)
+            raise BootFailed(f"the app exited with {proc.returncode} before it answered "
+                             f"on port {port}", printed)
+        if preview.accepting(port):
+            log_event(run_id, "system", f"the app answers on port {port}")
+            return proc, port, log_path
+        time.sleep(0.25)
+    _kill_group(proc)
+    printed = preview.tail_log({"log_path": str(log_path)}, 4000)
+    raise BootFailed(f"the app did not answer on port {port} within "
+                     f"{config.PREVIEW_BOOT_SECONDS}s — check it binds $PORT on $HOST",
+                     printed)
+
+
+def stop_app(run_id: int, proc: subprocess.Popen | None, log_path: Path | None) -> None:
+    if proc is not None and proc.poll() is None:
+        _kill_group(proc)
+    shutil.rmtree(config.WORK_DIR / f"run-{run_id}.data", ignore_errors=True)
+    if log_path is not None:
+        log_path.unlink(missing_ok=True)
 
 
 def sandbox_argv(worktree: Path, git_dir: Path | None,
@@ -1377,9 +1453,9 @@ def advance_card(run_id: int, card_id: int | None, branch: str) -> None:
                     if handed is None:
                         logs.append(("error", "could not hand on to review"))
             if handed is None and not stalled:
-                pull = pipeline.open_pull_for_card(conn, repo, card, finished)
-                pipeline.land(conn, card_id, "review", branch)
-                note = "no reviewer set — waiting for you"
+                handed, pull, note = _pull_or_endpoints(
+                    conn, repo, board, card, finished, None, branch,
+                    "no reviewer set — waiting for you")
         elif stage == "review":
             verdict = pipeline.review_verdict(finished["summary"] or "")
             head = {"approve": "## Review — approved",
@@ -1388,10 +1464,9 @@ def advance_card(run_id: int, card_id: int | None, branch: str) -> None:
             pipeline.report_to_issue(conn, repo, card, finished, head)
             if verdict == "approve":
                 implemented = pipeline.last_run(conn, card_id, "implement") or finished
-                pull = pipeline.open_pull_for_card(conn, repo, card, implemented,
-                                                   review=finished)
-                pipeline.land(conn, card_id, "review", branch)
-                note = "approved by the reviewer"
+                handed, pull, note = _pull_or_endpoints(
+                    conn, repo, board, card, implemented, finished, branch,
+                    "approved by the reviewer")
             else:
                 # Back to the implementer, with the findings on the issue —
                 # by itself when the repository's loop allows it, else by a
@@ -1410,6 +1485,46 @@ def advance_card(run_id: int, card_id: int | None, branch: str) -> None:
                     note = ("the reviewer asked for changes" if verdict == "changes"
                             else "the review gave no verdict")
                     note += f" — {why}" if why else " — back in Backlog"
+        elif stage == "endpoints":
+            # The report's last line is the verdict, parsed with the review's
+            # bias: absent or hedged is fail. The verdict is also a check row
+            # on the head, so a second review of the same tree skips this hop.
+            verdict = pipeline.endpoint_verdict(finished["summary"] or "")
+            pipeline.report_to_issue(conn, repo, card, finished,
+                                     "## Endpoints — passed" if verdict == "pass"
+                                     else "## Endpoints — failed")
+            git_dir = gitcmd.repo_path(repo["owner_name"], repo["name"])
+            try:
+                base_sha = gitcmd.resolve(git_dir, repo["default_branch"])
+            except gitcmd.GitError:
+                base_sha = ""
+            checks.record(conn, repo_id=repo["id"], kind="endpoints", name="endpoints",
+                          head_sha=finished["head_sha"], base_sha=base_sha,
+                          status="passed" if verdict == "pass" else "failed",
+                          exit_code=None, run_id=run_id,
+                          output=(finished["summary"] or "")[:4000])
+            if verdict == "pass":
+                implemented = pipeline.last_run(conn, card_id, "implement") or finished
+                review = pipeline.last_run(conn, card_id, "review")
+                pull = pipeline.open_pull_for_card(conn, repo, card, implemented,
+                                                   review=review)
+                pipeline.land(conn, card_id, "review", branch)
+                note = "the endpoint check passed"
+            else:
+                # Exactly as a review that asked for changes: the report is
+                # the next pass's brief, by itself under the loop or by a person.
+                why = ""
+                try:
+                    handed, which = pipeline.auto_dispatch(
+                        conn, repo, board, card, "implement", branch)
+                except pipeline.BudgetExceeded:
+                    why = "the monthly budget is spent — waiting for you"
+                else:
+                    why = "" if handed is not None else which
+                if handed is None:
+                    pipeline.land(conn, card_id, "backlog", branch)
+                    note = "the endpoint check failed" + (f" — {why}" if why
+                                                          else " — back in Backlog")
         else:
             pipeline.land(conn, card_id, "review", branch)
             note = ""
@@ -1419,11 +1534,40 @@ def advance_card(run_id: int, card_id: int | None, branch: str) -> None:
     if pull is not None:
         log_event(run_id, "pull", f"opened pull #{pull['number']} for {branch}")
     if handed is not None:
-        target = "review" if stage == "implement" else "implement"
+        target = handed["stage"] or ("review" if stage == "implement" else "implement")
         log_event(run_id, "system", f"handed on to {target} as run #{handed['id']}"
                   + (f" ({which})" if which else ""))
     else:
         _needs_eyes(run_id, note)
+
+
+def _pull_or_endpoints(conn: sqlite3.Connection, repo: sqlite3.Row, board: sqlite3.Row,
+                       card: sqlite3.Row, implemented: sqlite3.Row,
+                       review: sqlite3.Row | None, branch: str,
+                       note: str) -> tuple[sqlite3.Row | None, sqlite3.Row | None, str]:
+    """The last hop before a pull opens. On a repository with a start command
+    and a checker named under Pipeline, the head is booted and its routes
+    called first, once per tree, as gatekeep and free of the pass count like
+    the review; otherwise, or once that has passed, the pull opens now.
+    Returns (handed run, pull, note)."""
+    head = implemented["head_sha"] or ""
+    if pipeline.wants_endpoints(conn, repo, board, head):
+        try:
+            handed, _ = pipeline.auto_dispatch(conn, repo, board, card, "endpoints",
+                                               branch, counted=False)
+        except pipeline.BudgetExceeded:
+            pipeline.land(conn, card["id"], "backlog", branch)
+            return None, None, "the monthly budget is spent — endpoint check not run, waiting for you"
+        if handed is not None:
+            return handed, None, ""
+        # A checker that could not be opened is not a reason to skip the
+        # check: the card waits with the reason rather than reaching a pull
+        # its owner asked to have checked first.
+        pipeline.land(conn, card["id"], "backlog", branch)
+        return None, None, "could not hand on to the endpoint check — waiting for you"
+    pull = pipeline.open_pull_for_card(conn, repo, card, implemented, review=review)
+    pipeline.land(conn, card["id"], "review", branch)
+    return None, pull, note
 
 
 def _card_context(conn: sqlite3.Connection, card_id: int) -> tuple[
@@ -1464,7 +1608,7 @@ def hand_back(run_id: int, card_id: int | None, branch: str, *,
             stage = card["stage"] if card is not None else ""
             # Not a spec: it asks a person things, and a second one asks the
             # same things. The coding stages are the ones a retry can fix.
-            if repo is not None and stage in ("implement", "review"):
+            if repo is not None and stage in ("implement", "review", "endpoints"):
                 try:
                     handed, note = pipeline.auto_dispatch(
                         conn, repo, board, card, stage, branch)
@@ -1729,6 +1873,9 @@ def _execute(run: sqlite3.Row) -> None:
     relay_name = f"{copy_name}.mcp.json"
     code: int | None = None      # the CLI's, so the handler can report it if known
     stats: dict[str, Any] = {}
+    app_proc: subprocess.Popen | None = None
+    app_port: int | None = None
+    app_log: Path | None = None
     try:
         workdir = worktree
         if away is not None:
@@ -1744,20 +1891,6 @@ def _execute(run: sqlite3.Row) -> None:
             else:
                 prompt_file = config.WORK_DIR / prompt_name
                 prompt_file.write_text(policy["system_prompt"], encoding="utf-8")
-
-        if config.PROMPT_RELAY:
-            # Beside the worktree like the system prompt, and readable only
-            # as much as that is: the token in it asks, it never answers.
-            token = secrets.token_urlsafe(24)
-            with cursor() as conn:
-                conn.execute("UPDATE agent_runs SET relay_token=? WHERE id=?",
-                             (token, run_id))
-            text = relay_config(run_id, token)
-            if away is not None:
-                relay_file = homecopy.write(away, relay_name, text)
-            else:
-                relay_file = config.WORK_DIR / relay_name
-                relay_file.write_text(text, encoding="utf-8")
 
         setup_cmd = (repo["setup_cmd"] or "").strip()
         if setup_cmd:
@@ -1779,6 +1912,42 @@ def _execute(run: sqlite3.Row) -> None:
                                f"The agent never started.", check=True)
                 land_card(run_id, run["card_id"], branch, "backlog")
                 return
+
+        if run["stage"] == "endpoints":
+            # The head, running, is what this stage checks. A head that does
+            # not start has failed the check the way a red suite has: the
+            # verdict goes on the issue and the card goes back the same road.
+            try:
+                app_proc, app_port, app_log = boot_app(run_id, workdir, repo, away)
+            except BootFailed as exc:
+                log_event(run_id, "error", str(exc))
+                record_check(run_id, run["card_id"], repo, git_dir,
+                             worktree_head(worktree), "endpoints", "endpoints",
+                             "failed", None, f"{exc}\n\n{exc.output}".strip())
+                _finish(run_id, "failed", f"the app did not start: {exc}", None,
+                        "failed", None, tell=False,
+                        cause=_sentence(f"The app did not start for the endpoint check: {exc}"),
+                        fix="Read what the app printed on the issue; the work is on the branch.")
+                report_failure(run_id, run["card_id"],
+                               f"The endpoint check could not start the app: {exc}\n\n"
+                               "```\n" + exc.output[-6000:] + "\n```" if exc.output
+                               else f"The endpoint check could not start the app: {exc}")
+                hand_back(run_id, run["card_id"], branch, again=True)
+                return
+
+        if config.PROMPT_RELAY:
+            # Beside the worktree like the system prompt, and readable only
+            # as much as that is: the token in it asks, it never answers.
+            token = secrets.token_urlsafe(24)
+            with cursor() as conn:
+                conn.execute("UPDATE agent_runs SET relay_token=? WHERE id=?",
+                             (token, run_id))
+            text = relay_config(run_id, token, app_port)
+            if away is not None:
+                relay_file = homecopy.write(away, relay_name, text)
+            else:
+                relay_file = config.WORK_DIR / relay_name
+                relay_file.write_text(text, encoding="utf-8")
 
         sandbox: list[str] | None = None
         if away is None and config.RUN_SANDBOX:
@@ -1904,6 +2073,7 @@ def _execute(run: sqlite3.Row) -> None:
                 fix="Check the server log, then run again.")
         land_card(run_id, run["card_id"], branch, "backlog")
     finally:
+        stop_app(run_id, app_proc, app_log)
         if away is not None:
             homecopy.cleanup(away, copy_name, prompt_name, relay_name)
         else:

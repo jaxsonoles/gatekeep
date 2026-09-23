@@ -371,6 +371,9 @@ CREATE TABLE IF NOT EXISTS boards (
     -- falls back to it; medium always uses it.
     implement_small_agent_id INTEGER REFERENCES agents(id) ON DELETE SET NULL,
     implement_large_agent_id INTEGER REFERENCES agents(id) ON DELETE SET NULL,
+    -- The last hop before a pull opens, on a repository with a start command:
+    -- boots the head and calls its routes. Empty skips it.
+    endpoints_agent_id INTEGER REFERENCES agents(id) ON DELETE SET NULL,
     UNIQUE (repo_id, name)
 );
 
@@ -925,6 +928,7 @@ MIGRATIONS: tuple[tuple[str, str, str], ...] = (
     ("cards", "budget_usd", "REAL NOT NULL DEFAULT 0"),
     ("checks", "command", "TEXT NOT NULL DEFAULT ''"),
     ("checks", "timeout", "INTEGER NOT NULL DEFAULT 0"),
+    ("boards", "endpoints_agent_id", "INTEGER REFERENCES agents(id) ON DELETE SET NULL"),
 )
 
 # Indexes over migrated columns. They cannot live in SCHEMA, which runs before

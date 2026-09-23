@@ -24,7 +24,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from ..access import check_read, check_write, load_repo
-from ..pipeline import (GAP, SIZED, STAGES, BudgetExceeded, _slug, _tail_position, _task_for,
+from ..pipeline import (GAP, SENDABLE, SIZED, STAGES, BudgetExceeded, _slug, _tail_position, _task_for,
                         backlog_column, check_blocker, check_budget, column_by_role,
                         dispatch_stage, ensure_board, in_flight, insert_card,
                         open_run, policy_for_agent)
@@ -85,6 +85,9 @@ class PipelineBody(BaseModel):
     # The builders a plan's size picks instead of implement; empty falls back.
     implement_small_agent_id: int | None = None
     implement_large_agent_id: int | None = None
+    # The endpoint checker, run after a review approves on a repository with
+    # a start command. Empty skips the hop.
+    endpoints_agent_id: int | None = None
 
 
 class DispatchBody(BaseModel):
@@ -433,10 +436,12 @@ def set_pipeline(owner: str, name: str, body: PipelineBody,
                                 detail=f"unknown {slot.replace('_', ' ')} agent")
     conn.execute(
         """UPDATE boards SET spec_agent_id=?, implement_agent_id=?, review_agent_id=?,
-                             implement_small_agent_id=?, implement_large_agent_id=?
+                             implement_small_agent_id=?, implement_large_agent_id=?,
+                             endpoints_agent_id=?
            WHERE id=?""",
         (chosen["spec"], chosen["implement"], chosen["review"],
-         chosen["implement_small"], chosen["implement_large"], board["id"]))
+         chosen["implement_small"], chosen["implement_large"], chosen["endpoints"],
+         board["id"]))
     audit(conn, actor, "board.pipeline", repo["id"],
           ", ".join(f"{slot} #{agent_id}" if agent_id else f"{slot} off"
                     for slot, agent_id in chosen.items()))
@@ -454,9 +459,11 @@ def dispatch_card(owner: str, name: str, number: int, body: DispatchBody,
     check_write(repo, actor, "runs:write")
     board = ensure_board(conn, repo["id"])
     card = _load_card(conn, board["id"], number)
-    if body.stage and body.stage not in STAGES:
+    if body.stage and body.stage not in SENDABLE:
+        # `endpoints` is gatekeep's own hop: it boots an app on this machine,
+        # and that is never a button, least of all one a token can press.
         raise HTTPException(status_code=400,
-                            detail=f"stage must be one of {', '.join(STAGES)}")
+                            detail=f"stage must be one of {', '.join(SENDABLE)}")
     narrow = {"model": body.model, "max_budget_usd": body.max_budget_usd}
     if any(narrow.values()) and actor.kind != "user":
         raise HTTPException(status_code=403,
