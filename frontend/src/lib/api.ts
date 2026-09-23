@@ -373,6 +373,43 @@ export interface Pull extends Issue {
 
 export type MergeMethod = 'merge' | 'squash' | 'rebase'
 
+/** One check gatekeep ran, bound to the commit it judged. `output` is the
+ *  owner's alone and comes back empty for anyone else. */
+export interface Check {
+  id: number; kind: string; name: string; batch: string
+  head_sha: string; base_sha: string
+  status: 'queued' | 'running' | 'passed' | 'failed' | 'timeout' | 'error'
+  exit_code: number | null; run_id: number | null; pull_id: number | null
+  output: string
+  created_at: string; started_at: string | null; finished_at: string | null
+}
+
+/** What a pull's tip has been checked with, read off the refs as they are
+ *  now. 'stale' is a branch or base that moved past the last check; 'none'
+ *  is never checked. Neither counts as passed. */
+export interface CheckState {
+  status: 'passed' | 'failed' | 'timeout' | 'error' | 'running' | 'queued' | 'stale' | 'none'
+  head_sha: string; base_sha: string; stale_base: boolean
+  checks: Check[]
+  checked_at: string | null; run_id: number | null
+}
+
+/** A run's bundle: what it left, what checked it, what it cost, and what the
+ *  plan said should prove it. Rows and refs, never the agent's impression. */
+export interface Evidence {
+  run_id: number; status: string; stage: Stage; summary: string
+  branch: string; commit_sha: string; head_sha: string; base_sha: string
+  verify_status: VerifyStatus; verify_exit_code: number | null
+  cost_usd: number | null; num_turns: number | null; duration_ms: number | null
+  check: { status: CheckState['status']; checks: Check[] }
+  diff: { files: { path: string; additions: number; deletions: number; binary: boolean }[]
+          stats: DiffStats } | null
+  card: { number: number; title: string; auto_runs: number; passes: number
+          spent_usd: number; runs: number; budget_usd: number } | null
+  plan_checks: string[]; plan_done_when: string[]
+  pull_number: number | null
+}
+
 /** What merging would meet, computed by git on every read of an open pull. */
 export interface MergeStatus {
   mergeable: boolean
@@ -767,6 +804,8 @@ export interface Card {
   size: Size
   /** Why the newest plan was not built on its own: '' | questions | done-when. */
   plan_gap?: string
+  /** What this card's runs may cost together; 0 is no cap. A person's to set. */
+  budget_usd?: number
   author: Author; created_at: string; updated_at: string
   agent_name: string | null
   run_status: string | null

@@ -5,7 +5,7 @@ import sqlite3
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
-from .. import gitcmd
+from .. import checks, gitcmd
 from ..access import (check_participate, check_read, check_write, create_pull_row, git_dir,
                       load_repo)
 from ..auth import Actor, audit, current_actor, optional_actor
@@ -297,11 +297,17 @@ def get_pull(owner: str, name: str, number: int,
     except gitcmd.GitError:
         diff = None
     merge = None
+    check = None
     if row["state"] == "open":
         merge = gitcmd.merge_status(gd, row["base_branch"], row["head_branch"])
         merge["defaults"] = {m: merge_message(gd, row, m)
                              for m in gitcmd.MERGE_METHODS}
-    return {"pull": _row(row), "diff": diff, "merge": merge}
+        # Read off the tip as it is now, never off the body: the body was
+        # true of one commit and this pull may have moved since.
+        owner_view = (actor is not None and actor.kind == "user"
+                      and actor.user_id == repo["owner_id"])
+        check = checks.pull_state(conn, repo, row, owner_view=owner_view)
+    return {"pull": _row(row), "diff": diff, "merge": merge, "check": check}
 
 
 def merge_message(gd, pull: sqlite3.Row, method: str) -> dict[str, str]:

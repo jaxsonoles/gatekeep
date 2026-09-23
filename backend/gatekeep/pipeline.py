@@ -46,6 +46,29 @@ def check_budget(conn: sqlite3.Connection, repo: sqlite3.Row) -> None:
                              f"spent (${spent:.2f} so far this month)")
 
 
+def card_spend(conn: sqlite3.Connection, card_id: int) -> tuple[float, int]:
+    """What every run on this card has cost together, and how many there were.
+    NULL costs stay out, as they do for the month."""
+    row = conn.execute(
+        "SELECT COALESCE(SUM(cost_usd), 0) AS spent, COUNT(*) AS runs "
+        "FROM agent_runs WHERE card_id = ?", (card_id,)).fetchone()
+    return float(row["spent"] or 0), int(row["runs"])
+
+
+def check_card_budget(conn: sqlite3.Connection, card: sqlite3.Row) -> None:
+    """The per-card brake. The month's budget bounds the repository; this one
+    bounds a card that keeps not converging, which the pass cap only bounds
+    between two presses. Same class as the month: refused at dispatch, never
+    mid-run."""
+    budget = float(_get(card, "budget_usd") or 0)
+    if budget <= 0:
+        return
+    spent, _ = card_spend(conn, card["id"])
+    if spent >= budget:
+        raise BudgetExceeded(f"card #{card['number']}'s budget of ${budget:.2f} is "
+                             f"spent (${spent:.2f} across its runs)")
+
+
 def check_blocker(conn: sqlite3.Connection, card: sqlite3.Row) -> None:
     blocker_id = _get(card, "blocked_by")
     if not blocker_id:
@@ -459,6 +482,7 @@ def dispatch_stage(conn: sqlite3.Connection, repo: sqlite3.Row, board: sqlite3.R
         raise ValueError(f"card #{card['number']} already has a run in flight")
     check_blocker(conn, card)
     check_budget(conn, repo)
+    check_card_budget(conn, card)
     agent_id = agent_id \
         or (stage_agent(board, stage, _get(card, "size") or "") if stage else None) \
         or card["agent_id"]
@@ -889,15 +913,97 @@ def pull_body(conn: sqlite3.Connection, card: sqlite3.Row, run: sqlite3.Row,
     if review is not None and review["summary"]:
         lines += ["---", "", f"**{review['agent_name'] or 'The reviewer'}** reviewed:",
                   "", review["summary"].strip(), ""]
-    detail = [f"branch `{card['branch']}`", f"run #{run['id']}"]
-    if run["verify_status"] == "passed":
-        detail.append("the repository's check passed")
-    elif run["verify_status"] in ("failed", "timeout", "error"):
-        detail.append(f"the repository's check reported `{run['verify_status']}`")
+    # The check's verdict is not pasted here: it is true of one commit and
+    # this text outlives it. The run's evidence page reads the check rows on
+    # whatever the tip is when somebody looks.
+    detail = [f"branch `{card['branch']}`",
+              f"[run #{run['id']} and its evidence](/runs/{run['id']})"]
     if run["cost_usd"] is not None:
         detail.append(f"${run['cost_usd']:.4f}")
     lines.append("From " + ", ".join(detail) + ".")
     return "\n".join(lines)
+
+
+# --------------------------------------------------------------------------- #
+# evidence — what a run left, as one thing
+# --------------------------------------------------------------------------- #
+
+def latest_plan(conn: sqlite3.Connection, card: sqlite3.Row) -> str:
+    """The newest `## Spec` posted on the card's issue, '' when none."""
+    if not card["issue_id"]:
+        return ""
+    row = conn.execute(
+        """SELECT body FROM issue_comments WHERE issue_id=? AND body LIKE '## Spec%'
+           ORDER BY id DESC LIMIT 1""", (card["issue_id"],)).fetchone()
+    return row["body"] if row is not None else ""
+
+
+def evidence(conn: sqlite3.Connection, run: sqlite3.Row,
+             owner_view: bool = True) -> dict[str, Any]:
+    """Everything a person or a gate needs to judge a run, in one dict.
+
+    Composed from rows and refs, never from the agent's impression: the
+    summary is quoted as the agent's, the rest is what gatekeep recorded.
+    `check` is the newest batch on the head the run left, so a later run on
+    the same branch shows here too; that is the point of binding a check to
+    a commit rather than a run.
+    """
+    from . import checks, gitcmd
+
+    repo = conn.execute(
+        """SELECT r.*, u.username AS owner_name FROM repos r
+           JOIN users u ON u.id = r.owner_id WHERE r.id=?""",
+        (run["repo_id"],)).fetchone()
+    card = conn.execute("SELECT * FROM cards WHERE id=?",
+                        (run["card_id"],)).fetchone() if run["card_id"] else None
+    out: dict[str, Any] = {
+        "run_id": run["id"],
+        "status": run["status"],
+        "stage": run["stage"],
+        "summary": run["summary"],
+        "branch": run["branch"],
+        "commit_sha": run["commit_sha"],
+        "head_sha": run["head_sha"],
+        "verify_status": run["verify_status"],
+        "verify_exit_code": run["verify_exit_code"],
+        "cost_usd": run["cost_usd"],
+        "num_turns": run["num_turns"],
+        "duration_ms": run["duration_ms"],
+        "check": {"status": "none", "checks": []},
+        "diff": None,
+        "base_sha": "",
+        "card": None,
+        "plan_checks": [],
+        "plan_done_when": [],
+        "pull_number": None,
+    }
+    if repo is None:
+        return out
+    git_dir = gitcmd.repo_path(repo["owner_name"], repo["name"])
+    try:
+        out["base_sha"] = gitcmd.resolve(git_dir, repo["default_branch"])
+    except gitcmd.GitError:
+        pass
+    if run["head_sha"]:
+        rows = checks.newest_batch(conn, repo["id"], run["head_sha"])
+        out["check"] = {"status": checks.batch_status(rows),
+                        "checks": [checks.to_json(r, owner_view=owner_view) for r in rows]}
+        if out["base_sha"]:
+            try:
+                out["diff"] = gitcmd.diff_stat(git_dir, out["base_sha"], run["head_sha"])
+            except gitcmd.GitError:
+                out["diff"] = None
+    if card is not None:
+        spent, runs = card_spend(conn, card["id"])
+        out["card"] = {"number": card["number"], "title": card["title"],
+                       "auto_runs": card["auto_runs"], "passes": config.LOOP_PASSES,
+                       "spent_usd": spent, "runs": runs,
+                       "budget_usd": float(_get(card, "budget_usd") or 0)}
+        out["pull_number"] = card["pull_number"]
+        plan = latest_plan(conn, card)
+        out["plan_checks"] = spec_checks(plan)
+        out["plan_done_when"] = spec_done_when(plan)
+    return out
 
 
 def card_for_pull(conn: sqlite3.Connection, repo_id: int,

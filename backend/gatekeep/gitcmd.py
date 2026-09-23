@@ -363,6 +363,26 @@ def diff_refs(git_dir: Path, base: str, head: str) -> dict[str, Any]:
     return {"files": files, "stats": diff_stats(files), "commits": commits}
 
 
+def diff_stat(git_dir: Path, base: str, head: str) -> dict[str, Any]:
+    """Files, additions and deletions between two refs, without the patch.
+    `--numstat` is one line per file, which is what an evidence view needs
+    and a fraction of what `diff_refs` parses."""
+    out = run(git_dir, "diff", "--numstat", "--find-renames", f"{base}...{head}")
+    files, adds, dels = [], 0, 0
+    for line in out.splitlines():
+        parts = line.split("\t", 2)
+        if len(parts) < 3:
+            continue
+        a, d, path = parts
+        files.append({"path": path, "additions": int(a) if a.isdigit() else 0,
+                      "deletions": int(d) if d.isdigit() else 0,
+                      "binary": not a.isdigit()})
+        adds += int(a) if a.isdigit() else 0
+        dels += int(d) if d.isdigit() else 0
+    return {"files": files, "stats": {"files": len(files), "additions": adds,
+                                      "deletions": dels}}
+
+
 def merge_base(git_dir: Path, a: str, b: str) -> str | None:
     try:
         return run(git_dir, "merge-base", a, b).strip() or None

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { api, Commit, DiffFile, DiffStats, Repo, Run, RunEvent, RunPrompt, Transcript, TranscriptEntry } from '../lib/api'
+import { api, Commit, DiffFile, DiffStats, Evidence, Repo, Run, RunEvent, RunPrompt, Transcript, TranscriptEntry } from '../lib/api'
 import { usePinGate } from '../lib/pin'
 import { useAsync } from '../lib/useAsync'
 import { fullDate, timeAgo } from '../lib/format'
@@ -283,6 +283,8 @@ export function RunDetailPage() {
         </div>
       )}
 
+      {!live && run.card_id != null && <EvidencePanel runId={run.id} slug={slug} />}
+
       <div className="grid-2">
         <div className="stack">
           {hasBody && (
@@ -440,6 +442,96 @@ export function RunDetailPage() {
   )
 }
 
+
+/** The run's bundle, read from rows: the checks on the head it left, the
+ *  diff against the base, what the card has spent against its budget and its
+ *  passes, and what the plan said should prove the change. The check state
+ *  is the newest batch on that head, so a later run on the same branch shows
+ *  here too; that is what binding a check to a commit means. */
+function EvidencePanel({ runId, slug }: { runId: number; slug: string | null }) {
+  const data = useAsync(() => api.get<Evidence>(`/api/runs/${runId}/evidence`), [runId])
+  const [open, setOpen] = useState<number | null>(null)
+  const ev = data.data
+  if (data.loading && !ev) return <Loading label="Gathering evidence" />
+  if (data.error || !ev) return null
+  const check = ev.check
+  const tone = check.status === 'passed' ? 'ok'
+    : ['failed', 'timeout', 'error'].includes(check.status) ? 'err' : 'warn'
+  return (
+    <div className="panel">
+      <div className="panel-head">
+        <Icon name="shield" size={14} /> <b>Evidence</b>
+        <span className="tiny faint">rows and refs, not the agent's word</span>
+        <span className="grow" />
+        {ev.pull_number && slug && (
+          <Link className="btn sm" to={`/${slug}/pulls/${ev.pull_number}`}>Pull #{ev.pull_number}</Link>
+        )}
+      </div>
+      <div className="panel-body">
+        <dl className="kv">
+          <dt>Check</dt>
+          <dd>
+            <span className={`badge ${tone === 'ok' ? 'green' : tone === 'err' ? 'red' : 'plain'}`}>
+              {check.status === 'none' ? 'not checked' : check.status}
+            </span>
+            {ev.head_sha && <span className="faint tiny mono"> on {ev.head_sha.slice(0, 7)}</span>}
+            {check.checks.map((c) => (
+              <div key={c.id} className="tiny" style={{ marginTop: 4 }}>
+                <span className="mono">{c.name}</span> {c.status}
+                {c.exit_code != null && c.status !== 'passed' && <span className="faint"> exit {c.exit_code}</span>}
+                {c.output && (
+                  <button className="btn ghost sm" style={{ marginLeft: 6 }}
+                    onClick={() => setOpen(open === c.id ? null : c.id)}>
+                    {open === c.id ? 'Hide output' : 'Output'}
+                  </button>
+                )}
+                {open === c.id && <pre className="codeblock tiny" style={{ margin: '4px 0 0' }}>{c.output}</pre>}
+              </div>
+            ))}
+          </dd>
+          <dt>Change</dt>
+          <dd>
+            {ev.diff
+              ? <span className="tiny">{ev.diff.stats.files} file{ev.diff.stats.files === 1 ? '' : 's'},{' '}
+                  <span className="add">+{ev.diff.stats.additions}</span>{' '}
+                  <span className="del">−{ev.diff.stats.deletions}</span>
+                  {ev.base_sha && <span className="faint"> against {ev.base_sha.slice(0, 7)}</span>}</span>
+              : <span className="faint">no branch to compare</span>}
+          </dd>
+          {ev.card && (
+            <>
+              <dt>Card spend</dt>
+              <dd className="tiny">
+                ${ev.card.spent_usd.toFixed(2)} across {ev.card.runs} run{ev.card.runs === 1 ? '' : 's'}
+                {ev.card.budget_usd > 0
+                  ? <> of a ${ev.card.budget_usd.toFixed(2)} budget</>
+                  : <span className="faint"> (no card budget)</span>}
+                {' · '}automatic passes {ev.card.auto_runs} of {ev.card.passes}
+              </dd>
+            </>
+          )}
+          {ev.plan_done_when.length > 0 && (
+            <>
+              <dt>Done when</dt>
+              <dd className="tiny">
+                {ev.plan_done_when.map((l, i) => <div key={i}>{l}</div>)}
+              </dd>
+            </>
+          )}
+          {ev.plan_checks.length > 0 && (
+            <>
+              <dt>Plan's checks</dt>
+              <dd className="tiny">
+                {ev.plan_checks.map((l, i) => <div key={i} className="mono">{l}</div>)}
+                <span className="faint">evidence the reviewer reads; gatekeep runs only the repository's own check</span>
+              </dd>
+            </>
+          )}
+        </dl>
+      </div>
+    </div>
+  )
+}
 
 /** Token counts run to six figures; the exact number is never the point. */
 /** What this run changed on top of the last run that landed on the same

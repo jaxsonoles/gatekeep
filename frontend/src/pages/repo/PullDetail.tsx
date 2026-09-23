@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
-import { api, DiffFile, DiffStats, Commit, MergeMethod, MergeStatus, Pull } from '../../lib/api'
+import { api, CheckState, DiffFile, DiffStats, Commit, MergeMethod, MergeStatus, Pull } from '../../lib/api'
 import { useAsync } from '../../lib/useAsync'
 import { useRepo } from '../../components/RepoLayout'
 import { DiffSummary, DiffView } from '../../components/DiffView'
@@ -13,6 +13,78 @@ interface PullPayload {
   diff: { files: DiffFile[]; stats: DiffStats; commits: Commit[] } | null
   /** Null once the pull is no longer open. */
   merge: MergeStatus | null
+  /** What the tip has been checked with; null once the pull is no longer open. */
+  check: CheckState | null
+}
+
+const CHECK_WORDS: Record<CheckState['status'], { tone: string; text: string }> = {
+  passed: { tone: 'ok', text: 'The checks passed on this commit' },
+  failed: { tone: 'err', text: 'A check failed on this commit' },
+  timeout: { tone: 'err', text: 'A check timed out on this commit' },
+  error: { tone: 'err', text: 'A check could not run on this commit' },
+  running: { tone: 'warn', text: 'A check is running on this commit' },
+  queued: { tone: 'warn', text: 'A check is queued for this commit' },
+  stale: { tone: 'warn', text: 'The last check is stale' },
+  none: { tone: 'warn', text: 'This commit has not been checked' },
+}
+
+/** The checks on the pull's current tip, read off the rows. Says stale when
+ *  the branch or the base moved after the last check, never "passed once". */
+function ChecksBox({ check, base }: { check: CheckState; base: string }) {
+  const [open, setOpen] = useState<number | null>(null)
+  const word = CHECK_WORDS[check.status]
+  return (
+    <div className="panel" style={{ marginBottom: 18 }}>
+      <div className={`mergebox-status ${word.tone}`}>
+        <span className="mergebox-icon">
+          <Icon name={word.tone === 'ok' ? 'check' : word.tone === 'err' ? 'x' : 'alert'} size={14} />
+        </span>
+        <div className="grow">
+          <b>{word.text}</b>
+          <div className="tiny muted">
+            {check.status === 'stale' && (check.stale_base
+              ? <>The base branch moved after the last check. </>
+              : <>The branch moved after the last check. </>)}
+            {check.status === 'none' && <>Nothing has run against this tip yet. </>}
+            {check.head_sha && <>Tip <span className="mono">{check.head_sha.slice(0, 7)}</span>. </>}
+            {check.run_id && <>From <Link to={`/runs/${check.run_id}`}>run #{check.run_id}</Link>
+              {' '}(<Link to={`/runs/${check.run_id}`}>evidence</Link>). </>}
+          </div>
+        </div>
+      </div>
+      {check.checks.length > 0 && (
+        <div className="itemlist">
+          {check.checks.map((c) => (
+            <div key={c.id} className="itemrow" style={{ padding: '8px 14px', alignItems: 'flex-start' }}>
+              <span className={`badge ${c.status === 'passed' ? 'green' : c.status === 'failed' ? 'red' : 'amber'}`}>
+                {c.status}
+              </span>
+              <div className="grow" style={{ minWidth: 0 }}>
+                <span className="mono tiny">{c.name}</span>
+                {c.exit_code != null && c.status !== 'passed' && (
+                  <span className="faint tiny mono"> exit {c.exit_code}</span>
+                )}
+                {c.output && (
+                  <button className="btn ghost sm" style={{ marginLeft: 8 }}
+                    onClick={() => setOpen(open === c.id ? null : c.id)}>
+                    {open === c.id ? 'Hide output' : 'Output'}
+                  </button>
+                )}
+                {open === c.id && (
+                  <pre className="codeblock tiny" style={{ margin: '6px 0 0' }}>{c.output}</pre>
+                )}
+              </div>
+              <span className="tiny faint">{c.finished_at ? timeAgo(c.finished_at) : ''}</span>
+            </div>
+          ))}
+        </div>
+      )}
+      <div className="panel-body tiny faint" style={{ paddingTop: 8 }}>
+        A check is bound to the commit it ran on. A new commit on the branch, or on{' '}
+        <span className="mono">{base}</span>, needs a new one.
+      </div>
+    </div>
+  )
 }
 
 const METHODS: { id: MergeMethod; label: string; hint: string }[] = [
@@ -54,7 +126,7 @@ export function PullDetailPage() {
 
   if (data.loading) return <Loading />
   if (data.error || !data.data) return <Alert>{data.error ?? 'Pull request not found'}</Alert>
-  const { pull, diff, merge } = data.data
+  const { pull, diff, merge, check } = data.data
 
   return (
     <>
@@ -81,6 +153,8 @@ export function PullDetailPage() {
           <div className="panel-body"><Markdown source={pull.body} /></div>
         </div>
       )}
+
+      {pull.state === 'open' && check && <ChecksBox check={check} base={pull.base_branch} />}
 
       {pull.state === 'open' && merge && (
         <MergeBox pull={pull} merge={merge} busy={busy}

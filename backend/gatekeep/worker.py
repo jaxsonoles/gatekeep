@@ -45,8 +45,8 @@ from collections import deque
 from pathlib import Path
 from typing import Any
 
-from . import (apps, claudecode, config, gitcmd, homecopy, hostaccount, notify,
-               pipeline, prompts, relay, roles, transcript)
+from . import (apps, checks, claudecode, config, gitcmd, homecopy, hostaccount,
+               notify, pipeline, prompts, relay, roles, transcript)
 from .auth import Actor, audit
 from .db import cursor, now, set_setting, setting
 from .hostaccount import AccountError, HostAccount
@@ -930,7 +930,8 @@ def _log_output(run_id: int, out: str, kind: str = "verify") -> None:
 
 def run_verify(run_id: int, worktree: Path, command: str,
                account: HostAccount | None = None,
-               label: str = "verify") -> tuple[str, int | None]:
+               label: str = "verify", *, sink: list[str] | None = None,
+               timeout: int | None = None) -> tuple[str, int | None]:
     """Run the repo's own check inside the worktree. Returns (status, exit_code).
 
     ``shell=True`` so a repo declares what someone would actually type, and
@@ -939,13 +940,17 @@ def run_verify(run_id: int, worktree: Path, command: str,
 
     `label` is the event kind: 'verify' after the agent, 'setup' before it.
     The setup command is the same thing run at the other end of the run, so
-    it is the same code.
+    it is the same code. `sink` collects what the command printed, for a
+    caller that keeps it as a check row; `timeout` is a per-check limit and
+    never exceeds VERIFY_TIMEOUT_SECONDS.
     """
+    limit = min(timeout or config.VERIFY_TIMEOUT_SECONDS, config.VERIFY_TIMEOUT_SECONDS)
     # The command itself is not echoed: run_events is readable by any token the
     # owner minted, and access.repo_json deliberately keeps it owner-only.
     log_event(run_id, label, f"running the repository's {label} command")
     if account is not None:
-        return _verify_as(run_id, worktree, command, account, label)
+        return _verify_as(run_id, worktree, command, account, label, sink=sink,
+                          timeout=limit)
     try:
         proc = subprocess.Popen(
             command, cwd=str(worktree), env=check_env(), shell=True,
@@ -961,7 +966,7 @@ def run_verify(run_id: int, worktree: Path, command: str,
     try:
         # communicate(), not wait(): with a pipe attached, wait() deadlocks the
         # moment the buffer fills, which any real suite does within seconds.
-        out, _ = proc.communicate(timeout=config.VERIFY_TIMEOUT_SECONDS)
+        out, _ = proc.communicate(timeout=limit)
     except subprocess.TimeoutExpired:
         _kill_group(proc)
         try:
@@ -977,12 +982,15 @@ def run_verify(run_id: int, worktree: Path, command: str,
             log_event(run_id, "error",
                       f"the {label} command left a process behind after the kill")
         _log_output(run_id, out, label)
-        log_event(run_id, "error",
-                  f"{label} timed out after {config.VERIFY_TIMEOUT_SECONDS}s")
+        if sink is not None:
+            sink.append(out or "")
+        log_event(run_id, "error", f"{label} timed out after {limit}s")
         return "timeout", 124
 
     code = proc.returncode
     _log_output(run_id, out, label)
+    if sink is not None:
+        sink.append(out or "")
     if code == 0:
         log_event(run_id, label, f"{label} passed")
         return "passed", 0
@@ -991,19 +999,21 @@ def run_verify(run_id: int, worktree: Path, command: str,
 
 
 def _verify_as(run_id: int, copy: Path, command: str,
-               account: HostAccount, label: str = "verify") -> tuple[str, int | None]:
+               account: HostAccount, label: str = "verify", *,
+               sink: list[str] | None = None,
+               timeout: int | None = None) -> tuple[str, int | None]:
     """The verify command, as the run's account, in its copy.
 
     Its copy and not gatekeep's worktree: the command is what the repository says
     checks it, and a run that belongs to an account is checked with that
     account's authority, not gatekeep's.
     """
+    limit = timeout or config.VERIFY_TIMEOUT_SECONDS
     try:
         # No git identity here either: the check is the repository's, and it
         # decides who its own commits are by.
         proc = hostaccount.popen(account, ["/bin/sh", "-c", command], cwd=str(copy),
-                                 timeout=config.VERIFY_TIMEOUT_SECONDS,
-                                 merge_stderr=True)
+                                 timeout=limit, merge_stderr=True)
     except OSError as exc:
         log_event(run_id, "error", f"could not start the {label} command: {exc}")
         return "error", None
@@ -1013,16 +1023,17 @@ def _verify_as(run_id: int, copy: Path, command: str,
     reader.start()
     started = time.time()
     try:
-        code = proc.wait(timeout=config.VERIFY_TIMEOUT_SECONDS + 60)
+        code = proc.wait(timeout=limit + 60)
     except subprocess.TimeoutExpired:
         code = None
-    timed_out = code is None or time.time() - started >= config.VERIFY_TIMEOUT_SECONDS
+    timed_out = code is None or time.time() - started >= limit
     hostaccount.release(proc)
     reader.join(timeout=10)
     _log_output(run_id, "".join(chunks), label)
+    if sink is not None:
+        sink.append("".join(chunks))
     if timed_out:
-        log_event(run_id, "error",
-                  f"{label} timed out after {config.VERIFY_TIMEOUT_SECONDS}s")
+        log_event(run_id, "error", f"{label} timed out after {limit}s")
         return "timeout", 124
     if code == 0:
         log_event(run_id, label, f"{label} passed")
@@ -1119,6 +1130,30 @@ def commit_worktree(run_id: int, worktree: Path, branch: str, subject: str,
     log_event(run_id, "commit",
               f"committed {sha[:7]} on {branch} ({len(keep)} files)")
     return sha
+
+
+def record_check(run_id: int, card_id: int | None, repo: sqlite3.Row, git_dir: Path,
+                 head: str, kind: str, name: str, status: str, code: int | None,
+                 output: str, started_at: str | None = None) -> None:
+    """The check's verdict as a row bound to the commit it judged (checks.py).
+    The run's own verify columns stay: rule 22 reads them to decide a retry.
+    The row is what the pull and the gate read instead of the run."""
+    try:
+        base = gitcmd.resolve(git_dir, repo["default_branch"])
+    except gitcmd.GitError:
+        base = ""
+    with cursor() as conn:
+        pull_id = None
+        if card_id:
+            card = conn.execute("SELECT pull_number FROM cards WHERE id=?",
+                                (card_id,)).fetchone()
+            if card is not None and card["pull_number"]:
+                pull = conn.execute("SELECT id FROM pulls WHERE repo_id=? AND number=?",
+                                    (repo["id"], card["pull_number"])).fetchone()
+                pull_id = pull["id"] if pull is not None else None
+        checks.record(conn, repo_id=repo["id"], kind=kind, name=name, head_sha=head,
+                      base_sha=base, status=status, exit_code=code, output=output,
+                      run_id=run_id, pull_id=pull_id, started_at=started_at)
 
 
 def land_card(run_id: int, card_id: int | None, branch: str, outcome: str) -> None:
@@ -1785,7 +1820,11 @@ def _execute(run: sqlite3.Row) -> None:
             advance_card(run_id, run["card_id"], branch)
             return
 
-        vstatus, vcode = run_verify(run_id, workdir, verify_cmd, away)
+        printed: list[str] = []
+        started_at = now()
+        vstatus, vcode = run_verify(run_id, workdir, verify_cmd, away, sink=printed)
+        record_check(run_id, run["card_id"], repo, git_dir, head, "verify", "verify",
+                     vstatus, vcode, "".join(printed), started_at)
         if vstatus == "passed":
             _finish(run_id, "succeeded", summary or f"Pushed {branch}.",
                     code, vstatus, vcode, stats)

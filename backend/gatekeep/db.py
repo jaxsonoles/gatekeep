@@ -415,6 +415,10 @@ CREATE TABLE IF NOT EXISTS cards (
     -- Why the newest plan was not built on its own: '' | questions | done-when.
     -- Written by gatekeep when a spec lands; a person's Build ignores it.
     plan_gap    TEXT NOT NULL DEFAULT '',
+    -- What this card's runs may cost together, 0 = no cap. The repository's
+    -- monthly budget bounds the month; this bounds one card that will not
+    -- converge. Human-only to set, like every budget.
+    budget_usd  REAL NOT NULL DEFAULT 0,
     created_at  TEXT NOT NULL,
     updated_at  TEXT NOT NULL,
     -- Another card on the same board this one waits for. Dispatch is refused
@@ -422,6 +426,37 @@ CREATE TABLE IF NOT EXISTS cards (
     blocked_by  INTEGER REFERENCES cards(id) ON DELETE SET NULL,
     UNIQUE (board_id, number)
 );
+
+-- ---- checks ----------------------------------------------------------------
+-- One row per check gatekeep ran, bound to the commit it judged. "The check
+-- passed on this head" is a query here, never prose copied into a pull body
+-- that goes stale the moment anyone pushes. `batch` groups the checks one
+-- worktree ran together (a run's, or a queued job's); readiness reads the
+-- newest batch on a head and asks whether every row in it passed.
+CREATE TABLE IF NOT EXISTS checks (
+    id          INTEGER PRIMARY KEY,
+    repo_id     INTEGER NOT NULL REFERENCES repos(id) ON DELETE CASCADE,
+    pull_id     INTEGER REFERENCES pulls(id) ON DELETE SET NULL,
+    run_id      INTEGER REFERENCES agent_runs(id) ON DELETE SET NULL,
+    -- verify: the repository's own command. check: a named check from the
+    -- checks file. boot: an app's boot check. endpoints: the endpoint agent.
+    kind        TEXT NOT NULL DEFAULT 'verify',
+    name        TEXT NOT NULL DEFAULT 'verify',
+    batch       TEXT NOT NULL DEFAULT '',
+    head_sha    TEXT NOT NULL DEFAULT '',
+    base_sha    TEXT NOT NULL DEFAULT '',
+    -- queued | running | passed | failed | timeout | error
+    status      TEXT NOT NULL DEFAULT 'queued',
+    exit_code   INTEGER,
+    -- What the command printed, head and tail, capped. Owner-only on the way
+    -- out, like the command that produced it.
+    output      TEXT NOT NULL DEFAULT '',
+    created_at  TEXT NOT NULL,
+    started_at  TEXT,
+    finished_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_checks_head ON checks(repo_id, head_sha, id DESC);
+CREATE INDEX IF NOT EXISTS idx_checks_run  ON checks(run_id);
 
 -- ---- preview ---------------------------------------------------------------
 -- One running checkout of a ref, started by a person so they can look at the
@@ -883,6 +918,7 @@ MIGRATIONS: tuple[tuple[str, str, str], ...] = (
     ("agent_roles", "no_session_persistence", "INTEGER NOT NULL DEFAULT 0"),
     ("agents", "options", "TEXT NOT NULL DEFAULT ''"),
     ("repos", "is_app", "INTEGER NOT NULL DEFAULT 0"),
+    ("cards", "budget_usd", "REAL NOT NULL DEFAULT 0"),
 )
 
 # Indexes over migrated columns. They cannot live in SCHEMA, which runs before

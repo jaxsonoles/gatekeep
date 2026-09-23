@@ -12,6 +12,9 @@
 | **Worker** | The loop inside gatekeep that executes queued runs, several at once. Off until an admin turns it on. |
 | **Worktree** | The disposable checkout a run works in. Deleted when the run ends. |
 | **Verify command** | A command run in the checkout after the agent commits. A card reaches Review only if it exits zero. |
+| **Check** | One run of a verify command, recorded as a row bound to the commit it judged. A pull request reads the checks on its current tip; a commit with none is not checked, and one the branch moved past is stale. |
+| **Evidence** | A run's bundle: its checks, the size of its change, the card's spend and passes, and the plan's Done-when and Checks lists. On the run's page, linked from the pull request. |
+| **Card budget** | What one card's runs may cost together. Set on the card; once spent, nothing is dispatched for it until raised. |
 | **Verdict** | The first line of a review, `Verdict: approve` or `Verdict: request changes`. Only an explicit approve opens a pull request. |
 | **Pull request** | A request to land a branch on the default branch, opened by gatekeep on an approved review and merged by you as a merge commit, a squash or a rebase. |
 | **Agent** | An account you hand to an AI coding tool. Has a name, a role, an optional model and, if you mint one, a token. |

@@ -24,6 +24,8 @@ Cards can be dragged between columns, and dropping one between two others keeps 
 
 **Blocked by.** A card can wait for another card on the same board: open it and set **Blocked by #**. A blocked card shows a **blocked by #N** badge, its stage buttons answer with the reason, and the claim endpoint skips it, until the blocker's column has the done role. Once it does, the badge reads **after #N** and the card can be sent.
 
+**Budget.** Beside it, a card can carry a budget of its own: what all its runs may cost together, in dollars as Claude Code reports them. Once spent, no run is dispatched for that card, by you or by the loop, until you raise it. The repository's monthly budget bounds the month; this bounds one card that keeps not converging. 0 is no cap. Only a person sets it, and the run's **Evidence** panel shows the spend against it.
+
 **New issue** at the bottom of Backlog opens an issue and adds its card in one step. Any issue that is not on the board yet shows **Add to board** on its page.
 
 ### The Pipeline button

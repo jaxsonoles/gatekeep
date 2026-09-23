@@ -52,6 +52,9 @@ class CardPatch(BaseModel):
     branch: str | None = Field(default=None, max_length=200)
     # The *number* of another card on this board, 0 to clear.
     blocked_by: int | None = Field(default=None, ge=0)
+    # What this card's runs may cost together, 0 = no cap. A person's to set,
+    # like every budget: a token holding board:write gets a 403 for it.
+    budget_usd: float | None = Field(default=None, ge=0, le=100000)
 
 
 class MoveBody(BaseModel):
@@ -240,6 +243,11 @@ def patch_card(owner: str, name: str, number: int, body: CardPatch,
                                     detail=f"no card #{body.blocked_by} on this board")
             blocker_id = blocker["id"]
         fields.append("blocked_by = ?"); values.append(blocker_id)
+    if body.budget_usd is not None:
+        if actor.kind != "user":
+            raise HTTPException(status_code=403,
+                                detail="only a person can set a card's budget")
+        fields.append("budget_usd = ?"); values.append(float(body.budget_usd))
 
     if fields:
         # Named before `updated_at` joins them, so the audit line says what the
@@ -252,6 +260,9 @@ def patch_card(owner: str, name: str, number: int, body: CardPatch,
             audit(conn, actor, "card.block", repo["id"],
                   f"#{number} " + (f"blocked by #{body.blocked_by}" if body.blocked_by
                                    else "unblocked"))
+        if body.budget_usd is not None:
+            audit(conn, actor, "card.budget", repo["id"],
+                  f"#{number} " + (f"${body.budget_usd:.2f}" if body.budget_usd else "cleared"))
         audit(conn, actor, "card.edit", repo["id"], f"#{number} {changed}")
     return card_json(_load_card(conn, board["id"], number))
 
