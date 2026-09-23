@@ -21,7 +21,7 @@ The login has to be a Claude subscription. An API-key login is reported and refu
 
 ### Your account page
 
-The initials button, then **Your account**. It holds your password or server account, your **PIN**, your **Claude Code** connection, and **Phone notifications**.
+The initials button, then **Your account**. It holds your password or server account, your **PIN**, your **Claude Code** connection, **Phone notifications**, and your **Connectors** (see that section).
 
 ### The PIN
 

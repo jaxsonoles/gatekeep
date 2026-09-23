@@ -212,6 +212,36 @@ export interface ServerAgentState {
 }
 
 
+/* ---------- connectors ---------- */
+
+export type ConnectorKind = 'mail' | 'http' | 'repo'
+
+/** A credential you lend gatekeep. The secret never comes back: `has_secret`
+ *  and `secret_fields` (what the form asks for) are the whole story. */
+export interface Connector {
+  id: number
+  kind: ConnectorKind
+  name: string
+  config: Record<string, any>
+  has_secret: boolean
+  secret_fields: string[]
+  tools: string[]
+  last_error: string
+  tested_at: string | null
+  /** A Microsoft sign-in has been started and not finished. */
+  oauth_pending: boolean
+  created_at: string
+  updated_at: string
+}
+
+export interface ConnectorList {
+  connectors: Connector[]
+  kinds: { kind: ConnectorKind; label: string; tools: string[] }[]
+}
+
+export interface OAuthStart { user_code: string; verification_uri: string; expires_in: number; message: string }
+export interface OAuthPoll { status: 'pending' | 'done' | 'error'; detail: string; connector: Connector }
+
 /* ---------- notify ---------- */
 
 export type NotifyEvent = 'approval' | 'review' | 'failed' | 'prompt' | 'merged'

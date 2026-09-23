@@ -20,7 +20,7 @@ from .gitcmd import GitError
 from . import worker as workerlib
 from .worker import Worker
 from .routers import (agents, apps as apps_router, auth, automations, boards, claude,
-                      conversations, deploy as deploy_router, git_http, issues,
+                      connectors as connectors_router, conversations, deploy as deploy_router, git_http, issues,
                       notify as notify_router, pin as pin_router, previews,
                       relay as relay_router, repos, roles, server,
                       setups as setups_router, users)
@@ -241,6 +241,7 @@ app.include_router(automations.router)
 app.include_router(git_http.router)
 app.include_router(deploy_router.router)
 app.include_router(apps_router.router)
+app.include_router(connectors_router.router)
 # Before the SPA catch-all below, or /preview/{id}/… would be served index.html.
 app.include_router(previews.router)
 

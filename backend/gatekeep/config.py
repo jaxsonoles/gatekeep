@@ -59,6 +59,10 @@ CLAUDE_INSTALL_SECONDS = int(os.environ.get("GATEKEEP_CLAUDE_INSTALL_SECONDS", "
 # Where an account's Claude Code usage and plan are read from, with the login
 # that account already holds. Tests point it at a port nothing listens on.
 CLAUDE_OAUTH_API = os.environ.get("GATEKEEP_CLAUDE_OAUTH_API", "https://api.anthropic.com")
+# Microsoft's sign-in for a personal Outlook mailbox (connectors). Tests point
+# it at a dead port, and at a fake for the one flow they walk.
+MS_OAUTH_API = os.environ.get("GATEKEEP_MS_OAUTH_API",
+                              "https://login.microsoftonline.com/consumers")
 # How far back the Server agent page reads an account's own session transcripts.
 CLAUDE_SESSION_DAYS = int(os.environ.get("GATEKEEP_CLAUDE_SESSION_DAYS", "30"))
 

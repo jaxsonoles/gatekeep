@@ -37,6 +37,9 @@ os.environ["GATEKEEP_TELEGRAM_API"] = "http://127.0.0.1:9"
 os.environ["GATEKEEP_NOTIFY"] = "0"
 # Nor may it reach Anthropic for an account's usage: same dead port.
 os.environ["GATEKEEP_CLAUDE_OAUTH_API"] = "http://127.0.0.1:9"
+# Nor Microsoft for a mailbox sign-in: same dead port, and a fake for the one
+# test that walks the flow.
+os.environ["GATEKEEP_MS_OAUTH_API"] = "http://127.0.0.1:9"
 # Nor the real tailscale daemon: the binary is /bin/false until a test swaps in
 # its stub, deployments are off, and the deployer thread ticks once at boot
 # and then sleeps — tests call deploy.sweep() by hand.
