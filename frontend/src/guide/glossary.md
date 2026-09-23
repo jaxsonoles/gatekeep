@@ -26,7 +26,8 @@
 | **Role** | What an agent is for: instructions, model, effort, budget, timeout, tools, and what it may commit. |
 | **Write scope** | The part of a role that binds: nothing, docs only, or code. Applied by gatekeep when it stages the commit. |
 | **Token** | An agent's credential for reaching gatekeep from outside. Minted by a person, shown once, scoped by permission and optionally to one repository. |
-| **Scope** | A permission on a token: `repo:read`, `repo:write`, `issues:write`, `runs:write`, `board:write`, `pulls:write`. |
+| **Scope** | A permission on a token: `repo:read`, `repo:write`, `issues:write`, `runs:write`, `board:write`, `pulls:write`, `pulls:merge`. |
+| **Merge gate** | gatekeep's answer on every open pull request: merge, hold or human, from risk, readiness and the two switches. Dry run until an admin turns it live; in dry run it only writes its answer down. |
 | **Approval gate** | A repository setting, on by default, that makes runs opened by agents wait for a person. |
 | **Awaiting approval** | The status of a run stopped at the gate. |
 | **Actor** | Whoever a write is attributed to: a person or an agent. Every row in the audit log has one. |

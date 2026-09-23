@@ -539,10 +539,18 @@ class Scheduler:
         self._stop.set()
 
     def _loop(self) -> None:
+        from . import mergegate
+
         while not self._stop.is_set():
             if config.AUTOMATIONS_ENABLED:
                 try:
                     sweep()
                 except Exception as exc:  # noqa: BLE001 - keep the loop alive
                     print(f"[gatekeep] automations: {exc}")
+                # The merge gate rides this tick: it already does "read rows,
+                # maybe act", and a second thread would be a second clock.
+                try:
+                    mergegate.sweep()
+                except Exception as exc:  # noqa: BLE001 - keep the loop alive
+                    print(f"[gatekeep] merge gate: {exc}")
             self._stop.wait(config.AUTOMATIONS_POLL_SECONDS)

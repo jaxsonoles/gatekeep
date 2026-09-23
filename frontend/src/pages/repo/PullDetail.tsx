@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
-import { api, CheckState, DiffFile, DiffStats, Commit, MergeMethod, MergeStatus, Pull, Readiness, RiskDecision } from '../../lib/api'
+import { api, CheckState, DiffFile, DiffStats, Commit, GateDecision, MergeMethod, MergeStatus, Pull, Readiness, RiskDecision } from '../../lib/api'
 import { useAsync } from '../../lib/useAsync'
 import { useRepo } from '../../components/RepoLayout'
 import { DiffSummary, DiffView } from '../../components/DiffView'
@@ -17,6 +17,14 @@ interface PullPayload {
   check: CheckState | null
   risk: RiskDecision | null
   readiness: Readiness | null
+  /** The gate's newest decision; null when it has never looked. */
+  gate: GateDecision | null
+}
+
+const GATE_WORDS: Record<GateDecision['decision'], string> = {
+  merge: 'The gate would merge this',
+  hold: 'The gate is holding this',
+  human: 'The gate leaves this to you',
 }
 
 const READY_ROWS: { key: keyof Readiness; label: string }[] = [
@@ -29,7 +37,9 @@ const READY_ROWS: { key: keyof Readiness; label: string }[] = [
 
 /** Two separate answers, kept apart on purpose: how much this change could
  *  break, and whether the evidence is in and green. */
-function ReadinessBox({ risk, ready }: { risk: RiskDecision | null; ready: Readiness }) {
+function ReadinessBox({ risk, ready, gate }: {
+  risk: RiskDecision | null; ready: Readiness; gate: GateDecision | null
+}) {
   const tone = risk?.level === 'low' ? 'green' : risk?.level === 'high' ? 'red'
     : risk?.level === 'medium' ? 'amber' : 'plain'
   return (
@@ -67,10 +77,21 @@ function ReadinessBox({ risk, ready }: { risk: RiskDecision | null; ready: Readi
             ))}
           </div>
         )}
+        {gate && (
+          <div className="tiny" style={{ marginTop: 10, paddingTop: 8, borderTop: '1px solid var(--border)' }}>
+            <b>{GATE_WORDS[gate.decision]}</b>
+            <span className="faint"> · decision #{gate.id} · {gate.mode === 'dry_run' ? 'dry run' : 'live'}
+              {' '}· on {gate.head_sha.slice(0, 7)}</span>
+            {gate.reasons.length > 0 && <div className="muted">{gate.reasons.join('; ')}.</div>}
+            {gate.decision === 'merge' && gate.merge_sha && (
+              <div className="muted">Merged by the gate as <span className="mono">{gate.merge_sha.slice(0, 7)}</span>.</div>
+            )}
+          </div>
+        )}
         <p className="tiny faint" style={{ margin: '8px 0 0' }}>
           Readiness is read off the rows and the refs each time; risk is decided once per commit
           from the paths it touches, under the policy on the base branch. The merge button is yours
-          either way.
+          either way, and merging or closing over the gate's answer is recorded as such.
         </p>
       </div>
     </div>
@@ -197,7 +218,7 @@ export function PullDetailPage() {
 
   if (data.loading) return <Loading />
   if (data.error || !data.data) return <Alert>{data.error ?? 'Pull request not found'}</Alert>
-  const { pull, diff, merge, check, risk, readiness } = data.data
+  const { pull, diff, merge, check, risk, readiness, gate } = data.data
 
   return (
     <>
@@ -225,7 +246,7 @@ export function PullDetailPage() {
         </div>
       )}
 
-      {pull.state === 'open' && readiness && <ReadinessBox risk={risk} ready={readiness} />}
+      {pull.state === 'open' && readiness && <ReadinessBox risk={risk} ready={readiness} gate={gate} />}
       {pull.state === 'open' && check && <ChecksBox check={check} base={pull.base_branch} />}
 
       {pull.state === 'open' && merge && (

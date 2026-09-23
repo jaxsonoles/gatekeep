@@ -58,6 +58,7 @@ class AgentPolicyBody(BaseModel):
     auto_approve: bool | None = None
     auto_mode: bool | None = None
     auto_loop: bool | None = None
+    auto_merge: bool | None = None
 
 
 class AgentNotesBody(BaseModel):
@@ -364,7 +365,9 @@ def set_agent_policy(owner: str, name: str, body: AgentPolicyBody,
     is the wider of the two: it answers every prompt, not just the ones
     autoapprove.classify recognises as safe, so it is gated exactly the same.
     auto_loop opens runs nobody pressed for, which is spend, so it is gated
-    exactly the same again.
+    exactly the same again. auto_merge lets the gate move the default
+    branch, which is the widest thing here, so it is gated the same and
+    does nothing until the instance gate is live as well (rule 33).
     """
     repo = load_repo(conn, owner, name)
     check_read(repo, actor)          # a private repo 404s before it 403s (rule 4)
@@ -372,7 +375,7 @@ def set_agent_policy(owner: str, name: str, body: AgentPolicyBody,
         raise HTTPException(status_code=403, detail="not your repository")
     fields, values, told = [], [], []
     for key in ("agent_write", "agent_approval", "auto_approve", "auto_mode",
-                "auto_loop"):
+                "auto_loop", "auto_merge"):
         val = getattr(body, key)
         if val is None:
             continue

@@ -65,6 +65,10 @@ CREATE TABLE IF NOT EXISTS repos (
     -- (cards.auto_runs). Off, every non-success waits in Backlog for a
     -- person. Human-only to set, the same rail as the three flags above.
     auto_loop      INTEGER NOT NULL DEFAULT 0,
+    -- Whether the merge gate may land a low-risk, fully ready pull here by
+    -- itself, when the instance gate is live too. Both are required. Same
+    -- rail as the flags above: human-only, never by an agent or a role.
+    auto_merge     INTEGER NOT NULL DEFAULT 0,
     -- How this repo checks itself. Empty means no gate: a run lands in review on
     -- the agent's word alone. Human-only to set — it is arbitrary host execution.
     verify_cmd     TEXT NOT NULL DEFAULT '',
@@ -501,6 +505,28 @@ CREATE TABLE IF NOT EXISTS review_findings (
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_findings_head ON review_findings(repo_id, head_sha, id);
+
+-- The merge gate's answer (mergegate.py), one row per evaluation that
+-- changed anything, including dry runs. With the audit row a merge writes,
+-- this is the trail: what was decided, on which head and base, under which
+-- mode and policy, from which readiness. merge_sha is set only by a live
+-- merge the gate made.
+CREATE TABLE IF NOT EXISTS merge_decisions (
+    id             INTEGER PRIMARY KEY,
+    repo_id        INTEGER NOT NULL REFERENCES repos(id) ON DELETE CASCADE,
+    pull_id        INTEGER NOT NULL REFERENCES pulls(id) ON DELETE CASCADE,
+    head_sha       TEXT NOT NULL,
+    base_sha       TEXT NOT NULL,
+    mode           TEXT NOT NULL,                  -- dry_run | live
+    risk_level     TEXT NOT NULL,
+    policy_version TEXT NOT NULL DEFAULT '',
+    readiness      TEXT NOT NULL DEFAULT '{}',     -- JSON of the five booleans
+    decision       TEXT NOT NULL,                  -- merge | hold | human
+    reasons        TEXT NOT NULL DEFAULT '[]',
+    merge_sha      TEXT NOT NULL DEFAULT '',
+    created_at     TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_merge_decisions_pull ON merge_decisions(pull_id, id DESC);
 
 -- ---- preview ---------------------------------------------------------------
 -- One running checkout of a ref, started by a person so they can look at the
@@ -966,6 +992,7 @@ MIGRATIONS: tuple[tuple[str, str, str], ...] = (
     ("checks", "command", "TEXT NOT NULL DEFAULT ''"),
     ("checks", "timeout", "INTEGER NOT NULL DEFAULT 0"),
     ("boards", "endpoints_agent_id", "INTEGER REFERENCES agents(id) ON DELETE SET NULL"),
+    ("repos", "auto_merge", "INTEGER NOT NULL DEFAULT 0"),
 )
 
 # Indexes over migrated columns. They cannot live in SCHEMA, which runs before

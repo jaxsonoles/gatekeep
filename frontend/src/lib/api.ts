@@ -286,6 +286,9 @@ export interface Repo {
    * changes goes back to the implementer, without a person, a capped number
    * of times per card. */
   auto_loop: boolean
+  /** The merge gate may land a low-risk, fully ready pull here by itself,
+   * once the instance gate is live too. Both are required. */
+  auto_merge: boolean
   /** Listed under Community Tools. Owner-set, never while private. */
   published: boolean; topics: string[]
   /** Owner-only: absent for anyone else, since it can name local paths. */
@@ -419,6 +422,23 @@ export interface Readiness {
   check_passed: boolean; no_blocking_findings: boolean
   up_to_date: boolean; mergeable: boolean; approved: boolean
   ready: boolean; reasons: string[]; findings: Finding[]
+}
+
+/** The merge gate's answer for a pull at one (head, base): merge, hold or
+ *  human, with reasons, under the mode it was decided in. */
+export interface GateDecision {
+  id: number; decision: 'merge' | 'hold' | 'human'; mode: 'dry_run' | 'live'
+  head_sha: string; base_sha: string; risk_level: string; policy_version: string
+  readiness: Record<string, boolean>; reasons: string[]
+  merge_sha: string; created_at: string; pull_id: number; repo_id: number
+  /* Only in the Server listing. */
+  pull_number?: number; pull_title?: string; repo?: string
+}
+
+export interface MergeGateState {
+  mode: 'dry_run' | 'live'
+  max_per_sweep: number
+  decisions: GateDecision[]
 }
 
 /** A run's bundle: what it left, what checked it, what it cost, and what the

@@ -29,9 +29,11 @@ LEGACY_TOKEN_PREFIXES = ("gitit",)
 
 # Opening a pull is its own capability, not a side effect of being able to push.
 # An agent that may write a branch is not thereby an agent that may put work in
-# front of a human as ready (rule 3).
+# front of a human as ready (rule 3). Merging one is named on its own again:
+# it moves the default branch, and a token that may open a pull is not
+# thereby one that may land it (rule 33).
 ALL_SCOPES = ("repo:read", "repo:write", "issues:write", "runs:write",
-              "board:write", "pulls:write")
+              "board:write", "pulls:write", "pulls:merge")
 
 
 # --------------------------------------------------------------------------- #

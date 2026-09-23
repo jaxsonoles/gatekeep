@@ -1242,15 +1242,17 @@ def card_for_pull(conn: sqlite3.Connection, repo_id: int,
 
 
 def merge_pull_row(conn: sqlite3.Connection, repo: sqlite3.Row, actor: Actor,
-                   pull: sqlite3.Row, method: str, text: str) -> str:
+                   pull: sqlite3.Row, method: str, text: str, *,
+                   note: str = "") -> str:
     """Merge an open pull and record it: the pull, the audit row, the deployer
     and the card. Shared by the Merge button and an app's Deploy, so the two
     cannot drift. Raises gitcmd.MergeConflict or gitcmd.GitError; returns the
-    new tip."""
+    new tip. `note` is appended to the audit detail: which gate decision a
+    person merged over, or which one the gate merged under."""
     from . import checks, deploy, gitcmd
 
     # The merge commit is the person's, the way a merge from their own clone
-    # would be. An agent merging on a pulls:write token is attributed to the
+    # would be. An agent merging on a pulls:merge token is attributed to the
     # account that minted it, which is also who the audit row names.
     who = conn.execute("SELECT username, display_name, email FROM users WHERE id=?",
                        (actor.user_id,)).fetchone()
@@ -1266,7 +1268,7 @@ def merge_pull_row(conn: sqlite3.Connection, repo: sqlite3.Row, actor: Actor,
         (ts, ts, method, sha, pull["id"]))
     conn.execute("UPDATE repos SET updated_at=? WHERE id=?", (ts, repo["id"]))
     audit(conn, actor, "pull.merge", repo["id"],
-          f"#{pull['number']} {head} -> {base} ({method}) {sha[:12]}")
+          f"#{pull['number']} {head} -> {base} ({method}) {sha[:12]}{note}")
     deploy.after_push(conn, repo, [f"refs/heads/{base}"])
     settle_pull(conn, repo, actor, pull, "merged")
     # The base moved under every other open pull: each gets one re-check on

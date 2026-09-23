@@ -48,6 +48,6 @@ A spec that landed, a review that asked for changes, a run that failed: each is 
 
 **Ask** on a repository answers "what is not working right now?" from the board, the runs and their verify results, with card numbers. It is faster than opening the runs one by one and it will tell you when the docs and the code disagree.
 
-### Merge yourself
+### Merge yourself, until the gate has earned it
 
-gatekeep never merges. The pull request is the moment a person looks at the diff, and it is the moment that moves the default branch. Keep it.
+By default gatekeep never merges. The pull request is the moment a person looks at the diff, and it is the moment that moves the default branch. Keep it for anything that is not prose. The merge gate writes down on every pull request what it would have done; when its answers match yours for a while, turn **Auto merge** on for a repository and ask an admin to turn the gate live, and the low-risk, fully checked pull requests land themselves. Everything medium or high still waits for you.

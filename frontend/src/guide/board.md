@@ -42,11 +42,13 @@ Naming a review agent is what lets gatekeep hand every finished implement run on
 
 ### The repository's agent policy
 
-The repository's **Agents** tab holds six settings that shape every run against it. All six are yours alone to change: no agent token can reach them, whatever its scopes, because they are what bounds a token in the first place.
+The repository's **Agents** tab holds seven settings that shape every run against it. All seven are yours alone to change: no agent token can reach them, whatever its scopes, because they are what bounds a token in the first place.
 
 **Agents may push.** When off, every agent token is refused at push time and on write APIs, whatever scopes it holds. Your own pushes are unaffected.
 
 **Approval gate.** On by default. A run an agent opens against this repository starts as awaiting approval and cannot advance until you approve it from the Runs page. A run you open by pressing a stage button does not wait, because you are the approval.
+
+**Auto merge.** Lets the merge gate land a pull request on this repository by itself: only one whose risk is low and whose every readiness check is true, and only once an admin has turned the gate live under **Server settings**. Both switches are required. Off, and the gate still writes down what it would have done on every pull request, so you can watch it before you trust it. See the development loop for what the gate decides and how.
 
 **Verify command.** One line, run inside the run's checkout after the agent commits, as you, on this machine, with your environment but without the agent's git identity, so a test suite that makes commits names their author itself. A card only reaches Review if it exits zero. Leave it empty and Review means only that the agent stopped there, and the repository's header shows a **no check** badge until you set one. This is the setting that makes the Review column trustworthy while you are away, so set it on any repository with tests.
 

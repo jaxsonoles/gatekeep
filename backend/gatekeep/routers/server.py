@@ -8,7 +8,7 @@ import sqlite3
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 
-from .. import deploy, worker
+from .. import deploy, mergegate, worker
 from ..auth import Actor, require_admin
 from ..db import get_db
 from ..pin import require_pin
@@ -36,6 +36,15 @@ def set_worker(body: WorkerBody, admin: Actor = Depends(require_admin),
                conn: sqlite3.Connection = Depends(get_db, scope="function")):
     worker.set_enabled(conn, actor, body.enabled)
     return worker.state(conn)
+
+
+@router.get("/merge-gate")
+def merge_gate_state(actor: Actor = Depends(require_admin),
+                     conn: sqlite3.Connection = Depends(get_db, scope="function")):
+    """The gate's mode and its newest decisions across every repository.
+    Dry run until an admin touches it; the switch to live is the next
+    phase's, so there is nothing to write here yet."""
+    return mergegate.server_state(conn)
 
 
 @router.get("/deploy")

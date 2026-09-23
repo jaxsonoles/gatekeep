@@ -46,7 +46,7 @@ from pathlib import Path
 from typing import Any
 
 from . import (apps, checks, claudecode, config, gitcmd, homecopy, hostaccount,
-               notify, pipeline, prompts, relay, roles, transcript)
+               mergegate, notify, pipeline, prompts, relay, roles, transcript)
 from .auth import Actor, audit
 from .db import cursor, now, set_setting, setting
 from .hostaccount import AccountError, HostAccount
@@ -1531,6 +1531,24 @@ def advance_card(run_id: int, card_id: int | None, branch: str) -> None:
         else:
             pipeline.land(conn, card_id, "review", branch)
             note = ""
+
+    if pull is not None:
+        # The gate's first look, the moment the pull exists: a row a person
+        # can read before the sweep's next tick.
+        try:
+            with cursor() as conn:
+                repo_row = conn.execute(
+                    """SELECT r.*, u.username AS owner_name FROM repos r
+                       JOIN users u ON u.id = r.owner_id WHERE r.id=?""",
+                    (pull["repo_id"],)).fetchone()
+                fresh = conn.execute("SELECT * FROM pulls WHERE id=?",
+                                     (pull["id"],)).fetchone()
+                if repo_row is not None and fresh is not None:
+                    decided = mergegate.evaluate(conn, repo_row, fresh)
+                    logs.append(("system", f"merge gate: {decided['decision']} "
+                                           f"(decision #{decided['id']}, {decided['mode']})"))
+        except Exception as exc:              # noqa: BLE001 - the pull is open either way
+            logs.append(("error", f"merge gate could not evaluate the pull: {exc}"))
 
     for kind, message in logs:
         log_event(run_id, kind, message)

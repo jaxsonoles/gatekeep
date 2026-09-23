@@ -14,6 +14,10 @@ The switch that lets a repository owner put their default branch on the tailnet 
 
 The panel says how many deployments are on, the node name they are served under, and whether this server may change its Tailscale serve configuration. When it may not, the panel shows the command that fixes it, run once on the server as root: `sudo tailscale set --operator=<the user gatekeep runs as>`. A fresh install ships with deployments off.
 
+### Merge gate
+
+The panel shows the gate's mode and its newest decisions across every repository, each linking to its pull request with the risk level, the mode it was decided in and the first reason. A fresh install is in **Dry run**: the gate decides on every open pull request and writes the answer down, and merges nothing. Watch the list until the answers match what you would have done. Turning it live is the next phase's switch, admin plus PIN, and there is no environment variable that does it.
+
 ### Telegram bot
 
 One bot serves every account on the server: each person links their own phone to it and gets their own messages. Make a bot in Telegram with **@BotFather** (`/newbot`), paste its token under **Telegram bot** and press **Connect bot**. gatekeep checks it with Telegram before keeping it, and the token is never shown again. The badge turns into the bot's name.

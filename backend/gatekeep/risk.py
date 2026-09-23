@@ -51,6 +51,10 @@ class Policy(NamedTuple):
     version: str
     # A file that could not be read: everything under it is unclassified.
     error: str = ""
+    # What the merge gate may land by itself: every path in the diff has to
+    # match. The low globs unless the file says otherwise, and a file's list
+    # replaces rather than adds, because narrowing it is the point.
+    auto_merge: tuple[str, ...] = DEFAULT_LOW
 
 
 class Decision(NamedTuple):
@@ -91,9 +95,11 @@ def parse_policy(text: str, version: str) -> Policy:
         if not isinstance(cap, int) or isinstance(cap, bool) or cap < 0:
             raise ValueError("[low] size_cap must be a whole number of lines")
         size_cap = cap
+    auto = _globs(data.get("auto_merge"), "auto_merge")
     # Additions only. A default high stays high whatever the file says, and
     # a glob that is both is high.
-    return Policy(DEFAULT_HIGH + high, DEFAULT_LOW + low, size_cap, version)
+    return Policy(DEFAULT_HIGH + high, DEFAULT_LOW + low, size_cap, version,
+                  auto_merge=auto or DEFAULT_LOW + low)
 
 
 def load_policy(git_dir, base_ref: str) -> Policy:

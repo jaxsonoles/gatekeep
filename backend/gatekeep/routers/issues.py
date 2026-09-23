@@ -5,7 +5,7 @@ import sqlite3
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
-from .. import checks, gitcmd, pipeline, risk
+from .. import checks, gitcmd, mergegate, pipeline, risk
 from ..access import (check_participate, check_read, check_write, create_pull_row, git_dir,
                       load_repo)
 from ..auth import Actor, audit, current_actor, optional_actor
@@ -311,8 +311,13 @@ def get_pull(owner: str, name: str, number: int,
         # computed on every read, because every one of its inputs can move.
         risk_row = risk.to_json(risk.decide(conn, repo, row, gd))
         ready = pipeline.readiness(conn, repo, row)
+        # The gate's newest answer, refreshed on read: a decision that has
+        # not changed writes no row, so a page reload costs nothing kept.
+        gate = mergegate.to_json(mergegate.evaluate(conn, repo, row))
+    else:
+        gate = mergegate.to_json(mergegate.newest(conn, row["id"]))
     return {"pull": _row(row), "diff": diff, "merge": merge, "check": check,
-            "risk": risk_row, "readiness": ready}
+            "risk": risk_row, "readiness": ready, "gate": gate}
 
 
 def merge_message(gd, pull: sqlite3.Row, method: str) -> dict[str, str]:
@@ -343,7 +348,9 @@ def merge_pull(owner: str, name: str, number: int, body: MergeBody | None = None
     the answer then names the files so the person knows what to go and fix."""
     body = body or MergeBody()
     repo = load_repo(conn, owner, name)
-    check_write(repo, actor)
+    # Its own scope: a merge moves the default branch, and neither pushing a
+    # branch nor opening a pull is the same authority (rule 33).
+    check_write(repo, actor, "pulls:merge")
     row = conn.execute("SELECT * FROM pulls WHERE repo_id=? AND number=?",
                        (repo["id"], number)).fetchone()
     if row is None:
@@ -369,8 +376,12 @@ def merge_pull(owner: str, name: str, number: int, body: MergeBody | None = None
     title = title.splitlines()[0][:250] if title else ""
     text = title + ("\n\n" + message if message else "") + "\n"
 
+    # A person merging over the gate's answer is an override, and the audit
+    # row says which decision it overrode. The button itself is unchanged.
+    gate = mergegate.newest(conn, row["id"])
+    over = f" over gate decision #{gate['id']} ({gate['decision']})" if gate else ""
     try:
-        sha = merge_pull_row(conn, repo, actor, row, body.method, text)
+        sha = merge_pull_row(conn, repo, actor, row, body.method, text, note=over)
     except gitcmd.MergeConflict as e:
         raise HTTPException(
             status_code=409,
@@ -399,7 +410,9 @@ def close_pull(owner: str, name: str, number: int, body: IssuePatch,
     if body.state:
         conn.execute("UPDATE pulls SET state=?, updated_at=? WHERE id=?",
                      (body.state, now(), row["id"]))
-        audit(conn, actor, f"pull.{body.state}", repo["id"], f"#{number}")
+        gate = mergegate.newest(conn, row["id"]) if body.state == "closed" else None
+        over = f" over gate decision #{gate['id']} ({gate['decision']})" if gate else ""
+        audit(conn, actor, f"pull.{body.state}", repo["id"], f"#{number}{over}")
         if body.state == "closed" and row["state"] == "open":
             settle_pull(conn, repo, actor, row, "closed")
     return _row(conn.execute("SELECT * FROM pulls WHERE id=?", (row["id"],)).fetchone())
