@@ -448,6 +448,10 @@ CREATE TABLE IF NOT EXISTS checks (
     -- queued | running | passed | failed | timeout | error
     status      TEXT NOT NULL DEFAULT 'queued',
     exit_code   INTEGER,
+    -- What a queued check runs, copied from the base branch's checks file or
+    -- the saved verify command when it was queued. Never on the way out.
+    command     TEXT NOT NULL DEFAULT '',
+    timeout     INTEGER NOT NULL DEFAULT 0,
     -- What the command printed, head and tail, capped. Owner-only on the way
     -- out, like the command that produced it.
     output      TEXT NOT NULL DEFAULT '',
@@ -919,6 +923,8 @@ MIGRATIONS: tuple[tuple[str, str, str], ...] = (
     ("agents", "options", "TEXT NOT NULL DEFAULT ''"),
     ("repos", "is_app", "INTEGER NOT NULL DEFAULT 0"),
     ("cards", "budget_usd", "REAL NOT NULL DEFAULT 0"),
+    ("checks", "command", "TEXT NOT NULL DEFAULT ''"),
+    ("checks", "timeout", "INTEGER NOT NULL DEFAULT 0"),
 )
 
 # Indexes over migrated columns. They cannot live in SCHEMA, which runs before

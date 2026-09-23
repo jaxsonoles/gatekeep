@@ -9,14 +9,107 @@ no rows, and that reads as "not checked", never as "passed once".
 A batch is the set of checks one worktree ran together. A run's batch is
 `run-<id>`; a queued job's is its own token. Readiness reads the newest batch
 on a head and every row in it has to have passed.
+
+What runs is decided by `plan`: the repository's `.gatekeep/checks.toml`,
+read from the *base* branch and never from the head under test, so the
+branch being checked can never choose the command that checks it (rule 13);
+the saved verify command when there is no file; and an app's boot check
+after either. A queued batch runs the same plan with no CLI at all, in a
+detached worktree of the head, when a push moves a pull's branch or its base.
 """
 from __future__ import annotations
 
+import re
+import secrets
 import sqlite3
-from typing import Any
+import tomllib
+from typing import Any, NamedTuple
 
-from . import gitcmd
-from .db import now
+from . import config, gitcmd
+from .db import cursor, now
+
+CHECKS_FILE = ".gatekeep/checks.toml"
+MAX_CHECKS = 20
+MAX_COMMAND = 500
+NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$")
+# Names gatekeep gives the checks it adds itself; a file may not take them.
+RESERVED_NAMES = ("verify", "boot", "endpoints", "checks.toml")
+
+
+class Check(NamedTuple):
+    name: str
+    command: str
+    timeout: int = 0            # 0 is VERIFY_TIMEOUT_SECONDS; never above it
+    kind: str = "check"
+    # A file that could not be read is one check that never runs: it is
+    # recorded with this text as its output and 'error' as its verdict.
+    error: str = ""
+
+
+def parse_checks(text: str) -> list[Check]:
+    """The checks a `.gatekeep/checks.toml` declares. Raises ValueError with
+    a sentence a person can act on; the caller turns that into a failed
+    check rather than a pass."""
+    try:
+        data = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as exc:
+        raise ValueError(f"not valid TOML: {exc}") from None
+    items = data.get("check")
+    if not isinstance(items, list) or not items:
+        raise ValueError("no [[check]] tables")
+    if len(items) > MAX_CHECKS:
+        raise ValueError(f"more than {MAX_CHECKS} checks")
+    out: list[Check] = []
+    seen: set[str] = set()
+    for i, item in enumerate(items, 1):
+        if not isinstance(item, dict):
+            raise ValueError(f"check {i} is not a table")
+        name = item.get("name")
+        run = item.get("run")
+        if not isinstance(name, str) or not NAME_RE.match(name):
+            raise ValueError(f"check {i}: name must be letters, digits, . _ - (40 max)")
+        if name in RESERVED_NAMES or name in seen:
+            raise ValueError(f"check {i}: the name {name!r} is taken")
+        if not isinstance(run, str) or not run.strip() or len(run) > MAX_COMMAND:
+            raise ValueError(f"check {name!r}: run must be one command of at most "
+                             f"{MAX_COMMAND} characters")
+        timeout = item.get("timeout", 0)
+        if not isinstance(timeout, int) or isinstance(timeout, bool) or timeout < 0:
+            raise ValueError(f"check {name!r}: timeout must be a whole number of seconds")
+        seen.add(name)
+        out.append(Check(name, run.strip(),
+                         min(timeout, config.VERIFY_TIMEOUT_SECONDS), "check"))
+    return out
+
+
+def file_checks(git_dir, base_ref: str) -> list[Check] | None:
+    """The checks file as it is on `base_ref`, parsed. None when there is no
+    file; one erroring check when there is one that cannot be read."""
+    try:
+        raw = gitcmd.raw_blob(git_dir, base_ref, CHECKS_FILE)
+    except gitcmd.GitError:
+        return None
+    try:
+        return parse_checks(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError) as exc:
+        return [Check("checks.toml", "", 0, "check",
+                      f"{CHECKS_FILE} on {base_ref} could not be used: {exc}")]
+
+
+def plan(repo: sqlite3.Row, git_dir, base_ref: str) -> list[Check]:
+    """What checks this commit gets, in order. The file is read from the base
+    branch; the saved verify command stands in when there is none; an app's
+    boot check comes last either way and nothing in the repository can drop
+    it (apps.check_command's reasoning)."""
+    from . import apps
+
+    found = file_checks(git_dir, base_ref)
+    if found is None:
+        command = (repo["verify_cmd"] or "").strip()
+        found = [Check("verify", command, 0, "verify")] if command else []
+    if repo["is_app"]:
+        found.append(Check("boot", apps.SMOKE_CMD, 0, "boot"))
+    return found
 
 # What a stored output may hold: the start and the end of what the command
 # printed, the same shape the run log keeps (worker.VERIFY_HEAD_LINES).
@@ -51,6 +144,94 @@ def record(conn: sqlite3.Connection, *, repo_id: int, kind: str, name: str,
          head_sha, base_sha, status, exit_code, clip_output(output), ts,
          started_at or ts, ts))
     return conn.execute("SELECT * FROM checks WHERE id=?", (cur.lastrowid,)).fetchone()
+
+
+# --------------------------------------------------------------------------- #
+# queued batches — a check with no run behind it
+# --------------------------------------------------------------------------- #
+
+def queue_batch(conn: sqlite3.Connection, repo: sqlite3.Row, git_dir,
+                pull: sqlite3.Row, head_sha: str, base_sha: str) -> str | None:
+    """Queue this pull's checks on (head, base), once. Returns the batch, or
+    None when the pair was already queued or checked, or there is nothing to
+    run. The commands are copied in now, from the base as it is now: the
+    worker runs what a person had landed at the moment the base moved."""
+    if not head_sha or not base_sha:
+        return None
+    if conn.execute(
+            """SELECT 1 FROM checks WHERE repo_id=? AND pull_id=? AND head_sha=?
+               AND base_sha=? LIMIT 1""",
+            (repo["id"], pull["id"], head_sha, base_sha)).fetchone():
+        return None
+    todo = plan(repo, git_dir, base_sha)
+    if not todo:
+        return None
+    batch = f"job-{secrets.token_hex(6)}"
+    ts = now()
+    for check in todo:
+        conn.execute(
+            """INSERT INTO checks (repo_id, pull_id, kind, name, batch, head_sha,
+                                   base_sha, status, command, timeout, output,
+                                   created_at)
+               VALUES (?,?,?,?,?,?,?,'queued',?,?,?,?)""",
+            (repo["id"], pull["id"], check.kind, check.name, batch, head_sha,
+             base_sha, check.command, check.timeout, check.error, ts))
+    return batch
+
+
+def after_push(conn: sqlite3.Connection, repo: sqlite3.Row, changed: list[str]) -> int:
+    """Called by whatever moved a ref: a push, a merge. Every open pull whose
+    head or base is among `changed` gets one batch on its current (head,
+    base) pair. Returns how many were queued. Nothing runs here; the worker
+    takes a batch like a run, which is what bounds it."""
+    moved = {r.removeprefix("refs/heads/") for r in changed}
+    if not moved:
+        return 0
+    git_dir = gitcmd.repo_path(repo["owner_name"], repo["name"])
+    queued = 0
+    for pull in conn.execute(
+            "SELECT * FROM pulls WHERE repo_id=? AND state='open' ORDER BY number",
+            (repo["id"],)).fetchall():
+        if pull["head_branch"] not in moved and pull["base_branch"] not in moved:
+            continue
+        try:
+            head = gitcmd.resolve(git_dir, pull["head_branch"])
+            base = gitcmd.resolve(git_dir, pull["base_branch"])
+        except gitcmd.GitError:
+            continue
+        if queue_batch(conn, repo, git_dir, pull, head, base):
+            queued += 1
+    return queued
+
+
+def claim_batch() -> list[sqlite3.Row]:
+    """Take the oldest queued batch, all of its rows at once. Empty when there
+    is none. The UPDATE is the lock, as `worker.claim_next`'s is."""
+    with cursor() as conn:
+        oldest = conn.execute(
+            "SELECT batch FROM checks WHERE status='queued' ORDER BY id LIMIT 1"
+        ).fetchone()
+        if oldest is None:
+            return []
+        changed = conn.execute(
+            "UPDATE checks SET status='running', started_at=? WHERE batch=? AND status='queued'",
+            (now(), oldest["batch"])).rowcount
+        if not changed:
+            return []
+        return conn.execute("SELECT * FROM checks WHERE batch=? ORDER BY id",
+                            (oldest["batch"],)).fetchall()
+
+
+def finish_row(row_id: int, status: str, exit_code: int | None, output: str) -> None:
+    with cursor() as conn:
+        conn.execute(
+            """UPDATE checks SET status=?, exit_code=?, output=?, finished_at=?
+               WHERE id=?""", (status, exit_code, clip_output(output), now(), row_id))
+
+
+def queued_count(conn: sqlite3.Connection) -> int:
+    return conn.execute(
+        "SELECT COUNT(DISTINCT batch) FROM checks WHERE status='queued'").fetchone()[0]
 
 
 def batch_status(rows: list[sqlite3.Row]) -> str:

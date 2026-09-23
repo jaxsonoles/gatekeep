@@ -1020,7 +1020,7 @@ def merge_pull_row(conn: sqlite3.Connection, repo: sqlite3.Row, actor: Actor,
     and the card. Shared by the Merge button and an app's Deploy, so the two
     cannot drift. Raises gitcmd.MergeConflict or gitcmd.GitError; returns the
     new tip."""
-    from . import deploy, gitcmd
+    from . import checks, deploy, gitcmd
 
     # The merge commit is the person's, the way a merge from their own clone
     # would be. An agent merging on a pulls:write token is attributed to the
@@ -1042,6 +1042,9 @@ def merge_pull_row(conn: sqlite3.Connection, repo: sqlite3.Row, actor: Actor,
           f"#{pull['number']} {head} -> {base} ({method}) {sha[:12]}")
     deploy.after_push(conn, repo, [f"refs/heads/{base}"])
     settle_pull(conn, repo, actor, pull, "merged")
+    # The base moved under every other open pull: each gets one re-check on
+    # its current pair, with no run behind it (checks.after_push).
+    checks.after_push(conn, repo, [f"refs/heads/{base}"])
     return sha
 
 

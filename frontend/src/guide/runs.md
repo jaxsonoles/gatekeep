@@ -9,7 +9,7 @@ The worker is the loop inside gatekeep that executes queued runs, oldest first, 
 3. starts Claude Code with that checkout as its working directory, under the role's instructions, model, tool list and budget, running as the agent owner's server account and spending their subscription;
 4. streams every tool call into the run log as it happens;
 5. commits what the role's write scope allows onto the run's branch, and lists what it discarded;
-6. runs the repository's verify command, if there is one;
+6. runs the repository's checks, if there are any: the checks file on the default branch, else the verify command, then an app's boot check;
 7. hands the card on by stage, and deletes the worktree.
 
 The whole thing runs with `acceptEdits`: the agent writes files without prompting but cannot reach the genuinely dangerous tools. Nothing from the host comes along.

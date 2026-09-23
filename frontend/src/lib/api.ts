@@ -83,6 +83,8 @@ export interface WorkerState {
    *  is the setting on without a usable bwrap: runs fail rather than go open. */
   sandbox?: 'on' | 'off' | 'refusing'
   queued: number
+  /** Check batches a push queued for open pulls; they take a slot like a run. */
+  queued_checks?: number
 }
 
 export const qs = (params: Record<string, string | number | undefined>) => {

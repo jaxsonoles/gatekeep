@@ -12,6 +12,8 @@ These are the lines gatekeep holds regardless of settings, roles or who is askin
 
 **Anything adopted arrives closed.** An imported subagent file, a copied role and a copied agent all arrive unable to commit, pre-approving nothing and with subagents off. Widening is your edit.
 
+**A check is chosen by the default branch and bound to one commit.** The checks file is read from the default branch, never from the branch under test, so a branch cannot pick the command that judges it. A check's verdict is recorded against the commit it ran on; a pull request whose branch or base moved since reads stale, never passed.
+
 **Repository text is data.** Issues, comments, card titles, commit subjects, READMEs and an agent's own earlier replies reach a model inside a fence, labelled as data. Instructions come from the role and from nothing else.
 
 **Nothing loops unless you turn it on, and then it is capped.** By default gatekeep opens exactly one run by itself, the review after an implement, once per implement run. Every other run has a person's press behind it, and a rejected review, a failed run, a failed check and a closed pull all wait in Backlog for you. **Loop until it lands** is a per-repository setting only you can flip. With it on, a failed implement or review runs again and a rejected review goes back to the implementer, at most three times per card between two presses of yours. A closed pull, a stopped run and a spec still wait for you.

@@ -61,16 +61,21 @@ def template_files(name: str, idea: str) -> dict[str, str]:
     return files
 
 
+# gatekeep's boot check as one shell command. Passed as source like
+# hostside.py, so it runs the same as whichever account runs the check, and
+# never saved in `verify_cmd`: a check the owner can edit away, or the branch
+# can rewrite, is not the check that the page says passed.
+SMOKE_CMD = f"python3 -I -c {shlex.quote(SMOKE_SOURCE)}"
+
+
 def check_command(repo: sqlite3.Row, command: str) -> str:
-    """The check a run is judged by. An app's is the owner's command followed by
-    gatekeep's boot check, which is appended here rather than saved in
-    `verify_cmd`: a check the owner can edit away, or the branch can rewrite,
-    is not the check that the page says passed. Passed as source like
-    hostside.py, so it runs the same as whichever account runs the check."""
+    """The check a run is judged by, as one command: the owner's followed by
+    gatekeep's boot check for an app. `checks.plan` is the same answer as a
+    list, which is what the worker runs now; this stays for the one-command
+    callers."""
     if not repo["is_app"]:
         return command
-    smoke = f"python3 -I -c {shlex.quote(SMOKE_SOURCE)}"
-    return f"{command} && {smoke}" if command else smoke
+    return f"{command} && {SMOKE_CMD}" if command else SMOKE_CMD
 
 
 # --------------------------------------------------------------------------- #

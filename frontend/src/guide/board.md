@@ -49,6 +49,21 @@ The repository's **Agents** tab holds six settings that shape every run against 
 
 **Verify command.** One line, run inside the run's checkout after the agent commits, as you, on this machine, with your environment but without the agent's git identity, so a test suite that makes commits names their author itself. A card only reaches Review if it exits zero. Leave it empty and Review means only that the agent stopped there, and the repository's header shows a **no check** badge until you set one. This is the setting that makes the Review column trustworthy while you are away, so set it on any repository with tests.
 
+**The checks file.** A repository that wants more than one check declares them in `.gatekeep/checks.toml` on its default branch, one `[[check]]` table each with a `name`, a `run` command and an optional `timeout` in seconds:
+
+```toml
+[[check]]
+name = "tests"
+run = "cd backend && .venv/bin/python -m pytest -q"
+
+[[check]]
+name = "types"
+run = "cd frontend && npx tsc -b"
+timeout = 300
+```
+
+When the file exists it replaces the verify command. It is always read from the default branch, never from the branch being checked, so a branch cannot change the command that judges it; land the file through a pull request like any other change. Every check runs even after one fails, so a failed run's issue comment names all of them. A file that cannot be read counts as one failed check named `checks.toml`, and the run waits for you rather than trying again, because the branch cannot fix a file on the default branch. An app's boot check still runs last, whatever the file says. A timeout above the server's `GATEKEEP_VERIFY_TIMEOUT` is cut to it.
+
 **Setup command.** One line, run inside the run's checkout before the agent starts, as you, on this machine: install what the verify command needs. If it does not exit zero the agent never starts, the run fails with its verify marked as an error rather than a verdict, and the output is posted on the issue.
 
 **Monthly budget.** What this repository's runs may cost in a calendar month, in dollars as Claude Code reports them. Once it is spent, no card is dispatched here, the claim endpoint answers with a conflict, and an implement run that lands when the budget is gone goes to Backlog instead of to review, so a pull request is never opened without the review it was owed. 0 means no cap. The tab shows what has been spent so far this month.

@@ -30,7 +30,7 @@ The plan also ends with **Size**: small, medium or large, the agent's estimate o
 
 ### 4. An implement run lands, and gets reviewed
 
-When the implement agent finishes, gatekeep commits what the role allows onto the card's branch and, if the repository has a verify command, runs it. A card only moves forward if that command passes.
+When the implement agent finishes, gatekeep commits what the role allows onto the card's branch and runs the repository's checks against it: the checks file on the default branch, or the verify command when there is no file, and an app's boot check last. A card only moves forward if every one of them passes. Each check is recorded against the exact commit it ran on, which is what the pull request page reads later.
 
 Then gatekeep opens a review run on its own. This is the one run nobody presses a button for. The review agent reads the diff and posts a verdict on the issue. Its report starts with a line that says `Verdict: approve` or `Verdict: request changes`.
 
@@ -59,7 +59,9 @@ Nor is a run that stopped because Claude Code could not answer, such as a sessio
 
 ### 6. Merge
 
-Open the pull request. It is titled after the card, authored by the agent that wrote the branch, and carries the agent's own summary and the reviewer's report, with a link to the run's **Evidence**. Above the diff, a checks box says what the branch's current tip has been checked with, read off the check rows rather than copied into the description: **passed** means every check ran green on this exact commit; **stale** means the branch, or the default branch under it, moved after the last check, so the verdict is about an older tree; **not checked** means nothing has run against this tip. Only the owner sees what a check printed. Under it, a status line says whether the branch merges cleanly. Look at the diff, then press the merge button. It confirms first: for a merge commit or a squash you can edit the commit title and message; a rebase writes no commit of its own. Merging moves the default branch, moves the card to Done, and closes the issue. **Close pull request** instead sends the card back to Backlog with its branch kept.
+Open the pull request. It is titled after the card, authored by the agent that wrote the branch, and carries the agent's own summary and the reviewer's report, with a link to the run's **Evidence**. Above the diff, a checks box says what the branch's current tip has been checked with, read off the check rows rather than copied into the description: **passed** means every check ran green on this exact commit; **stale** means the branch, or the default branch under it, moved after the last check, so the verdict is about an older tree; **not checked** means nothing has run against this tip. Only the owner sees what a check printed. Under it, a status line says whether the branch merges cleanly.
+
+You rarely see stale for long. A push to the pull request's branch, and any push or merge that moves the default branch under it, queues the checks again on the new pair of commits, once per pair. The worker runs them exactly as it does after an implement run, in a throwaway checkout, with no agent involved and nothing committed, after any run that is already waiting. The box shows **queued**, then **running**, then the verdict. A queued check takes a worker slot, so it waits while the worker is off. Look at the diff, then press the merge button. It confirms first: for a merge commit or a squash you can edit the commit title and message; a rebase writes no commit of its own. Merging moves the default branch, moves the card to Done, and closes the issue. **Close pull request** instead sends the card back to Backlog with its branch kept.
 
 The default branch does not have to be where the branch started. If other work landed first, the merge brings both together. The arrow next to the merge button picks how, and the choice is remembered:
 

@@ -12,7 +12,8 @@
 | **Worker** | The loop inside gatekeep that executes queued runs, several at once. Off until an admin turns it on. |
 | **Worktree** | The disposable checkout a run works in. Deleted when the run ends. |
 | **Verify command** | A command run in the checkout after the agent commits. A card reaches Review only if it exits zero. |
-| **Check** | One run of a verify command, recorded as a row bound to the commit it judged. A pull request reads the checks on its current tip; a commit with none is not checked, and one the branch moved past is stale. |
+| **Checks file** | `.gatekeep/checks.toml` on the default branch: named check commands that replace the verify command. Read from the default branch, never from the branch being checked. |
+| **Check** | One run of a check command, recorded as a row bound to the commit it judged. A pull request reads the checks on its current tip; a commit with none is not checked, and one the branch moved past is stale. |
 | **Evidence** | A run's bundle: its checks, the size of its change, the card's spend and passes, and the plan's Done-when and Checks lists. On the run's page, linked from the pull request. |
 | **Card budget** | What one card's runs may cost together. Set on the card; once spent, nothing is dispatched for it until raised. |
 | **Verdict** | The first line of a review, `Verdict: approve` or `Verdict: request changes`. Only an explicit approve opens a pull request. |

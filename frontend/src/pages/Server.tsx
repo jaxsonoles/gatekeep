@@ -69,6 +69,11 @@ function WorkerPanel() {
             </p>
             <div className="row tiny faint wrap" style={{ gap: 12, marginBottom: 12 }}>
               <span>{data.queued} queued</span>
+              {data.queued_checks != null && data.queued_checks > 0 && (
+                <span title="Checks a push queued for open pull requests, run with no agent">
+                  {data.queued_checks} check{data.queued_checks === 1 ? '' : 's'} queued
+                </span>
+              )}
               <span>
                 {(data.running_run_ids ?? (data.running_run_id ? [data.running_run_id] : [])).length
                   ? <>running {(data.running_run_ids ?? [data.running_run_id!]).map((id, i) => (
