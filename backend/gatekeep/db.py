@@ -693,7 +693,7 @@ CREATE TABLE IF NOT EXISTS server_settings (
 CREATE TABLE IF NOT EXISTS user_notify (
     user_id          INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
     -- Comma-joined subset of notify.EVENTS this account wants to hear about.
-    events           TEXT NOT NULL DEFAULT 'approval,review,failed',
+    events           TEXT NOT NULL DEFAULT 'approval,review,failed,merged',
     telegram_chat_id INTEGER,
     -- Who may press a button: the Telegram account that pressed Start, and no
     -- other. Checked on every callback, not just at link time.

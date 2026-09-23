@@ -19,6 +19,10 @@ On your account page, scroll to **Phone notifications**:
 
 **Unlink** ends it. Messages go to whoever owns the agent that ran, so link the phone on the account you dispatch cards from. A run that finished before the phone was linked stays quiet.
 
+### What the gate tells you
+
+With **The gate merged a pull request** ticked, every pull request the merge gate lands by itself sends one message: the repository, the pull request, its risk level, the decision number and the merge commit. It carries **Open in gatekeep** and no other button; there is nothing to decide, only something to know. The gate merges only when it is live on the server and **Auto merge** is on for the repository, so on a fresh install this never fires.
+
 ### Approving from the phone
 
 A fourth event, **A run is waiting on a tool**, is off until you tick it: the agent asked to use a tool its mode does not cover. The message names the tool and carries **Deny** only. Allowing means reading the call, and the call is on the run page, never in a message.

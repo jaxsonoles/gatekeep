@@ -36,8 +36,10 @@ from .auth import Actor, audit
 from .db import cursor, now, set_setting, setting
 
 # What a person may subscribe to. Approval is the one that stops work until
-# somebody acts; the other two are things that have already happened.
-EVENTS = ("approval", "review", "failed", "prompt")
+# somebody acts; the others are things that have already happened. `merged`
+# is the gate landing a pull by itself: a merge that deploys is the thing to
+# know about at 3am.
+EVENTS = ("approval", "review", "failed", "prompt", "merged")
 DEFAULT_EVENTS = ",".join(EVENTS)
 
 SETTING_TOKEN = "telegram.bot_token"
@@ -404,6 +406,33 @@ def emit(conn: sqlite3.Connection, event: str, run_id: int, note: str = "",
              prompt_id, _in(config.PROMPT_SECONDS), ts))
     _wake()
     return nid
+
+
+def emit_merge(conn: sqlite3.Connection, repo: sqlite3.Row, pull: sqlite3.Row,
+               decision: sqlite3.Row, sha: str) -> int | None:
+    """The gate merged a pull. Title-level like every other message: the
+    repository, the pull, the risk, the decision id and the commit. No run
+    stands behind it, so the row has none; nothing on it is a button."""
+    e = html.escape
+    ch = conn.execute("SELECT * FROM user_notify WHERE user_id=?",
+                      (repo["owner_id"],)).fetchone()
+    if ch is None or ch["telegram_chat_id"] is None or "merged" not in events_of(ch):
+        return None
+    if not bot_token(conn):
+        return None
+    base_url = setting(conn, SETTING_BASE_URL)
+    lines = [f"🔀 <b>Merged by the gate</b> · {e(repo['owner_name'])}/{e(repo['name'])}",
+             f"#{pull['number']} {e(pull['title'])}",
+             f"risk {e(decision['risk_level'])} · decision #{decision['id']} · {e(sha[:7])}"]
+    url = (f"{base_url}/{repo['owner_name']}/{repo['name']}/pulls/{pull['number']}"
+           if base_url else "")
+    ts = now()
+    cur = conn.execute(
+        """INSERT INTO notifications (user_id, event, text, url, next_at, chat_id, created_at)
+           VALUES (?,?,?,?,?,?,?)""",
+        (repo["owner_id"], "merged", "\n".join(lines), url, ts, ch["telegram_chat_id"], ts))
+    _wake()
+    return cur.lastrowid
 
 
 def emit_test(conn: sqlite3.Connection, actor: Actor) -> int:

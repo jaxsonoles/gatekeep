@@ -16,7 +16,9 @@ The panel says how many deployments are on, the node name they are served under,
 
 ### Merge gate
 
-The panel shows the gate's mode and its newest decisions across every repository, each linking to its pull request with the risk level, the mode it was decided in and the first reason. A fresh install is in **Dry run**: the gate decides on every open pull request and writes the answer down, and merges nothing. Watch the list until the answers match what you would have done. Turning it live is the next phase's switch, admin plus PIN, and there is no environment variable that does it.
+The panel shows the gate's mode and its newest decisions across every repository, each linking to its pull request with the risk level, the mode it was decided in and the first reason. A fresh install is in **Dry run**: the gate decides on every open pull request and writes the answer down, and merges nothing. Watch the list until the answers match what you would have done.
+
+**Turn the gate live** and **Back to dry run** ask for your PIN. Live, a pull request whose newest decision says merge is merged on the next sweep that says merge again from freshly read branches, so a push in between holds it; at most `GATEKEEP_MERGE_GATE_MAX` (three) land per sweep. It still takes the repository's own **Auto merge** switch, so an admin turning the gate live merges nothing on a repository whose owner has not opted in. The merge is a merge commit, authored as the repository owner, with the audit row naming the gate and the decision, and the owner's phone hears each one. There is no environment variable that turns the gate live.
 
 ### Telegram bot
 

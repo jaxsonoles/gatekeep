@@ -214,7 +214,7 @@ export interface ServerAgentState {
 
 /* ---------- notify ---------- */
 
-export type NotifyEvent = 'approval' | 'review' | 'failed' | 'prompt'
+export type NotifyEvent = 'approval' | 'review' | 'failed' | 'prompt' | 'merged'
 
 /** Your own phone link. The bot is the instance's (an admin set it); the link
  *  to a phone is yours, and so are the PIN and the choice of events. */

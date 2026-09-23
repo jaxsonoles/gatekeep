@@ -23,8 +23,9 @@ import json
 import sqlite3
 from typing import Any, NamedTuple
 
-from . import config, gitcmd, pipeline, risk
-from .db import cursor, now, setting
+from . import config, gitcmd, notify, pipeline, risk
+from .auth import audit
+from .db import cursor, now, set_setting, setting
 
 MODES = ("dry_run", "live")
 SETTING_MODE = "merge_gate.mode"
@@ -53,6 +54,16 @@ def mode(conn: sqlite3.Connection | None = None) -> str:
             return mode(c)
     value = setting(conn, SETTING_MODE)
     return value if value in MODES else "dry_run"
+
+
+def set_mode(conn: sqlite3.Connection, actor, value: str) -> None:
+    """Admin plus PIN, at the router. Live is the one setting on this server
+    that lets gatekeep move a default branch by itself, and even then only
+    on a repository whose owner turned auto merge on."""
+    if value not in MODES:
+        raise ValueError(f"mode must be one of {', '.join(MODES)}")
+    set_setting(conn, SETTING_MODE, value)
+    audit(conn, actor, "server.merge_gate", detail=value)
 
 
 def _paths_fit(git_dir, base: str, head: str, policy: risk.Policy) -> tuple[bool, str]:
@@ -171,11 +182,46 @@ def _repo_row(conn: sqlite3.Connection, repo_id: int) -> sqlite3.Row | None:
            JOIN users u ON u.id = r.owner_id WHERE r.id=?""", (repo_id,)).fetchone()
 
 
+def _merge(conn: sqlite3.Connection, repo: sqlite3.Row, pull: sqlite3.Row,
+           decision: sqlite3.Row) -> str | None:
+    """Land one pull under a `merge` decision, live. The refs are named:
+    `merge_branch` refuses if either moved since the decision, and the base
+    is compared-and-swapped once more inside git. Never a rebase or a
+    squash, which rewrite the SHAs the decision named. Returns the merge
+    sha, or None with a hold row written saying why."""
+    actor = pipeline.system_actor(repo["owner_id"])
+    text = (f"Merge pull request #{pull['number']} from {pull['head_branch']}\n\n"
+            f"{pull['title']}\n\nMerged by the gate under decision #{decision['id']}.\n")
+    try:
+        sha = pipeline.merge_pull_row(
+            conn, repo, actor, pull, "merge", text,
+            note=f" under gate decision #{decision['id']}",
+            expect_head=decision["head_sha"], expect_base=decision["base_sha"],
+            action="pull.auto_merge")
+    except gitcmd.GitError as exc:
+        # A moved ref or a conflict that appeared since: a hold, with the
+        # reason, and the next sweep decides again from fresh refs.
+        held = Decision("hold", [f"could not merge: {exc}"], decision["mode"],
+                        decision["head_sha"], decision["base_sha"],
+                        decision["risk_level"], decision["policy_version"],
+                        json.loads(decision["readiness"] or "{}"))
+        record(conn, repo["id"], pull["id"], held)
+        return None
+    conn.execute("UPDATE merge_decisions SET merge_sha=? WHERE id=?", (sha, decision["id"]))
+    notify.emit_merge(conn, repo, pull, decision, sha)
+    return sha
+
+
 def sweep() -> int:
     """Re-evaluate every open pull. Returns how many decisions were written.
-    Runs in the automations tick; in dry run it only ever writes rows. One
-    bad pull is logged and skipped, the stance every other sweep takes."""
+    Runs in the automations tick; in dry run it only ever writes rows. Live,
+    a pull whose newest decision already said `merge` on this exact (head,
+    base) and says so again from freshly resolved refs is merged, at most
+    `MERGE_GATE_MAX` per sweep. Two sweeps agreeing is the recheck the plan
+    asks for; the first `merge` is written down and waited on. One bad pull
+    is logged and skipped, the stance every other sweep takes."""
     written = 0
+    merged = 0
     with cursor() as conn:
         pulls = _open_pulls(conn)
     for pull in pulls:
@@ -189,6 +235,16 @@ def sweep() -> int:
                 before = newest(conn, pull["id"])
                 after = evaluate(conn, repo, fresh)
                 if before is None or after["id"] != before["id"]:
+                    written += 1
+                    continue
+                # Only a second `merge` on the same pair proceeds. `after` is
+                # `before` here, so both the earlier row and the fresh
+                # decision agree, live, on this head and base.
+                if (after["decision"] == "merge" and after["mode"] == "live"
+                        and mode(conn) == "live" and pipeline._get(repo, "auto_merge")
+                        and merged < config.MERGE_GATE_MAX):
+                    if _merge(conn, repo, fresh, after):
+                        merged += 1
                     written += 1
         except Exception as exc:              # noqa: BLE001 - keep the sweep alive
             print(f"[gatekeep] merge gate: could not evaluate pull #{pull['number']}: {exc}")

@@ -14,6 +14,8 @@ const EVENTS: { id: NotifyEvent; label: string; hint: string }[] = [
     hint: 'It stopped, timed out, or the repository’s check rejected it.' },
   { id: 'prompt', label: 'A run is waiting on a tool',
     hint: 'The agent asked to use a tool the mode does not cover. The message names the tool and carries Deny; allowing means reading the call, on the run page.' },
+  { id: 'merged', label: 'The gate merged a pull request',
+    hint: 'The merge gate, live, landed a low-risk pull request by itself. The message names the repository, the pull request, the risk and the decision; no buttons.' },
 ]
 
 /** Your phone. One bot per instance, one phone per account: Connect hands you

@@ -615,8 +615,13 @@ def merge_status(git_dir: Path, base: str, head: str) -> dict[str, Any]:
     return out
 
 
+class RefMoved(GitError):
+    """The branch is not where the caller's decision said it was."""
+
+
 def merge_branch(git_dir: Path, base: str, head: str, method: str,
-                 message: str, author: str, email: str) -> str:
+                 message: str, author: str, email: str, *,
+                 expect_head: str = "", expect_base: str = "") -> str:
     """Land `head` on `base` the way a forge does and return the new tip.
 
     `merge` writes a merge commit with both parents, even when a fast-forward
@@ -627,10 +632,17 @@ def merge_branch(git_dir: Path, base: str, head: str, method: str,
 
     The final `update-ref` names the tip it expects, so a push that lands on
     `base` while this runs makes the merge fail rather than overwrite it.
+    `expect_head` and `expect_base` are the SHAs a decision was made on: a
+    caller that passes them refuses to merge anything else, because a
+    decision is about one pair of trees and no other (rule 33).
     """
     if method not in MERGE_METHODS:
         raise GitError(f"unknown merge method: {method}")
     base_sha, head_sha = resolve(git_dir, base), resolve(git_dir, head)
+    if expect_head and head_sha != expect_head:
+        raise RefMoved(f"{head} moved since the decision ({expect_head[:7]} -> {head_sha[:7]})")
+    if expect_base and base_sha != expect_base:
+        raise RefMoved(f"{base} moved since the decision ({expect_base[:7]} -> {base_sha[:7]})")
     if commits_ahead(git_dir, base_sha, head_sha) == 0:
         raise GitError("nothing to merge: the branch has no commits the base lacks")
     if merge_base(git_dir, base_sha, head_sha) is None:

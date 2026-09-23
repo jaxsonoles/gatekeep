@@ -211,8 +211,11 @@ class TestLinkingAPhone:
 
 class TestWhatIsSent:
     def test_defaults_are_all_three(self, linked):
+        """Plus the gate's merge, which is on because a merge that deploys
+        is the thing to hear about; a tool prompt stays opt-in."""
         assert linked.get("/api/notify").json()["events"] == {
-            "approval": True, "review": True, "failed": True, "prompt": False}
+            "approval": True, "review": True, "failed": True, "prompt": False,
+            "merged": True}
 
     def test_a_gated_run_queues_an_approval_request(
             self, linked, bot, repo, agent, agent_token, as_agent):
