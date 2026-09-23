@@ -11,7 +11,7 @@ import json
 import re
 import secrets
 import sqlite3
-from typing import Any
+from typing import Any, NamedTuple
 
 from . import config, notify, roles
 from .auth import Actor, audit
@@ -832,6 +832,81 @@ def review_verdict(summary: str) -> str | None:
     return None
 
 
+# A review's findings, one per line below the verdict, in a fixed shape the
+# next stage and the gate can read: `- [lens] severity path:line text`. The
+# lens list is closed and the severities are two, because a reviewer that
+# can pick "major" or "minor" spends its attention on the label.
+LENSES = ("correctness", "security", "data", "infra", "performance")
+SEVERITIES = ("block", "note")
+_FINDING = re.compile(
+    r"^\s*[-*+]\s*\[(?P<lens>[a-z]+)\]\s+(?P<severity>block|note)\s+"
+    r"(?P<path>[^\s:]+)(?::(?P<line>\d+))?\s*(?P<text>.*?)\s*$", re.I)
+
+
+class Finding(NamedTuple):
+    lens: str
+    severity: str
+    path: str
+    line: int | None
+    text: str
+
+
+def review_findings(summary: str) -> list[Finding]:
+    """Every line of a review in the finding shape. A line that names a
+    lens off the list, or a severity off the list, is prose and skipped:
+    the shape is parsed, never inferred."""
+    out: list[Finding] = []
+    for raw in (summary or "").splitlines():
+        m = _FINDING.match(raw)
+        if not m:
+            continue
+        lens = m.group("lens").lower()
+        if lens not in LENSES:
+            continue
+        line = m.group("line")
+        out.append(Finding(lens, m.group("severity").lower(), m.group("path"),
+                           int(line) if line else None, m.group("text")[:500]))
+    return out
+
+
+def store_findings(conn: sqlite3.Connection, run: sqlite3.Row, repo_id: int,
+                   card_id: int | None) -> int:
+    """Keep a landed review's findings against the head it judged. Returns
+    how many. Called once per review run; re-storing would double them."""
+    found = review_findings(run["summary"] or "")
+    ts = now()
+    for f in found:
+        conn.execute(
+            """INSERT INTO review_findings (run_id, repo_id, card_id, head_sha, lens,
+                                            severity, path, line, text, created_at)
+               VALUES (?,?,?,?,?,?,?,?,?,?)""",
+            (run["id"], repo_id, card_id, run["head_sha"] or "", f.lens, f.severity,
+             f.path, f.line, f.text, ts))
+    return len(found)
+
+
+def findings_for_head(conn: sqlite3.Connection, repo_id: int,
+                      head_sha: str) -> list[sqlite3.Row]:
+    """The findings of the newest review that judged this exact head. A
+    review of an older tree does not count against a newer one: the next
+    review either repeats the finding or it is gone."""
+    if not head_sha:
+        return []
+    newest = conn.execute(
+        """SELECT run_id FROM review_findings WHERE repo_id=? AND head_sha=?
+           ORDER BY id DESC LIMIT 1""", (repo_id, head_sha)).fetchone()
+    if newest is None:
+        return []
+    return conn.execute(
+        "SELECT * FROM review_findings WHERE run_id=? ORDER BY id",
+        (newest["run_id"],)).fetchall()
+
+
+def finding_json(row: sqlite3.Row) -> dict[str, Any]:
+    return {k: row[k] for k in ("id", "run_id", "lens", "severity", "path", "line",
+                                "text", "head_sha", "created_at")}
+
+
 _PASS = ("pass", "passed", "passing", "ok")
 _FAIL = ("fail", "failed", "failing")
 
@@ -1068,6 +1143,93 @@ def evidence(conn: sqlite3.Connection, run: sqlite3.Row,
         plan = latest_plan(conn, card)
         out["plan_checks"] = spec_checks(plan)
         out["plan_done_when"] = spec_done_when(plan)
+    return out
+
+
+def approving_review(conn: sqlite3.Connection, card_id: int,
+                     head_sha: str) -> sqlite3.Row | None:
+    """The newest landed review of this card whose verdict was approve and
+    whose head is this one. A verdict is about one tree (`reviewed_tip`);
+    an approve of an older tree approves nothing about this one."""
+    if not head_sha:
+        return None
+    for row in conn.execute(
+            """SELECT id, summary, head_sha FROM agent_runs
+               WHERE card_id=? AND stage='review' AND status='succeeded'
+               ORDER BY id DESC LIMIT 5""", (card_id,)):
+        if row["head_sha"] != head_sha:
+            continue
+        return row if review_verdict(row["summary"] or "") == "approve" else None
+    return None
+
+
+def readiness(conn: sqlite3.Connection, repo: sqlite3.Row,
+              pull: sqlite3.Row) -> dict[str, Any]:
+    """Named booleans over rows and refs, each false for one reason a person
+    can read. Risk is deliberately not in here: it is a separate answer to
+    a separate question (`risk.py`), and the gate composes the two.
+
+    check_passed        the newest batch on the tip passed, and the endpoint
+                        check with it where the repository is owed one
+    no_blocking_findings  the newest review of this tip left no `block`
+    up_to_date          the merge base is the base's tip
+    mergeable           git can merge it without a person choosing sides
+    approved            a landed review of this exact tip said approve
+    """
+    from . import checks, gitcmd
+
+    git_dir = gitcmd.repo_path(repo["owner_name"], repo["name"])
+    head = base = ""
+    try:
+        head = gitcmd.resolve(git_dir, pull["head_branch"])
+        base = gitcmd.resolve(git_dir, pull["base_branch"])
+    except gitcmd.GitError:
+        pass
+    reasons: list[str] = []
+    out: dict[str, Any] = {"head_sha": head, "base_sha": base}
+
+    state = checks.pull_state(conn, repo, pull)
+    passed = state["status"] == "passed"
+    if not passed:
+        reasons.append({"none": "the tip has not been checked",
+                        "stale": "the last check is stale"}.get(
+                            state["status"], f"the check {state['status']}"))
+    board = ensure_board(conn, repo["id"])
+    if passed and (_get(repo, "preview_cmd") or "").strip() and stage_agent(board, "endpoints"):
+        if state["endpoints"] != "passed":
+            passed = False
+            reasons.append("the endpoint check has not passed on the tip"
+                           if state["endpoints"] == "none"
+                           else "the endpoint check failed on the tip")
+    out["check_passed"] = passed
+
+    blocking = [f for f in findings_for_head(conn, repo["id"], head)
+                if f["severity"] == "block"]
+    out["no_blocking_findings"] = not blocking
+    if blocking:
+        reasons.append(f"{len(blocking)} blocking finding(s) from the review")
+
+    merge_base = gitcmd.merge_base(git_dir, base, head) if head and base else None
+    out["up_to_date"] = bool(merge_base) and merge_base == base
+    if not out["up_to_date"]:
+        reasons.append("the branch is behind the base")
+
+    status = gitcmd.merge_status(git_dir, pull["base_branch"], pull["head_branch"])
+    out["mergeable"] = bool(status["mergeable"])
+    if not out["mergeable"]:
+        reasons.append("git cannot merge it cleanly" if status["ahead"]
+                       else "there is nothing to merge")
+
+    card = card_for_pull(conn, repo["id"], pull["number"])
+    approved = card is not None and approving_review(conn, card["id"], head) is not None
+    out["approved"] = approved
+    if not approved:
+        reasons.append("no landed review approved this tip")
+
+    out["ready"] = all(out[k] for k in ("check_passed", "no_blocking_findings",
+                                        "up_to_date", "mergeable", "approved"))
+    out["reasons"] = reasons
+    out["findings"] = [finding_json(f) for f in findings_for_head(conn, repo["id"], head)]
     return out
 
 

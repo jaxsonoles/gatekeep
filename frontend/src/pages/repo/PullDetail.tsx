@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
-import { api, CheckState, DiffFile, DiffStats, Commit, MergeMethod, MergeStatus, Pull } from '../../lib/api'
+import { api, CheckState, DiffFile, DiffStats, Commit, MergeMethod, MergeStatus, Pull, Readiness, RiskDecision } from '../../lib/api'
 import { useAsync } from '../../lib/useAsync'
 import { useRepo } from '../../components/RepoLayout'
 import { DiffSummary, DiffView } from '../../components/DiffView'
@@ -15,6 +15,66 @@ interface PullPayload {
   merge: MergeStatus | null
   /** What the tip has been checked with; null once the pull is no longer open. */
   check: CheckState | null
+  risk: RiskDecision | null
+  readiness: Readiness | null
+}
+
+const READY_ROWS: { key: keyof Readiness; label: string }[] = [
+  { key: 'check_passed', label: 'checks passed on this tip' },
+  { key: 'approved', label: 'a review approved this tip' },
+  { key: 'no_blocking_findings', label: 'no blocking findings' },
+  { key: 'up_to_date', label: 'up to date with the base' },
+  { key: 'mergeable', label: 'merges cleanly' },
+]
+
+/** Two separate answers, kept apart on purpose: how much this change could
+ *  break, and whether the evidence is in and green. */
+function ReadinessBox({ risk, ready }: { risk: RiskDecision | null; ready: Readiness }) {
+  const tone = risk?.level === 'low' ? 'green' : risk?.level === 'high' ? 'red'
+    : risk?.level === 'medium' ? 'amber' : 'plain'
+  return (
+    <div className="panel" style={{ marginBottom: 18 }}>
+      <div className="panel-head">
+        <Icon name="shield" size={14} /> <b>{ready.ready ? 'Ready' : 'Not ready'}</b>
+        <span className="grow" />
+        {risk && (
+          <span className={`badge ${tone}`} title={`Decided under policy ${risk.policy_version} for ${risk.head_sha.slice(0, 7)}`}>
+            risk {risk.level}
+          </span>
+        )}
+      </div>
+      <div className="panel-body">
+        <div className="row wrap" style={{ gap: '4px 16px' }}>
+          {READY_ROWS.map((r) => (
+            <span key={r.key} className="tiny" style={{ color: ready[r.key] ? 'var(--success)' : 'var(--attention)' }}>
+              <Icon name={ready[r.key] ? 'check' : 'x'} size={11} /> {r.label}
+            </span>
+          ))}
+        </div>
+        {risk && risk.reasons.length > 0 && (
+          <p className="tiny muted" style={{ margin: '8px 0 0' }}>
+            Risk: {risk.reasons.join('; ')}.
+          </p>
+        )}
+        {ready.findings.length > 0 && (
+          <div className="stack tiny" style={{ gap: 2, marginTop: 8 }}>
+            {ready.findings.map((f) => (
+              <div key={f.id}>
+                <span className={`badge ${f.severity === 'block' ? 'red' : 'plain'}`}>{f.severity}</span>{' '}
+                <span className="badge plain">{f.lens}</span>{' '}
+                <span className="mono">{f.path}{f.line != null ? `:${f.line}` : ''}</span> {f.text}
+              </div>
+            ))}
+          </div>
+        )}
+        <p className="tiny faint" style={{ margin: '8px 0 0' }}>
+          Readiness is read off the rows and the refs each time; risk is decided once per commit
+          from the paths it touches, under the policy on the base branch. The merge button is yours
+          either way.
+        </p>
+      </div>
+    </div>
+  )
 }
 
 const CHECK_WORDS: Record<CheckState['status'], { tone: string; text: string }> = {
@@ -137,7 +197,7 @@ export function PullDetailPage() {
 
   if (data.loading) return <Loading />
   if (data.error || !data.data) return <Alert>{data.error ?? 'Pull request not found'}</Alert>
-  const { pull, diff, merge, check } = data.data
+  const { pull, diff, merge, check, risk, readiness } = data.data
 
   return (
     <>
@@ -165,6 +225,7 @@ export function PullDetailPage() {
         </div>
       )}
 
+      {pull.state === 'open' && readiness && <ReadinessBox risk={risk} ready={readiness} />}
       {pull.state === 'open' && check && <ChecksBox check={check} base={pull.base_branch} />}
 
       {pull.state === 'open' && merge && (

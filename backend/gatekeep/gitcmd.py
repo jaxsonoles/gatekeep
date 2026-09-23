@@ -383,6 +383,56 @@ def diff_stat(git_dir: Path, base: str, head: str) -> dict[str, Any]:
                                       "deletions": dels}}
 
 
+def changes(git_dir: Path, base: str, head: str) -> list[dict[str, Any]]:
+    """Every path a diff touches, with what the classifier needs and the
+    patch text left out: status, old and new mode, line counts, and whether
+    git could count the lines at all. `--raw` for modes and renames,
+    `--numstat` for sizes; both follow renames, so a rename shows once with
+    both names."""
+    raw = run(git_dir, "diff", "--raw", "--find-renames", "-z", f"{base}...{head}",
+              text=False)
+    out: dict[str, dict[str, Any]] = {}
+    fields = [f for f in raw.split(b"\0")]
+    i = 0
+    while i < len(fields):
+        meta = fields[i].decode("utf-8", "replace")
+        if not meta.startswith(":"):
+            i += 1
+            continue
+        parts = meta[1:].split()
+        if len(parts) < 5:
+            i += 1
+            continue
+        old_mode, new_mode, status = parts[0], parts[1], parts[4]
+        path = fields[i + 1].decode("utf-8", "replace") if i + 1 < len(fields) else ""
+        old_path = None
+        if status[0] in ("R", "C") and i + 2 < len(fields):
+            old_path, path = path, fields[i + 2].decode("utf-8", "replace")
+            i += 3
+        else:
+            i += 2
+        out[path] = {"path": path, "old_path": old_path, "status": status[0],
+                     "old_mode": old_mode, "new_mode": new_mode,
+                     "additions": 0, "deletions": 0, "binary": False}
+    stat = run(git_dir, "diff", "--numstat", "--find-renames", "-z", f"{base}...{head}",
+               text=False)
+    for chunk in stat.split(b"\0"):
+        parts = chunk.decode("utf-8", "replace").split("\t", 2)
+        if len(parts) < 3:
+            continue
+        a, d, path = parts
+        # A rename in numstat -z is "a\td\t" followed by two NUL-separated
+        # names; the new name is what the raw pass keyed on, so the empty
+        # third field is looked past.
+        entry = out.get(path)
+        if entry is None:
+            continue
+        entry["binary"] = not a.isdigit()
+        entry["additions"] = int(a) if a.isdigit() else 0
+        entry["deletions"] = int(d) if d.isdigit() else 0
+    return list(out.values())
+
+
 def merge_base(git_dir: Path, a: str, b: str) -> str | None:
     try:
         return run(git_dir, "merge-base", a, b).strip() or None

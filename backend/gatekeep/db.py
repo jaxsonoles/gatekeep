@@ -465,6 +465,43 @@ CREATE TABLE IF NOT EXISTS checks (
 CREATE INDEX IF NOT EXISTS idx_checks_head ON checks(repo_id, head_sha, id DESC);
 CREATE INDEX IF NOT EXISTS idx_checks_run  ON checks(run_id);
 
+-- What a change could break, decided once per (pull, head) from the paths it
+-- touches under the base branch's policy (risk.py). Looked up by that pair; a
+-- new commit has no row and reads as unclassified. Not readiness.
+CREATE TABLE IF NOT EXISTS risk_decisions (
+    id             INTEGER PRIMARY KEY,
+    repo_id        INTEGER NOT NULL REFERENCES repos(id) ON DELETE CASCADE,
+    pull_id        INTEGER NOT NULL REFERENCES pulls(id) ON DELETE CASCADE,
+    head_sha       TEXT NOT NULL,
+    base_sha       TEXT NOT NULL DEFAULT '',
+    -- low | medium | high | unclassified
+    level          TEXT NOT NULL,
+    -- The blob SHA of the policy file on the base, or 'builtin-1'.
+    policy_version TEXT NOT NULL DEFAULT '',
+    reasons        TEXT NOT NULL DEFAULT '[]',      -- JSON list of sentences
+    created_at     TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_risk_pull ON risk_decisions(pull_id, head_sha, id DESC);
+
+-- One row per finding a review wrote in its fixed shape
+-- (`- [lens] severity path:line text`), keyed on the review run and the head
+-- it judged. A 'block' on the current head is an unresolved finding for
+-- readiness until a later review of a newer head does not repeat it.
+CREATE TABLE IF NOT EXISTS review_findings (
+    id         INTEGER PRIMARY KEY,
+    run_id     INTEGER NOT NULL REFERENCES agent_runs(id) ON DELETE CASCADE,
+    repo_id    INTEGER NOT NULL REFERENCES repos(id) ON DELETE CASCADE,
+    card_id    INTEGER REFERENCES cards(id) ON DELETE SET NULL,
+    head_sha   TEXT NOT NULL DEFAULT '',
+    lens       TEXT NOT NULL,                       -- pipeline.LENSES
+    severity   TEXT NOT NULL,                       -- block | note
+    path       TEXT NOT NULL DEFAULT '',
+    line       INTEGER,
+    text       TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_findings_head ON review_findings(repo_id, head_sha, id);
+
 -- ---- preview ---------------------------------------------------------------
 -- One running checkout of a ref, started by a person so they can look at the
 -- app. Unlike a run it produces nothing: the worktree is detached and is

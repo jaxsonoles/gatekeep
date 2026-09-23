@@ -68,9 +68,18 @@ Look for, in this order:
 
 ## What you report
 
-After the verdict line: for each finding, the file and line, what is wrong, and
-the input or sequence that makes it wrong. A finding you cannot make concrete
-is a hunch — say it is a hunch or drop it. Worst first.
+After the verdict line, one line per finding, in exactly this shape so
+gatekeep can read it:
+
+    - [lens] severity path:line what is wrong, and the input that shows it
+
+`lens` is one of `correctness`, `security`, `data`, `infra`, `performance`.
+`severity` is `block` or `note`, and nothing else: `block` means you would
+not merge with this in; `note` is worth fixing and not worth stopping for.
+`path:line` names the file and the line, or just the file. A `block` means
+`Verdict: request changes`. Prose under the list is fine for anything that
+needs more than a line; a finding you cannot make concrete is a hunch, so
+say it is a hunch or drop it. Worst first.
 
 Do not pad. A clean diff gets a short review saying so and naming what you
 checked. Inventing findings to look thorough wastes the reader's attention,

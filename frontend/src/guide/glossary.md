@@ -18,6 +18,9 @@
 | **Evidence** | A run's bundle: its checks, the size of its change, the card's spend and passes, and the plan's Done-when and Checks lists. On the run's page, linked from the pull request. |
 | **Card budget** | What one card's runs may cost together. Set on the card; once spent, nothing is dispatched for it until raised. |
 | **Verdict** | The first line of a review, `Verdict: approve` or `Verdict: request changes`. Only an explicit approve opens a pull request. |
+| **Finding** | One line of a review under the verdict: a lens, block or note, a file and line, and what is wrong. Kept against the commit the review judged. |
+| **Risk** | How much a change could break, from the paths it touches: low, medium, high or unclassified. Decided once per commit under `.gatekeep/risk.toml` on the default branch. |
+| **Readiness** | Whether the evidence is in and green: checks passed on the tip, a review approved the tip, no blocking finding, up to date, mergeable. Read off the rows each time. Not risk. |
 | **Pull request** | A request to land a branch on the default branch, opened by gatekeep on an approved review and merged by you as a merge commit, a squash or a rebase. |
 | **Agent** | An account you hand to an AI coding tool. Has a name, a role, an optional model and, if you mint one, a token. |
 | **Role** | What an agent is for: instructions, model, effort, budget, timeout, tools, and what it may commit. |

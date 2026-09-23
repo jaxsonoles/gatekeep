@@ -5,7 +5,7 @@ import sqlite3
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
-from .. import checks, gitcmd
+from .. import checks, gitcmd, pipeline, risk
 from ..access import (check_participate, check_read, check_write, create_pull_row, git_dir,
                       load_repo)
 from ..auth import Actor, audit, current_actor, optional_actor
@@ -297,7 +297,7 @@ def get_pull(owner: str, name: str, number: int,
     except gitcmd.GitError:
         diff = None
     merge = None
-    check = None
+    check = risk_row = ready = None
     if row["state"] == "open":
         merge = gitcmd.merge_status(gd, row["base_branch"], row["head_branch"])
         merge["defaults"] = {m: merge_message(gd, row, m)
@@ -307,7 +307,12 @@ def get_pull(owner: str, name: str, number: int,
         owner_view = (actor is not None and actor.kind == "user"
                       and actor.user_id == repo["owner_id"])
         check = checks.pull_state(conn, repo, row, owner_view=owner_view)
-    return {"pull": _row(row), "diff": diff, "merge": merge, "check": check}
+        # Risk is decided once per (pull, head) and kept; readiness is
+        # computed on every read, because every one of its inputs can move.
+        risk_row = risk.to_json(risk.decide(conn, repo, row, gd))
+        ready = pipeline.readiness(conn, repo, row)
+    return {"pull": _row(row), "diff": diff, "merge": merge, "check": check,
+            "risk": risk_row, "readiness": ready}
 
 
 def merge_message(gd, pull: sqlite3.Row, method: str) -> dict[str, str]:

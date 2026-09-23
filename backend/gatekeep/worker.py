@@ -1462,6 +1462,9 @@ def advance_card(run_id: int, card_id: int | None, branch: str) -> None:
                     "changes": "## Review — changes requested"}.get(
                         verdict, "## Review — no verdict given")
             pipeline.report_to_issue(conn, repo, card, finished, head)
+            kept = pipeline.store_findings(conn, finished, repo["id"], card_id)
+            if kept:
+                logs.append(("system", f"kept {kept} finding(s) from the review"))
             if verdict == "approve":
                 implemented = pipeline.last_run(conn, card_id, "implement") or finished
                 handed, pull, note = _pull_or_endpoints(

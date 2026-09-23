@@ -398,6 +398,29 @@ export interface CheckState {
   endpoints: 'passed' | 'failed' | 'none'
 }
 
+/** How much a change could break, decided once per (pull, head) from the
+ *  paths it touches under the base branch's policy. Not readiness. */
+export interface RiskDecision {
+  id: number; level: 'low' | 'medium' | 'high' | 'unclassified'
+  head_sha: string; base_sha: string; policy_version: string
+  reasons: string[]; created_at: string
+}
+
+/** One finding a review wrote in its fixed shape. */
+export interface Finding {
+  id: number; run_id: number; lens: string; severity: 'block' | 'note'
+  path: string; line: number | null; text: string; head_sha: string; created_at: string
+}
+
+/** Whether the evidence is in and green, each boolean false for a reason a
+ *  person can read. Risk is deliberately not in here. */
+export interface Readiness {
+  head_sha: string; base_sha: string
+  check_passed: boolean; no_blocking_findings: boolean
+  up_to_date: boolean; mergeable: boolean; approved: boolean
+  ready: boolean; reasons: string[]; findings: Finding[]
+}
+
 /** A run's bundle: what it left, what checked it, what it cost, and what the
  *  plan said should prove it. Rows and refs, never the agent's impression. */
 export interface Evidence {

@@ -63,7 +63,18 @@ run = "cd frontend && npx tsc -b"
 timeout = 300
 ```
 
-When the file exists it replaces the verify command. It is always read from the default branch, never from the branch being checked, so a branch cannot change the command that judges it; land the file through a pull request like any other change. Every check runs even after one fails, so a failed run's issue comment names all of them. A file that cannot be read counts as one failed check named `checks.toml`, and the run waits for you rather than trying again, because the branch cannot fix a file on the default branch. An app's boot check still runs last, whatever the file says. A timeout above the server's `GATEKEEP_VERIFY_TIMEOUT` is cut to it.
+A second file beside it, `.gatekeep/risk.toml`, tunes how the pull request page rates risk. It can only add: `[high]` and `[low]` tables with a `globs` list each, and a `size_cap` under `[low]` for how many changed lines a prose-only change may have and still be low. The always-high list cannot be shortened, and a glob in both is high. It too is read from the default branch, never from the branch under review.
+
+```toml
+[high]
+globs = ["app/payments/**"]
+
+[low]
+globs = ["assets/**"]
+size_cap = 200
+```
+
+When the checks file exists it replaces the verify command. It is always read from the default branch, never from the branch being checked, so a branch cannot change the command that judges it; land the file through a pull request like any other change. Every check runs even after one fails, so a failed run's issue comment names all of them. A file that cannot be read counts as one failed check named `checks.toml`, and the run waits for you rather than trying again, because the branch cannot fix a file on the default branch. An app's boot check still runs last, whatever the file says. A timeout above the server's `GATEKEEP_VERIFY_TIMEOUT` is cut to it.
 
 **Setup command.** One line, run inside the run's checkout before the agent starts, as you, on this machine: install what the verify command needs. If it does not exit zero the agent never starts, the run fails with its verify marked as an error rather than a verdict, and the output is posted on the issue.
 
