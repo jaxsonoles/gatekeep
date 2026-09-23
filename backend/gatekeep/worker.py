@@ -45,8 +45,8 @@ from collections import deque
 from pathlib import Path
 from typing import Any
 
-from . import (apps, claudecode, config, gitcmd, homecopy, hostaccount, notify,
-               pipeline, prompts, relay, roles, transcript)
+from . import (apps, checks, claudecode, config, gitcmd, homecopy, hostaccount,
+               mergegate, notify, pipeline, prompts, relay, roles, transcript)
 from .auth import Actor, audit
 from .db import cursor, now, set_setting, setting
 from .hostaccount import AccountError, HostAccount
@@ -95,6 +95,9 @@ def state(conn: sqlite3.Connection) -> dict[str, Any]:
         # 'on' only when a run would actually get one: the setting and a
         # working bwrap. 'refusing' is the setting without the binary.
         "sandbox": ("on" if sandbox_usable() else "refusing") if config.RUN_SANDBOX else "off",
+        # Check batches queued by a push, run with no CLI; they take a slot
+        # like a run does.
+        "queued_checks": checks.queued_count(conn),
     }
 
 # Stripped before the CLI starts: these would switch it off subscription auth.
@@ -102,7 +105,11 @@ BANNED_ENV = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL",
               "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX")
 
 
-def log_event(run_id: int, kind: str, message: str) -> None:
+def log_event(run_id: int | None, kind: str, message: str) -> None:
+    """One line in the run's log. None is a queued check batch, which has no
+    run to log to; its rows carry their own output."""
+    if run_id is None:
+        return
     with cursor() as conn:
         conn.execute(
             "INSERT INTO run_events (run_id, ts, kind, message) VALUES (?,?,?,?)",
@@ -543,20 +550,96 @@ def run_account(run: sqlite3.Row) -> HostAccount | None:
     return account
 
 
-def relay_config(run_id: int, token: str) -> str:
+def relay_config(run_id: int, token: str, port: int | None = None) -> str:
     """The one MCP server a run gets: gatekeep's own relay, as source on the
     command line the way hostside travels, under the system interpreter so
     another account can run it. The URL is loopback, which is the only
-    address gatekeep binds."""
+    address gatekeep binds. `port` is the app an endpoints run may reach with
+    the relay's second tool, `fetch`; without it the tool is not offered."""
     source = Path(relay.__file__).read_text(encoding="utf-8")
+    env = {"GATEKEEP_RELAY_URL": f"http://{config.HOST}:{config.PORT}",
+           "GATEKEEP_RELAY_RUN": str(run_id),
+           "GATEKEEP_RELAY_TOKEN": token,
+           "GATEKEEP_RELAY_WAIT": str(config.PROMPT_SECONDS)}
+    if port:
+        env["GATEKEEP_RELAY_PORT"] = str(port)
     return json.dumps({"mcpServers": {relay.SERVER_NAME: {
-        "command": config.HOST_PYTHON,
-        "args": ["-I", "-c", source],
-        "env": {"GATEKEEP_RELAY_URL": f"http://{config.HOST}:{config.PORT}",
-                "GATEKEEP_RELAY_RUN": str(run_id),
-                "GATEKEEP_RELAY_TOKEN": token,
-                "GATEKEEP_RELAY_WAIT": str(config.PROMPT_SECONDS)},
-    }}})
+        "command": config.HOST_PYTHON, "args": ["-I", "-c", source], "env": env}}})
+
+
+class BootFailed(Exception):
+    """The head's app did not come up for the endpoint check. The message is
+    what a person reads; `output` is what the app printed."""
+
+    def __init__(self, message: str, output: str = "") -> None:
+        super().__init__(message)
+        self.output = output
+
+
+def boot_app(run_id: int, workdir: Path, repo: sqlite3.Row,
+             account: HostAccount | None) -> tuple[subprocess.Popen, int, Path]:
+    """Start the branch's app for an endpoints run the way a deploy would,
+    minus everything a deploy has that a check must not: no secrets, a
+    scratch data directory, loopback only. Returns (process, port, log).
+    Raises BootFailed when the port never answers."""
+    from . import preview
+
+    command = (repo["preview_cmd"] or "").strip()
+    with cursor() as conn:
+        port = preview._allocate_port(conn)
+    env = preview.preview_env(port)
+    data_dir = config.WORK_DIR / f"run-{run_id}.data"
+    shutil.rmtree(data_dir, ignore_errors=True)
+    data_dir.mkdir(parents=True, exist_ok=True)
+    env["APP_DATA_DIR"] = str(data_dir)
+    log_path = config.WORK_DIR / f"run-{run_id}.app.log"
+    log_event(run_id, "system", f"starting the app on 127.0.0.1:{port} for the endpoint "
+                                "check — no secrets, scratch data directory")
+    try:
+        log = log_path.open("wb", buffering=0)
+    except OSError as exc:
+        raise BootFailed(f"could not open a log for the app: {exc}") from exc
+    try:
+        if account is None:
+            proc = subprocess.Popen(
+                command, cwd=str(workdir), env=env, shell=True, stdout=log,
+                stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                start_new_session=True)
+        else:
+            proc = hostaccount.popen(account, ["/bin/sh", "-c", command],
+                                     cwd=str(workdir),
+                                     timeout=config.RUN_TIMEOUT_SECONDS + 120,
+                                     merge_stderr=True,
+                                     extra_env={"PORT": str(port), "HOST": env["HOST"],
+                                                "APP_DATA_DIR": str(data_dir)})
+            threading.Thread(target=_pump, daemon=True,
+                             args=(proc.stdout, lambda line: log.write(line.encode()))).start()
+    except OSError as exc:
+        log.close()
+        raise BootFailed(f"could not start the app: {exc}") from exc
+    deadline = time.monotonic() + config.PREVIEW_BOOT_SECONDS
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            printed = preview.tail_log({"log_path": str(log_path)}, 4000)
+            raise BootFailed(f"the app exited with {proc.returncode} before it answered "
+                             f"on port {port}", printed)
+        if preview.accepting(port):
+            log_event(run_id, "system", f"the app answers on port {port}")
+            return proc, port, log_path
+        time.sleep(0.25)
+    _kill_group(proc)
+    printed = preview.tail_log({"log_path": str(log_path)}, 4000)
+    raise BootFailed(f"the app did not answer on port {port} within "
+                     f"{config.PREVIEW_BOOT_SECONDS}s — check it binds $PORT on $HOST",
+                     printed)
+
+
+def stop_app(run_id: int, proc: subprocess.Popen | None, log_path: Path | None) -> None:
+    if proc is not None and proc.poll() is None:
+        _kill_group(proc)
+    shutil.rmtree(config.WORK_DIR / f"run-{run_id}.data", ignore_errors=True)
+    if log_path is not None:
+        log_path.unlink(missing_ok=True)
 
 
 def sandbox_argv(worktree: Path, git_dir: Path | None,
@@ -928,9 +1011,10 @@ def _log_output(run_id: int, out: str, kind: str = "verify") -> None:
               + "\n".join(lines[-VERIFY_TAIL_LINES:]))
 
 
-def run_verify(run_id: int, worktree: Path, command: str,
+def run_verify(run_id: int | None, worktree: Path, command: str,
                account: HostAccount | None = None,
-               label: str = "verify") -> tuple[str, int | None]:
+               label: str = "verify", *, sink: list[str] | None = None,
+               timeout: int | None = None, name: str = "") -> tuple[str, int | None]:
     """Run the repo's own check inside the worktree. Returns (status, exit_code).
 
     ``shell=True`` so a repo declares what someone would actually type, and
@@ -939,13 +1023,19 @@ def run_verify(run_id: int, worktree: Path, command: str,
 
     `label` is the event kind: 'verify' after the agent, 'setup' before it.
     The setup command is the same thing run at the other end of the run, so
-    it is the same code.
+    it is the same code. `sink` collects what the command printed, for a
+    caller that keeps it as a check row; `timeout` is a per-check limit and
+    never exceeds VERIFY_TIMEOUT_SECONDS; `name` is a check from the checks
+    file, and only the log's wording changes for it.
     """
+    limit = min(timeout or config.VERIFY_TIMEOUT_SECONDS, config.VERIFY_TIMEOUT_SECONDS)
     # The command itself is not echoed: run_events is readable by any token the
     # owner minted, and access.repo_json deliberately keeps it owner-only.
-    log_event(run_id, label, f"running the repository's {label} command")
+    what = f"check '{name}'" if name and name != label else f"the repository's {label} command"
+    log_event(run_id, label, f"running {what}")
     if account is not None:
-        return _verify_as(run_id, worktree, command, account, label)
+        return _verify_as(run_id, worktree, command, account, label, sink=sink,
+                          timeout=limit, name=name)
     try:
         proc = subprocess.Popen(
             command, cwd=str(worktree), env=check_env(), shell=True,
@@ -961,7 +1051,7 @@ def run_verify(run_id: int, worktree: Path, command: str,
     try:
         # communicate(), not wait(): with a pipe attached, wait() deadlocks the
         # moment the buffer fills, which any real suite does within seconds.
-        out, _ = proc.communicate(timeout=config.VERIFY_TIMEOUT_SECONDS)
+        out, _ = proc.communicate(timeout=limit)
     except subprocess.TimeoutExpired:
         _kill_group(proc)
         try:
@@ -977,33 +1067,38 @@ def run_verify(run_id: int, worktree: Path, command: str,
             log_event(run_id, "error",
                       f"the {label} command left a process behind after the kill")
         _log_output(run_id, out, label)
-        log_event(run_id, "error",
-                  f"{label} timed out after {config.VERIFY_TIMEOUT_SECONDS}s")
+        if sink is not None:
+            sink.append(out or "")
+        log_event(run_id, "error", f"{name or label} timed out after {limit}s")
         return "timeout", 124
 
     code = proc.returncode
     _log_output(run_id, out, label)
+    if sink is not None:
+        sink.append(out or "")
     if code == 0:
-        log_event(run_id, label, f"{label} passed")
+        log_event(run_id, label, f"{name or label} passed")
         return "passed", 0
-    log_event(run_id, "error", f"{label} failed (exit {code})")
+    log_event(run_id, "error", f"{name or label} failed (exit {code})")
     return "failed", code
 
 
-def _verify_as(run_id: int, copy: Path, command: str,
-               account: HostAccount, label: str = "verify") -> tuple[str, int | None]:
+def _verify_as(run_id: int | None, copy: Path, command: str,
+               account: HostAccount, label: str = "verify", *,
+               sink: list[str] | None = None,
+               timeout: int | None = None, name: str = "") -> tuple[str, int | None]:
     """The verify command, as the run's account, in its copy.
 
     Its copy and not gatekeep's worktree: the command is what the repository says
     checks it, and a run that belongs to an account is checked with that
     account's authority, not gatekeep's.
     """
+    limit = timeout or config.VERIFY_TIMEOUT_SECONDS
     try:
         # No git identity here either: the check is the repository's, and it
         # decides who its own commits are by.
         proc = hostaccount.popen(account, ["/bin/sh", "-c", command], cwd=str(copy),
-                                 timeout=config.VERIFY_TIMEOUT_SECONDS,
-                                 merge_stderr=True)
+                                 timeout=limit, merge_stderr=True)
     except OSError as exc:
         log_event(run_id, "error", f"could not start the {label} command: {exc}")
         return "error", None
@@ -1013,22 +1108,65 @@ def _verify_as(run_id: int, copy: Path, command: str,
     reader.start()
     started = time.time()
     try:
-        code = proc.wait(timeout=config.VERIFY_TIMEOUT_SECONDS + 60)
+        code = proc.wait(timeout=limit + 60)
     except subprocess.TimeoutExpired:
         code = None
-    timed_out = code is None or time.time() - started >= config.VERIFY_TIMEOUT_SECONDS
+    timed_out = code is None or time.time() - started >= limit
     hostaccount.release(proc)
     reader.join(timeout=10)
     _log_output(run_id, "".join(chunks), label)
+    if sink is not None:
+        sink.append("".join(chunks))
     if timed_out:
-        log_event(run_id, "error",
-                  f"{label} timed out after {config.VERIFY_TIMEOUT_SECONDS}s")
+        log_event(run_id, "error", f"{name or label} timed out after {limit}s")
         return "timeout", 124
     if code == 0:
-        log_event(run_id, label, f"{label} passed")
+        log_event(run_id, label, f"{name or label} passed")
         return "passed", 0
-    log_event(run_id, "error", f"{label} failed (exit {code})")
+    log_event(run_id, "error", f"{name or label} failed (exit {code})")
     return "failed", code
+
+
+# Worst first, for the one word a run's verify column gets when several
+# checks ran. A timeout or an error beats a failure because it decides the
+# retry: the same command would time out again (rule 22).
+_CHECK_ORDER = ("timeout", "error", "failed")
+
+
+def run_checks(run_id: int | None, workdir: Path, todo: list[checks.Check],
+               account: HostAccount | None, repo: sqlite3.Row, git_dir: Path,
+               head: str, card_id: int | None = None) -> tuple[str, int | None, str]:
+    """Run every check in `todo`, in order, all of them even after one fails,
+    so the next pass reads all of them at once. Returns (status, exit_code,
+    note): one word for the run, the first failing exit code, and a sentence
+    naming what did not pass. One check row per check, whoever asked.
+    """
+    worst = "passed"
+    worst_code: int | None = 0
+    failed: list[str] = []
+    for check in todo:
+        started_at = now()
+        if check.error:
+            # A checks file that could not be read never runs anything. It is
+            # 'error', not 'failed': the branch cannot fix the base's file,
+            # and a retry would read the same file (rule 22).
+            log_event(run_id, "error", check.error)
+            status, code, printed = "error", None, check.error
+        else:
+            sink: list[str] = []
+            status, code = run_verify(run_id, workdir, check.command, account,
+                                      sink=sink, timeout=check.timeout or None,
+                                      name=check.name)
+            printed = "".join(sink)
+        record_check(run_id, card_id, repo, git_dir, head, check.kind, check.name,
+                     status, code, printed, started_at)
+        if status != "passed":
+            failed.append(f"{check.name} {status}" + (f" (exit {code})" if code is not None
+                                                      and status == "failed" else ""))
+            if worst == "passed" or _CHECK_ORDER.index(status) < _CHECK_ORDER.index(worst):
+                worst, worst_code = status, code
+    note = ", ".join(failed)
+    return worst, worst_code, note
 
 
 def worktree_head(worktree: Path) -> str:
@@ -1119,6 +1257,30 @@ def commit_worktree(run_id: int, worktree: Path, branch: str, subject: str,
     log_event(run_id, "commit",
               f"committed {sha[:7]} on {branch} ({len(keep)} files)")
     return sha
+
+
+def record_check(run_id: int, card_id: int | None, repo: sqlite3.Row, git_dir: Path,
+                 head: str, kind: str, name: str, status: str, code: int | None,
+                 output: str, started_at: str | None = None) -> None:
+    """The check's verdict as a row bound to the commit it judged (checks.py).
+    The run's own verify columns stay: rule 22 reads them to decide a retry.
+    The row is what the pull and the gate read instead of the run."""
+    try:
+        base = gitcmd.resolve(git_dir, repo["default_branch"])
+    except gitcmd.GitError:
+        base = ""
+    with cursor() as conn:
+        pull_id = None
+        if card_id:
+            card = conn.execute("SELECT pull_number FROM cards WHERE id=?",
+                                (card_id,)).fetchone()
+            if card is not None and card["pull_number"]:
+                pull = conn.execute("SELECT id FROM pulls WHERE repo_id=? AND number=?",
+                                    (repo["id"], card["pull_number"])).fetchone()
+                pull_id = pull["id"] if pull is not None else None
+        checks.record(conn, repo_id=repo["id"], kind=kind, name=name, head_sha=head,
+                      base_sha=base, status=status, exit_code=code, output=output,
+                      run_id=run_id, pull_id=pull_id, started_at=started_at)
 
 
 def land_card(run_id: int, card_id: int | None, branch: str, outcome: str) -> None:
@@ -1291,21 +1453,23 @@ def advance_card(run_id: int, card_id: int | None, branch: str) -> None:
                     if handed is None:
                         logs.append(("error", "could not hand on to review"))
             if handed is None and not stalled:
-                pull = pipeline.open_pull_for_card(conn, repo, card, finished)
-                pipeline.land(conn, card_id, "review", branch)
-                note = "no reviewer set — waiting for you"
+                handed, pull, note = _pull_or_endpoints(
+                    conn, repo, board, card, finished, None, branch,
+                    "no reviewer set — waiting for you")
         elif stage == "review":
             verdict = pipeline.review_verdict(finished["summary"] or "")
             head = {"approve": "## Review — approved",
                     "changes": "## Review — changes requested"}.get(
                         verdict, "## Review — no verdict given")
             pipeline.report_to_issue(conn, repo, card, finished, head)
+            kept = pipeline.store_findings(conn, finished, repo["id"], card_id)
+            if kept:
+                logs.append(("system", f"kept {kept} finding(s) from the review"))
             if verdict == "approve":
                 implemented = pipeline.last_run(conn, card_id, "implement") or finished
-                pull = pipeline.open_pull_for_card(conn, repo, card, implemented,
-                                                   review=finished)
-                pipeline.land(conn, card_id, "review", branch)
-                note = "approved by the reviewer"
+                handed, pull, note = _pull_or_endpoints(
+                    conn, repo, board, card, implemented, finished, branch,
+                    "approved by the reviewer")
             else:
                 # Back to the implementer, with the findings on the issue —
                 # by itself when the repository's loop allows it, else by a
@@ -1324,20 +1488,107 @@ def advance_card(run_id: int, card_id: int | None, branch: str) -> None:
                     note = ("the reviewer asked for changes" if verdict == "changes"
                             else "the review gave no verdict")
                     note += f" — {why}" if why else " — back in Backlog"
+        elif stage == "endpoints":
+            # The report's last line is the verdict, parsed with the review's
+            # bias: absent or hedged is fail. The verdict is also a check row
+            # on the head, so a second review of the same tree skips this hop.
+            verdict = pipeline.endpoint_verdict(finished["summary"] or "")
+            pipeline.report_to_issue(conn, repo, card, finished,
+                                     "## Endpoints — passed" if verdict == "pass"
+                                     else "## Endpoints — failed")
+            git_dir = gitcmd.repo_path(repo["owner_name"], repo["name"])
+            try:
+                base_sha = gitcmd.resolve(git_dir, repo["default_branch"])
+            except gitcmd.GitError:
+                base_sha = ""
+            checks.record(conn, repo_id=repo["id"], kind="endpoints", name="endpoints",
+                          head_sha=finished["head_sha"], base_sha=base_sha,
+                          status="passed" if verdict == "pass" else "failed",
+                          exit_code=None, run_id=run_id,
+                          output=(finished["summary"] or "")[:4000])
+            if verdict == "pass":
+                implemented = pipeline.last_run(conn, card_id, "implement") or finished
+                review = pipeline.last_run(conn, card_id, "review")
+                pull = pipeline.open_pull_for_card(conn, repo, card, implemented,
+                                                   review=review)
+                pipeline.land(conn, card_id, "review", branch)
+                note = "the endpoint check passed"
+            else:
+                # Exactly as a review that asked for changes: the report is
+                # the next pass's brief, by itself under the loop or by a person.
+                why = ""
+                try:
+                    handed, which = pipeline.auto_dispatch(
+                        conn, repo, board, card, "implement", branch)
+                except pipeline.BudgetExceeded:
+                    why = "the monthly budget is spent — waiting for you"
+                else:
+                    why = "" if handed is not None else which
+                if handed is None:
+                    pipeline.land(conn, card_id, "backlog", branch)
+                    note = "the endpoint check failed" + (f" — {why}" if why
+                                                          else " — back in Backlog")
         else:
             pipeline.land(conn, card_id, "review", branch)
             note = ""
+
+    if pull is not None:
+        # The gate's first look, the moment the pull exists: a row a person
+        # can read before the sweep's next tick.
+        try:
+            with cursor() as conn:
+                repo_row = conn.execute(
+                    """SELECT r.*, u.username AS owner_name FROM repos r
+                       JOIN users u ON u.id = r.owner_id WHERE r.id=?""",
+                    (pull["repo_id"],)).fetchone()
+                fresh = conn.execute("SELECT * FROM pulls WHERE id=?",
+                                     (pull["id"],)).fetchone()
+                if repo_row is not None and fresh is not None:
+                    decided = mergegate.evaluate(conn, repo_row, fresh)
+                    logs.append(("system", f"merge gate: {decided['decision']} "
+                                           f"(decision #{decided['id']}, {decided['mode']})"))
+        except Exception as exc:              # noqa: BLE001 - the pull is open either way
+            logs.append(("error", f"merge gate could not evaluate the pull: {exc}"))
 
     for kind, message in logs:
         log_event(run_id, kind, message)
     if pull is not None:
         log_event(run_id, "pull", f"opened pull #{pull['number']} for {branch}")
     if handed is not None:
-        target = "review" if stage == "implement" else "implement"
+        target = handed["stage"] or ("review" if stage == "implement" else "implement")
         log_event(run_id, "system", f"handed on to {target} as run #{handed['id']}"
                   + (f" ({which})" if which else ""))
     else:
         _needs_eyes(run_id, note)
+
+
+def _pull_or_endpoints(conn: sqlite3.Connection, repo: sqlite3.Row, board: sqlite3.Row,
+                       card: sqlite3.Row, implemented: sqlite3.Row,
+                       review: sqlite3.Row | None, branch: str,
+                       note: str) -> tuple[sqlite3.Row | None, sqlite3.Row | None, str]:
+    """The last hop before a pull opens. On a repository with a start command
+    and a checker named under Pipeline, the head is booted and its routes
+    called first, once per tree, as gatekeep and free of the pass count like
+    the review; otherwise, or once that has passed, the pull opens now.
+    Returns (handed run, pull, note)."""
+    head = implemented["head_sha"] or ""
+    if pipeline.wants_endpoints(conn, repo, board, head):
+        try:
+            handed, _ = pipeline.auto_dispatch(conn, repo, board, card, "endpoints",
+                                               branch, counted=False)
+        except pipeline.BudgetExceeded:
+            pipeline.land(conn, card["id"], "backlog", branch)
+            return None, None, "the monthly budget is spent — endpoint check not run, waiting for you"
+        if handed is not None:
+            return handed, None, ""
+        # A checker that could not be opened is not a reason to skip the
+        # check: the card waits with the reason rather than reaching a pull
+        # its owner asked to have checked first.
+        pipeline.land(conn, card["id"], "backlog", branch)
+        return None, None, "could not hand on to the endpoint check — waiting for you"
+    pull = pipeline.open_pull_for_card(conn, repo, card, implemented, review=review)
+    pipeline.land(conn, card["id"], "review", branch)
+    return None, pull, note
 
 
 def _card_context(conn: sqlite3.Connection, card_id: int) -> tuple[
@@ -1378,7 +1629,7 @@ def hand_back(run_id: int, card_id: int | None, branch: str, *,
             stage = card["stage"] if card is not None else ""
             # Not a spec: it asks a person things, and a second one asks the
             # same things. The coding stages are the ones a retry can fix.
-            if repo is not None and stage in ("implement", "review"):
+            if repo is not None and stage in ("implement", "review", "endpoints"):
                 try:
                     handed, note = pipeline.auto_dispatch(
                         conn, repo, board, card, stage, branch)
@@ -1643,6 +1894,9 @@ def _execute(run: sqlite3.Row) -> None:
     relay_name = f"{copy_name}.mcp.json"
     code: int | None = None      # the CLI's, so the handler can report it if known
     stats: dict[str, Any] = {}
+    app_proc: subprocess.Popen | None = None
+    app_port: int | None = None
+    app_log: Path | None = None
     try:
         workdir = worktree
         if away is not None:
@@ -1658,20 +1912,6 @@ def _execute(run: sqlite3.Row) -> None:
             else:
                 prompt_file = config.WORK_DIR / prompt_name
                 prompt_file.write_text(policy["system_prompt"], encoding="utf-8")
-
-        if config.PROMPT_RELAY:
-            # Beside the worktree like the system prompt, and readable only
-            # as much as that is: the token in it asks, it never answers.
-            token = secrets.token_urlsafe(24)
-            with cursor() as conn:
-                conn.execute("UPDATE agent_runs SET relay_token=? WHERE id=?",
-                             (token, run_id))
-            text = relay_config(run_id, token)
-            if away is not None:
-                relay_file = homecopy.write(away, relay_name, text)
-            else:
-                relay_file = config.WORK_DIR / relay_name
-                relay_file.write_text(text, encoding="utf-8")
 
         setup_cmd = (repo["setup_cmd"] or "").strip()
         if setup_cmd:
@@ -1693,6 +1933,42 @@ def _execute(run: sqlite3.Row) -> None:
                                f"The agent never started.", check=True)
                 land_card(run_id, run["card_id"], branch, "backlog")
                 return
+
+        if run["stage"] == "endpoints":
+            # The head, running, is what this stage checks. A head that does
+            # not start has failed the check the way a red suite has: the
+            # verdict goes on the issue and the card goes back the same road.
+            try:
+                app_proc, app_port, app_log = boot_app(run_id, workdir, repo, away)
+            except BootFailed as exc:
+                log_event(run_id, "error", str(exc))
+                record_check(run_id, run["card_id"], repo, git_dir,
+                             worktree_head(worktree), "endpoints", "endpoints",
+                             "failed", None, f"{exc}\n\n{exc.output}".strip())
+                _finish(run_id, "failed", f"the app did not start: {exc}", None,
+                        "failed", None, tell=False,
+                        cause=_sentence(f"The app did not start for the endpoint check: {exc}"),
+                        fix="Read what the app printed on the issue; the work is on the branch.")
+                report_failure(run_id, run["card_id"],
+                               f"The endpoint check could not start the app: {exc}\n\n"
+                               "```\n" + exc.output[-6000:] + "\n```" if exc.output
+                               else f"The endpoint check could not start the app: {exc}")
+                hand_back(run_id, run["card_id"], branch, again=True)
+                return
+
+        if config.PROMPT_RELAY:
+            # Beside the worktree like the system prompt, and readable only
+            # as much as that is: the token in it asks, it never answers.
+            token = secrets.token_urlsafe(24)
+            with cursor() as conn:
+                conn.execute("UPDATE agent_runs SET relay_token=? WHERE id=?",
+                             (token, run_id))
+            text = relay_config(run_id, token, app_port)
+            if away is not None:
+                relay_file = homecopy.write(away, relay_name, text)
+            else:
+                relay_file = config.WORK_DIR / relay_name
+                relay_file.write_text(text, encoding="utf-8")
 
         sandbox: list[str] | None = None
         if away is None and config.RUN_SANDBOX:
@@ -1770,14 +2046,16 @@ def _execute(run: sqlite3.Row) -> None:
             hand_back(run_id, run["card_id"], branch, again=not blocked and not saved)
             return
 
-        verify_cmd = apps.check_command(repo, (repo["verify_cmd"] or "").strip())
-        if not sha and not (verify_cmd and _branch_carries_work(git_dir, repo, run, branch)):
+        # The checks come from the base branch's file, the saved command, or
+        # an app's boot check (checks.plan): never from the branch under test.
+        todo = checks.plan(repo, git_dir, repo["default_branch"])
+        if not sha and not (todo and _branch_carries_work(git_dir, repo, run, branch)):
             _finish(run_id, "succeeded",
                     summary or "Agent finished without changing any files.",
                     code, "skipped", stats=stats)
             advance_card(run_id, run["card_id"], branch)
             return
-        if not verify_cmd:
+        if not todo:
             # No gate on this repo. Review still means "the agent stopped here",
             # and verify_status records that honestly rather than implying a pass.
             _finish(run_id, "succeeded", summary or f"Pushed {branch}.",
@@ -1785,7 +2063,8 @@ def _execute(run: sqlite3.Row) -> None:
             advance_card(run_id, run["card_id"], branch)
             return
 
-        vstatus, vcode = run_verify(run_id, workdir, verify_cmd, away)
+        vstatus, vcode, what = run_checks(run_id, workdir, todo, away, repo, git_dir,
+                                          head, run["card_id"])
         if vstatus == "passed":
             _finish(run_id, "succeeded", summary or f"Pushed {branch}.",
                     code, vstatus, vcode, stats)
@@ -1794,6 +2073,8 @@ def _execute(run: sqlite3.Row) -> None:
             note = ("verify timed out" if vstatus == "timeout"
                     else "the verify command could not run" if vstatus == "error"
                     else f"verify failed (exit {vcode})")
+            if what and what != f"verify {vstatus}" + (f" (exit {vcode})" if vstatus == "failed" else ""):
+                note = f"{note}: {what}"
             _finish(run_id, "failed", f"{note} — {branch} is still there to look at.",
                     code, vstatus, vcode, stats, tell=False)
             report_failure(run_id, run["card_id"],
@@ -1813,6 +2094,7 @@ def _execute(run: sqlite3.Row) -> None:
                 fix="Check the server log, then run again.")
         land_card(run_id, run["card_id"], branch, "backlog")
     finally:
+        stop_app(run_id, app_proc, app_log)
         if away is not None:
             homecopy.cleanup(away, copy_name, prompt_name, relay_name)
         else:
@@ -2020,10 +2302,11 @@ def _execute_task(run: sqlite3.Row) -> None:
             return
 
         verify_status, vcode = "", None
-        check = apps.check_command(repo, (repo["verify_cmd"] or "").strip()) \
-            if repo is not None else ""
-        if sha and check:
-            verify_status, vcode = run_verify(run_id, workdir, check, away)
+        todo = checks.plan(repo, git_dir, repo["default_branch"]) \
+            if repo is not None and git_dir is not None else []
+        if sha and todo:
+            verify_status, vcode, _ = run_checks(run_id, workdir, todo, away, repo,
+                                                 git_dir, worktree_head(worktree))
 
         pull = None
         if sha and repo is not None:
@@ -2088,6 +2371,103 @@ def _task_pull_body(run: sqlite3.Row, answer: str, branch: str) -> str:
     return "\n".join(lines)
 
 # --------------------------------------------------------------------------- #
+# a queued check batch — the checks with no run behind them
+# --------------------------------------------------------------------------- #
+
+def _owner_account(repo: sqlite3.Row) -> HostAccount | None:
+    """Whose authority a check runs with when nobody's run asked for it: the
+    repository owner's (rule 19). None under password auth."""
+    if not config.system_auth():
+        return None
+    with cursor() as conn:
+        row = conn.execute("SELECT username, os_user FROM users WHERE id=?",
+                           (repo["owner_id"],)).fetchone()
+    account = hostaccount.lookup(row["os_user"]) if row and row["os_user"] else None
+    if account is None:
+        raise AccountError(f"{row['username'] if row else 'the owner'} is not linked "
+                           "to an account on this server")
+    return account
+
+
+def execute_batch(rows: list[sqlite3.Row]) -> None:
+    """Run one queued batch to its rows' terminal states. No CLI, no commit,
+    no branch: a detached worktree of the head, the owner's setup command,
+    then every check in the batch, and the worktree removed. Every row ends
+    with a verdict, whatever happens, so a pull never waits on a check that
+    nobody will finish."""
+    if not rows:
+        return
+    batch = rows[0]["batch"]
+    with cursor() as conn:
+        repo = conn.execute(
+            """SELECT r.*, u.username AS owner_name FROM repos r
+               JOIN users u ON u.id = r.owner_id WHERE r.id=?""",
+            (rows[0]["repo_id"],)).fetchone()
+    if repo is None:
+        for row in rows:
+            checks.finish_row(row["id"], "error", None, "the repository is gone")
+        return
+    git_dir = gitcmd.repo_path(repo["owner_name"], repo["name"])
+    head = rows[0]["head_sha"]
+    name = f"check-{batch}"
+    worktree = config.WORK_DIR / name
+    away: HostAccount | None = None
+    try:
+        account = _owner_account(repo)
+        away = account if account is not None and not hostaccount.is_self(account) else None
+        shutil.rmtree(worktree, ignore_errors=True)
+        subprocess.run(
+            ["git", "--git-dir", str(git_dir), "worktree", "add", "--detach", "--force",
+             str(worktree), head],
+            capture_output=True, text=True, check=True)
+        workdir = worktree
+        if away is not None:
+            workdir = Path(homecopy.prepare(away, git_dir, head, head, name))
+        setup_cmd = (repo["setup_cmd"] or "").strip()
+        if setup_cmd:
+            sstatus, scode = run_verify(None, workdir, setup_cmd, away, "setup")
+            if sstatus != "passed":
+                for row in rows:
+                    checks.finish_row(row["id"], "error", scode,
+                                      f"the setup command did not pass ({sstatus})")
+                return
+        for row in rows:
+            if row["output"] and not row["command"]:
+                # A checks file that could not be read, queued as its own
+                # erroring check (checks.file_checks).
+                checks.finish_row(row["id"], "error", None, row["output"])
+                continue
+            sink: list[str] = []
+            status, code = run_verify(None, workdir, row["command"], away,
+                                      sink=sink, timeout=row["timeout"] or None,
+                                      name=row["name"])
+            checks.finish_row(row["id"], status, code, "".join(sink))
+    except (subprocess.CalledProcessError, OSError, homecopy.CopyError,
+            AccountError, gitcmd.GitError) as exc:
+        detail = getattr(exc, "stderr", None) or exc
+        for row in rows:
+            checks.finish_row(row["id"], "error", None,
+                              f"gatekeep could not set the check up: {str(detail)[:400]}")
+    except Exception as exc:              # noqa: BLE001 - every row must end somewhere
+        for row in rows:
+            checks.finish_row(row["id"], "error", None, f"worker error: {exc}")
+    finally:
+        with cursor() as conn:
+            # A row still 'running' here is one the loop above never reached.
+            conn.execute(
+                """UPDATE checks SET status='error', output='the batch stopped early',
+                          finished_at=? WHERE batch=? AND status IN ('queued','running')""",
+                (now(), batch))
+        if away is not None:
+            homecopy.cleanup(away, name)
+        subprocess.run(["git", "--git-dir", str(git_dir), "worktree", "remove",
+                        "--force", str(worktree)], capture_output=True, check=False)
+        shutil.rmtree(worktree, ignore_errors=True)
+        subprocess.run(["git", "--git-dir", str(git_dir), "worktree", "prune"],
+                       capture_output=True, check=False)
+
+
+# --------------------------------------------------------------------------- #
 # loop
 # --------------------------------------------------------------------------- #
 
@@ -2106,6 +2486,12 @@ def reconcile_orphans() -> int:
         rows = conn.execute(
             "SELECT id, card_id, branch FROM agent_runs WHERE status='running'"
         ).fetchall()
+        # A batch left 'running' is the same orphan with no card to park: its
+        # rows get a verdict so the pull stops waiting on it.
+        conn.execute(
+            """UPDATE checks SET status='error', finished_at=?,
+                      output='the worker stopped before this check finished'
+               WHERE status='running'""", (now(),))
     note = "the worker stopped before this run finished"
     for row in rows:
         log_event(row["id"], "error", note)
@@ -2156,10 +2542,18 @@ class Worker:
                     continue
                 run = claim_next()
                 if run is None:
-                    self._stop.wait(config.WORKER_POLL_SECONDS)
-                    continue
-                thread = threading.Thread(target=execute, args=(run,),
-                                          name=f"gatekeep-run-{run['id']}", daemon=True)
+                    # A check batch takes a slot like a run, after every run
+                    # that is waiting: a push's re-check never delays work.
+                    batch = checks.claim_batch()
+                    if not batch:
+                        self._stop.wait(config.WORKER_POLL_SECONDS)
+                        continue
+                    thread = threading.Thread(target=execute_batch, args=(batch,),
+                                              name=f"gatekeep-{batch[0]['batch']}",
+                                              daemon=True)
+                else:
+                    thread = threading.Thread(target=execute, args=(run,),
+                                              name=f"gatekeep-run-{run['id']}", daemon=True)
                 thread.start()
                 self._live.append(thread)
                 # No wait here: with a free slot left, the next claim is now.

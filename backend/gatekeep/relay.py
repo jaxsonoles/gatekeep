@@ -49,6 +49,74 @@ TOOL_SCHEMA = {
     },
 }
 
+# The second tool, offered only to a run gatekeep booted an app for: an
+# endpoints run. It reaches exactly one address, the run's own loopback port,
+# which is why the tool takes a path and never a URL. Nothing it can do
+# outlives the run: the app has no secrets and a scratch data directory.
+FETCH_TOOL_NAME = "fetch"
+FETCH_TOOL = f"mcp__{SERVER_NAME}__{FETCH_TOOL_NAME}"
+FETCH_METHODS = ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")
+FETCH_BODY_MAX = 8000
+FETCH_TIMEOUT = 20
+
+FETCH_SCHEMA = {
+    "name": FETCH_TOOL_NAME,
+    "description": ("Send one HTTP request to the app gatekeep started for this "
+                    "run and return its status, headers and the start of its body. "
+                    "Takes a path such as /api/items, never a host."),
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "method": {"type": "string", "enum": list(FETCH_METHODS)},
+            "path": {"type": "string"},
+            "body": {"type": "string"},
+            "content_type": {"type": "string"},
+        },
+        "required": ["method", "path"],
+    },
+}
+
+
+def fetch(port: str, method: str, path: str, body: str = "",
+          content_type: str = "") -> dict:
+    """One request to 127.0.0.1:port. Anything that names a host, a scheme or
+    a port is refused before a socket is opened, and so is a method off the
+    list: the tool is a probe of one app, not a client."""
+    import http.client
+
+    method = (method or "").upper()
+    if method not in FETCH_METHODS:
+        return {"error": f"method must be one of {', '.join(FETCH_METHODS)}"}
+    if not isinstance(path, str) or not path.startswith("/") or path.startswith("//") \
+            or "://" in path or "\n" in path or "\r" in path:
+        return {"error": "path must start with / and name no host"}
+    try:
+        port_no = int(port)
+    except (TypeError, ValueError):
+        return {"error": "no app is running for this run"}
+    headers = {}
+    data = None
+    if body:
+        data = body.encode("utf-8")
+        headers["Content-Type"] = content_type or "application/json"
+    try:
+        conn = http.client.HTTPConnection("127.0.0.1", port_no, timeout=FETCH_TIMEOUT)
+        conn.request(method, path, body=data, headers=headers)
+        res = conn.getresponse()
+        raw = res.read(FETCH_BODY_MAX + 1)
+        out = {
+            "status": res.status,
+            "headers": {k: v for k, v in res.getheaders()
+                        if k.lower() in ("content-type", "content-length", "location",
+                                         "set-cookie", "cache-control")},
+            "body": raw[:FETCH_BODY_MAX].decode("utf-8", "replace"),
+            "truncated": len(raw) > FETCH_BODY_MAX,
+        }
+        conn.close()
+        return out
+    except OSError as exc:
+        return {"error": f"the app did not answer: {exc}"}
+
 
 def _http(method: str, url: str, token: str, body: dict | None = None,
           timeout: float = 40) -> dict:
@@ -107,6 +175,10 @@ def serve() -> None:
     run_id = os.environ.get("GATEKEEP_RELAY_RUN", "")
     token = os.environ.get("GATEKEEP_RELAY_TOKEN", "")
     wait = float(os.environ.get("GATEKEEP_RELAY_WAIT", "600"))
+    # Set only for a run gatekeep booted an app for; without it the fetch
+    # tool is not even listed.
+    app_port = os.environ.get("GATEKEEP_RELAY_PORT", "")
+    tools = [TOOL_SCHEMA] + ([FETCH_SCHEMA] if app_port else [])
     for raw in sys.stdin:
         raw = raw.strip()
         if not raw:
@@ -125,9 +197,16 @@ def serve() -> None:
                             "capabilities": {"tools": {}},
                             "serverInfo": {"name": SERVER_NAME, "version": "1"}})
         elif method == "tools/list":
-            _reply(msg_id, {"tools": [TOOL_SCHEMA]})
+            _reply(msg_id, {"tools": tools})
         elif method == "tools/call":
             args = params.get("arguments") or {}
+            if params.get("name") == FETCH_TOOL_NAME and app_port:
+                got = fetch(app_port, str(args.get("method") or ""),
+                            args.get("path"), str(args.get("body") or ""),
+                            str(args.get("content_type") or ""))
+                _reply(msg_id, {"content": [{"type": "text", "text": json.dumps(got)}],
+                                "isError": "error" in got})
+                continue
             if params.get("name") != TOOL_NAME:
                 _error(msg_id, -32602, "unknown tool")
                 continue

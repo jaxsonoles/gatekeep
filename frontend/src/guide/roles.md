@@ -47,11 +47,12 @@ An agent can set any of these differently from its role, apart from what the rol
 | Test | sonnet | $3.00 | code | adding or repairing tests |
 | App | sonnet | $2.00 | code | building a small web app from gatekeep's template, for **New app** |
 | Review | opus | $2.00 | nothing | reading the diff and giving the verdict that opens a pull request |
+| Endpoint checker | sonnet | $2.00 | nothing | calling every route of the booted branch and saying pass or fail, the last check before a pull request opens |
 | Docs | haiku | $1.00 | docs | bringing prose documentation in line with the code |
 | Planner | opus | $0.75 | nothing | the Plan tab's conversation partner |
 | Supervisor | sonnet | $0.50 | nothing | the Ask tab's answerer |
 
-Spec, Implement and Review are the three the pipeline expects. Implement (small) and Implement (large) are for the two **small builds** and **large builds** slots under **Pipeline**, which a plan's size picks between; see [Issues and the board](#board). You can edit any shipped role; doing so stops gatekeep from updating your copy on future upgrades, and makes it shareable.
+Spec, Implement and Review are the three the pipeline expects. Implement (small) and Implement (large) are for the two **small builds** and **large builds** slots under **Pipeline**, which a plan's size picks between; see [Issues and the board](#board). Endpoint checker is for the **endpoints** slot: it gets one extra tool, **fetch**, which reaches the app gatekeep started for it and nothing else, and it has no shell. You can edit any shipped role; doing so stops gatekeep from updating your copy on future upgrades, and makes it shareable.
 
 ### Roles are human-only
 

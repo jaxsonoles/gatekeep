@@ -27,7 +27,8 @@ A token lets a program outside gatekeep act as the agent: clone and push over HT
 | `issues:write` | open, comment on, and close issues |
 | `runs:write` | open runs and report progress |
 | `board:write` | create, move and dispatch cards |
-| `pulls:write` | open and merge pull requests |
+| `pulls:write` | open pull requests |
+| `pulls:merge` | merge pull requests, which moves the default branch. Never implied by `repo:write` or `pulls:write`; a token that merged before this scope existed has to be minted again with it |
 
 Minting asks for your PIN. The token is shown once, on that page, and stored only as a hash, so copy it then. **Revoke** ends it at once. Use it as the password when cloning:
 

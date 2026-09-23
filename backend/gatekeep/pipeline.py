@@ -11,7 +11,7 @@ import json
 import re
 import secrets
 import sqlite3
-from typing import Any
+from typing import Any, NamedTuple
 
 from . import config, notify, roles
 from .auth import Actor, audit
@@ -44,6 +44,29 @@ def check_budget(conn: sqlite3.Connection, repo: sqlite3.Row) -> None:
     if spent >= budget:
         raise BudgetExceeded(f"this repository's monthly budget of ${budget:.2f} is "
                              f"spent (${spent:.2f} so far this month)")
+
+
+def card_spend(conn: sqlite3.Connection, card_id: int) -> tuple[float, int]:
+    """What every run on this card has cost together, and how many there were.
+    NULL costs stay out, as they do for the month."""
+    row = conn.execute(
+        "SELECT COALESCE(SUM(cost_usd), 0) AS spent, COUNT(*) AS runs "
+        "FROM agent_runs WHERE card_id = ?", (card_id,)).fetchone()
+    return float(row["spent"] or 0), int(row["runs"])
+
+
+def check_card_budget(conn: sqlite3.Connection, card: sqlite3.Row) -> None:
+    """The per-card brake. The month's budget bounds the repository; this one
+    bounds a card that keeps not converging, which the pass cap only bounds
+    between two presses. Same class as the month: refused at dispatch, never
+    mid-run."""
+    budget = float(_get(card, "budget_usd") or 0)
+    if budget <= 0:
+        return
+    spent, _ = card_spend(conn, card["id"])
+    if spent >= budget:
+        raise BudgetExceeded(f"card #{card['number']}'s budget of ${budget:.2f} is "
+                             f"spent (${spent:.2f} across its runs)")
 
 
 def check_blocker(conn: sqlite3.Connection, card: sqlite3.Row) -> None:
@@ -268,13 +291,17 @@ def _task_for(conn: sqlite3.Connection, card: sqlite3.Row, repo: sqlite3.Row,
         context.append(f"stage:          {card['stage']}")
     if _get(card, "size"):
         context.append(f"size:           {card['size']}, as the plan judged the build")
-    if card["stage"] == "review":
+    if card["stage"] in ("review", "endpoints"):
         # What the reviewer would otherwise spend its budget finding out. The
         # repository's own check already ran against this branch; its verdict
         # is a fact of the run, so it travels here rather than being re-run.
         last = last_run(conn, card["id"], "implement")
         if last is not None:
             context.append(f"check:          {describe_check(last)}")
+    if card["stage"] == "endpoints":
+        context.append("app:            gatekeep has started this branch's app on "
+                       "loopback with no secrets and a scratch data directory; "
+                       "call the fetch tool with a method and a path to reach it")
     elif card["stage"] == "implement" and (_get(repo, "verify_cmd") or "").strip():
         # The same fact, one stage earlier: gatekeep runs this the moment the
         # run stops, against the branch. An agent that does not know that runs
@@ -349,10 +376,15 @@ def open_run(conn: sqlite3.Connection, actor: Actor, repo: sqlite3.Row,
 # --------------------------------------------------------------------------- #
 
 # What a card can be sent to. `spec` and `implement` are a person's choice;
-# `review` is the one hop gatekeep makes on its own, after an implement run
-# lands. A stage is a role for the run and a rule for what happens after it,
-# and the card records the last one it was sent to.
-STAGES = ("spec", "implement", "review")
+# `review` is the hop gatekeep makes on its own after an implement run lands,
+# and `endpoints` the one after a review approves, on a repository with a
+# start command: the head is booted and its routes called before the pull
+# opens. A stage is a role for the run and a rule for what happens after it,
+# and the card records the last one it was sent to. A person may send a card
+# to SENDABLE only; `endpoints` is gatekeep's alone, so a run that boots an
+# app on this machine is never a button an agent token can press.
+STAGES = ("spec", "implement", "review", "endpoints")
+SENDABLE = ("spec", "implement", "review")
 
 # How big a plan says its build is. The one place an implement run's agent
 # is chosen by something other than a person: the spec ends with a `## Size`
@@ -459,6 +491,7 @@ def dispatch_stage(conn: sqlite3.Connection, repo: sqlite3.Row, board: sqlite3.R
         raise ValueError(f"card #{card['number']} already has a run in flight")
     check_blocker(conn, card)
     check_budget(conn, repo)
+    check_card_budget(conn, card)
     agent_id = agent_id \
         or (stage_agent(board, stage, _get(card, "size") or "") if stage else None) \
         or card["agent_id"]
@@ -771,22 +804,151 @@ def spec_size(plan: str) -> str:
     return ""
 
 
+def _verdict_line(summary: str, *, head: int | None = 12) -> str | None:
+    """The value after `Verdict:` in the first `head` lines, or the last
+    lines when `head` is None (the endpoint report ends with its verdict).
+    None when there is no such line."""
+    lines = (summary or "").splitlines()
+    lines = lines[:head] if head is not None else lines[-12:]
+    for raw in lines:
+        line = raw.strip().strip("*_#> ").lower()
+        if line.startswith("verdict"):
+            return line[len("verdict"):].lstrip(" :*_-").strip()
+    return None
+
+
 def review_verdict(summary: str) -> str | None:
     """'approve', 'changes', or None when the review never said."""
-    for raw in (summary or "").splitlines()[:12]:
-        line = raw.strip().strip("*_#> ").lower()
-        if not line.startswith("verdict"):
-            continue
-        value = line[len("verdict"):].lstrip(" :*_-").strip()
-        if any(value.startswith(w) for w in _CHANGES):
-            return "changes"
-        words = value.replace(",", " ").replace(".", " ").split()
-        if words and words[0] in _APPROVE:
-            if _conditional(words[1:]):
-                return "changes"
-            return "approve"
+    value = _verdict_line(summary)
+    if value is None:
         return None
+    if any(value.startswith(w) for w in _CHANGES):
+        return "changes"
+    words = value.replace(",", " ").replace(".", " ").split()
+    if words and words[0] in _APPROVE:
+        if _conditional(words[1:]):
+            return "changes"
+        return "approve"
     return None
+
+
+# A review's findings, one per line below the verdict, in a fixed shape the
+# next stage and the gate can read: `- [lens] severity path:line text`. The
+# lens list is closed and the severities are two, because a reviewer that
+# can pick "major" or "minor" spends its attention on the label.
+LENSES = ("correctness", "security", "data", "infra", "performance")
+SEVERITIES = ("block", "note")
+_FINDING = re.compile(
+    r"^\s*[-*+]\s*\[(?P<lens>[a-z]+)\]\s+(?P<severity>block|note)\s+"
+    r"(?P<path>[^\s:]+)(?::(?P<line>\d+))?\s*(?P<text>.*?)\s*$", re.I)
+
+
+class Finding(NamedTuple):
+    lens: str
+    severity: str
+    path: str
+    line: int | None
+    text: str
+
+
+def review_findings(summary: str) -> list[Finding]:
+    """Every line of a review in the finding shape. A line that names a
+    lens off the list, or a severity off the list, is prose and skipped:
+    the shape is parsed, never inferred."""
+    out: list[Finding] = []
+    for raw in (summary or "").splitlines():
+        m = _FINDING.match(raw)
+        if not m:
+            continue
+        lens = m.group("lens").lower()
+        if lens not in LENSES:
+            continue
+        line = m.group("line")
+        out.append(Finding(lens, m.group("severity").lower(), m.group("path"),
+                           int(line) if line else None, m.group("text")[:500]))
+    return out
+
+
+def store_findings(conn: sqlite3.Connection, run: sqlite3.Row, repo_id: int,
+                   card_id: int | None) -> int:
+    """Keep a landed review's findings against the head it judged. Returns
+    how many. Called once per review run; re-storing would double them."""
+    found = review_findings(run["summary"] or "")
+    ts = now()
+    for f in found:
+        conn.execute(
+            """INSERT INTO review_findings (run_id, repo_id, card_id, head_sha, lens,
+                                            severity, path, line, text, created_at)
+               VALUES (?,?,?,?,?,?,?,?,?,?)""",
+            (run["id"], repo_id, card_id, run["head_sha"] or "", f.lens, f.severity,
+             f.path, f.line, f.text, ts))
+    return len(found)
+
+
+def findings_for_head(conn: sqlite3.Connection, repo_id: int,
+                      head_sha: str) -> list[sqlite3.Row]:
+    """The findings of the newest review that judged this exact head. A
+    review of an older tree does not count against a newer one: the next
+    review either repeats the finding or it is gone."""
+    if not head_sha:
+        return []
+    newest = conn.execute(
+        """SELECT run_id FROM review_findings WHERE repo_id=? AND head_sha=?
+           ORDER BY id DESC LIMIT 1""", (repo_id, head_sha)).fetchone()
+    if newest is None:
+        return []
+    return conn.execute(
+        "SELECT * FROM review_findings WHERE run_id=? ORDER BY id",
+        (newest["run_id"],)).fetchall()
+
+
+def finding_json(row: sqlite3.Row) -> dict[str, Any]:
+    return {k: row[k] for k in ("id", "run_id", "lens", "severity", "path", "line",
+                                "text", "head_sha", "created_at")}
+
+
+_PASS = ("pass", "passed", "passing", "ok")
+_FAIL = ("fail", "failed", "failing")
+
+
+def endpoint_verdict(summary: str) -> str:
+    """'pass' or 'fail', with the review's bias: absent, hedged or anything
+    else is 'fail'. The endpoint report ends with its verdict, so the line is
+    looked for at the end as well as the start."""
+    value = _verdict_line(summary, head=None)
+    if value is None:
+        value = _verdict_line(summary)
+    if value is None:
+        return "fail"
+    words = value.replace(",", " ").replace(".", " ").split()
+    if not words:
+        return "fail"
+    if words[0] in _FAIL:
+        return "fail"
+    if words[0] in _PASS and not _conditional(words[1:]):
+        return "pass"
+    return "fail"
+
+
+def endpoints_passed(conn: sqlite3.Connection, repo_id: int, head_sha: str) -> bool:
+    """Whether the endpoint check has already passed on this exact tree, so
+    a second review of the same head does not boot and probe it again
+    (`reviewed_tip`'s reasoning)."""
+    if not head_sha:
+        return False
+    return conn.execute(
+        """SELECT 1 FROM checks WHERE repo_id=? AND head_sha=? AND kind='endpoints'
+           AND status='passed' LIMIT 1""", (repo_id, head_sha)).fetchone() is not None
+
+
+def wants_endpoints(conn: sqlite3.Connection, repo: sqlite3.Row, board: sqlite3.Row,
+                    head_sha: str) -> bool:
+    """Whether a pull for this head is owed the endpoint hop first: the
+    repository has a start command, the board names a checker, and this
+    tree has not already passed it."""
+    return (bool((_get(repo, "preview_cmd") or "").strip())
+            and bool(stage_agent(board, "endpoints"))
+            and not endpoints_passed(conn, repo["id"], head_sha))
 
 
 # --------------------------------------------------------------------------- #
@@ -889,15 +1051,186 @@ def pull_body(conn: sqlite3.Connection, card: sqlite3.Row, run: sqlite3.Row,
     if review is not None and review["summary"]:
         lines += ["---", "", f"**{review['agent_name'] or 'The reviewer'}** reviewed:",
                   "", review["summary"].strip(), ""]
-    detail = [f"branch `{card['branch']}`", f"run #{run['id']}"]
-    if run["verify_status"] == "passed":
-        detail.append("the repository's check passed")
-    elif run["verify_status"] in ("failed", "timeout", "error"):
-        detail.append(f"the repository's check reported `{run['verify_status']}`")
+    # The check's verdict is not pasted here: it is true of one commit and
+    # this text outlives it. The run's evidence page reads the check rows on
+    # whatever the tip is when somebody looks.
+    detail = [f"branch `{card['branch']}`",
+              f"[run #{run['id']} and its evidence](/runs/{run['id']})"]
     if run["cost_usd"] is not None:
         detail.append(f"${run['cost_usd']:.4f}")
     lines.append("From " + ", ".join(detail) + ".")
     return "\n".join(lines)
+
+
+# --------------------------------------------------------------------------- #
+# evidence — what a run left, as one thing
+# --------------------------------------------------------------------------- #
+
+def latest_plan(conn: sqlite3.Connection, card: sqlite3.Row) -> str:
+    """The newest `## Spec` posted on the card's issue, '' when none."""
+    if not card["issue_id"]:
+        return ""
+    row = conn.execute(
+        """SELECT body FROM issue_comments WHERE issue_id=? AND body LIKE '## Spec%'
+           ORDER BY id DESC LIMIT 1""", (card["issue_id"],)).fetchone()
+    return row["body"] if row is not None else ""
+
+
+def evidence(conn: sqlite3.Connection, run: sqlite3.Row,
+             owner_view: bool = True) -> dict[str, Any]:
+    """Everything a person or a gate needs to judge a run, in one dict.
+
+    Composed from rows and refs, never from the agent's impression: the
+    summary is quoted as the agent's, the rest is what gatekeep recorded.
+    `check` is the newest batch on the head the run left, so a later run on
+    the same branch shows here too; that is the point of binding a check to
+    a commit rather than a run.
+    """
+    from . import checks, gitcmd
+
+    repo = conn.execute(
+        """SELECT r.*, u.username AS owner_name FROM repos r
+           JOIN users u ON u.id = r.owner_id WHERE r.id=?""",
+        (run["repo_id"],)).fetchone()
+    card = conn.execute("SELECT * FROM cards WHERE id=?",
+                        (run["card_id"],)).fetchone() if run["card_id"] else None
+    out: dict[str, Any] = {
+        "run_id": run["id"],
+        "status": run["status"],
+        "stage": run["stage"],
+        "summary": run["summary"],
+        "branch": run["branch"],
+        "commit_sha": run["commit_sha"],
+        "head_sha": run["head_sha"],
+        "verify_status": run["verify_status"],
+        "verify_exit_code": run["verify_exit_code"],
+        "cost_usd": run["cost_usd"],
+        "num_turns": run["num_turns"],
+        "duration_ms": run["duration_ms"],
+        "check": {"status": "none", "checks": [], "endpoints": "none"},
+        "diff": None,
+        "base_sha": "",
+        "card": None,
+        "plan_checks": [],
+        "plan_done_when": [],
+        "pull_number": None,
+    }
+    if repo is None:
+        return out
+    git_dir = gitcmd.repo_path(repo["owner_name"], repo["name"])
+    try:
+        out["base_sha"] = gitcmd.resolve(git_dir, repo["default_branch"])
+    except gitcmd.GitError:
+        pass
+    if run["head_sha"]:
+        rows = checks.newest_batch(conn, repo["id"], run["head_sha"])
+        out["check"] = {"status": checks.batch_status(rows),
+                        "checks": [checks.to_json(r, owner_view=owner_view) for r in rows],
+                        "endpoints": checks.endpoints_status(conn, repo["id"],
+                                                             run["head_sha"])}
+        if out["base_sha"]:
+            try:
+                out["diff"] = gitcmd.diff_stat(git_dir, out["base_sha"], run["head_sha"])
+            except gitcmd.GitError:
+                out["diff"] = None
+    if card is not None:
+        spent, runs = card_spend(conn, card["id"])
+        out["card"] = {"number": card["number"], "title": card["title"],
+                       "auto_runs": card["auto_runs"], "passes": config.LOOP_PASSES,
+                       "spent_usd": spent, "runs": runs,
+                       "budget_usd": float(_get(card, "budget_usd") or 0)}
+        out["pull_number"] = card["pull_number"]
+        plan = latest_plan(conn, card)
+        out["plan_checks"] = spec_checks(plan)
+        out["plan_done_when"] = spec_done_when(plan)
+    return out
+
+
+def approving_review(conn: sqlite3.Connection, card_id: int,
+                     head_sha: str) -> sqlite3.Row | None:
+    """The newest landed review of this card whose verdict was approve and
+    whose head is this one. A verdict is about one tree (`reviewed_tip`);
+    an approve of an older tree approves nothing about this one."""
+    if not head_sha:
+        return None
+    for row in conn.execute(
+            """SELECT id, summary, head_sha FROM agent_runs
+               WHERE card_id=? AND stage='review' AND status='succeeded'
+               ORDER BY id DESC LIMIT 5""", (card_id,)):
+        if row["head_sha"] != head_sha:
+            continue
+        return row if review_verdict(row["summary"] or "") == "approve" else None
+    return None
+
+
+def readiness(conn: sqlite3.Connection, repo: sqlite3.Row,
+              pull: sqlite3.Row) -> dict[str, Any]:
+    """Named booleans over rows and refs, each false for one reason a person
+    can read. Risk is deliberately not in here: it is a separate answer to
+    a separate question (`risk.py`), and the gate composes the two.
+
+    check_passed        the newest batch on the tip passed, and the endpoint
+                        check with it where the repository is owed one
+    no_blocking_findings  the newest review of this tip left no `block`
+    up_to_date          the merge base is the base's tip
+    mergeable           git can merge it without a person choosing sides
+    approved            a landed review of this exact tip said approve
+    """
+    from . import checks, gitcmd
+
+    git_dir = gitcmd.repo_path(repo["owner_name"], repo["name"])
+    head = base = ""
+    try:
+        head = gitcmd.resolve(git_dir, pull["head_branch"])
+        base = gitcmd.resolve(git_dir, pull["base_branch"])
+    except gitcmd.GitError:
+        pass
+    reasons: list[str] = []
+    out: dict[str, Any] = {"head_sha": head, "base_sha": base}
+
+    state = checks.pull_state(conn, repo, pull)
+    passed = state["status"] == "passed"
+    if not passed:
+        reasons.append({"none": "the tip has not been checked",
+                        "stale": "the last check is stale"}.get(
+                            state["status"], f"the check {state['status']}"))
+    board = ensure_board(conn, repo["id"])
+    if passed and (_get(repo, "preview_cmd") or "").strip() and stage_agent(board, "endpoints"):
+        if state["endpoints"] != "passed":
+            passed = False
+            reasons.append("the endpoint check has not passed on the tip"
+                           if state["endpoints"] == "none"
+                           else "the endpoint check failed on the tip")
+    out["check_passed"] = passed
+
+    blocking = [f for f in findings_for_head(conn, repo["id"], head)
+                if f["severity"] == "block"]
+    out["no_blocking_findings"] = not blocking
+    if blocking:
+        reasons.append(f"{len(blocking)} blocking finding(s) from the review")
+
+    merge_base = gitcmd.merge_base(git_dir, base, head) if head and base else None
+    out["up_to_date"] = bool(merge_base) and merge_base == base
+    if not out["up_to_date"]:
+        reasons.append("the branch is behind the base")
+
+    status = gitcmd.merge_status(git_dir, pull["base_branch"], pull["head_branch"])
+    out["mergeable"] = bool(status["mergeable"])
+    if not out["mergeable"]:
+        reasons.append("git cannot merge it cleanly" if status["ahead"]
+                       else "there is nothing to merge")
+
+    card = card_for_pull(conn, repo["id"], pull["number"])
+    approved = card is not None and approving_review(conn, card["id"], head) is not None
+    out["approved"] = approved
+    if not approved:
+        reasons.append("no landed review approved this tip")
+
+    out["ready"] = all(out[k] for k in ("check_passed", "no_blocking_findings",
+                                        "up_to_date", "mergeable", "approved"))
+    out["reasons"] = reasons
+    out["findings"] = [finding_json(f) for f in findings_for_head(conn, repo["id"], head)]
+    return out
 
 
 def card_for_pull(conn: sqlite3.Connection, repo_id: int,
@@ -909,33 +1242,44 @@ def card_for_pull(conn: sqlite3.Connection, repo_id: int,
 
 
 def merge_pull_row(conn: sqlite3.Connection, repo: sqlite3.Row, actor: Actor,
-                   pull: sqlite3.Row, method: str, text: str) -> str:
+                   pull: sqlite3.Row, method: str, text: str, *,
+                   note: str = "", expect_head: str = "", expect_base: str = "",
+                   action: str = "pull.merge") -> str:
     """Merge an open pull and record it: the pull, the audit row, the deployer
-    and the card. Shared by the Merge button and an app's Deploy, so the two
-    cannot drift. Raises gitcmd.MergeConflict or gitcmd.GitError; returns the
-    new tip."""
-    from . import deploy, gitcmd
+    and the card. Shared by the Merge button, an app's Deploy and the gate,
+    so the three cannot drift. Raises gitcmd.MergeConflict or
+    gitcmd.GitError; returns the new tip. `note` is appended to the audit
+    detail: which gate decision a person merged over, or which one the gate
+    merged under. `expect_head`/`expect_base` refuse a merge of any other
+    pair of trees, and `action` is the audit action, `pull.auto_merge` for
+    the gate."""
+    from . import checks, deploy, gitcmd
 
     # The merge commit is the person's, the way a merge from their own clone
-    # would be. An agent merging on a pulls:write token is attributed to the
-    # account that minted it, which is also who the audit row names.
+    # would be. An agent merging on a pulls:merge token is attributed to the
+    # account that minted it, which is also who the audit row names. The
+    # gate's is the repository owner's, with the audit row naming the gate.
     who = conn.execute("SELECT username, display_name, email FROM users WHERE id=?",
                        (actor.user_id,)).fetchone()
     author = who["display_name"] or who["username"]
     email = who["email"] or f"{who['username']}@gatekeep.local"
     git_dir = gitcmd.repo_path(repo["owner_name"], repo["name"])
     base, head = pull["base_branch"], pull["head_branch"]
-    sha = gitcmd.merge_branch(git_dir, base, head, method, text, author, email)
+    sha = gitcmd.merge_branch(git_dir, base, head, method, text, author, email,
+                              expect_head=expect_head, expect_base=expect_base)
     ts = now()
     conn.execute(
         """UPDATE pulls SET state='merged', merged_at=?, updated_at=?,
                             merge_method=?, merge_sha=? WHERE id=?""",
         (ts, ts, method, sha, pull["id"]))
     conn.execute("UPDATE repos SET updated_at=? WHERE id=?", (ts, repo["id"]))
-    audit(conn, actor, "pull.merge", repo["id"],
-          f"#{pull['number']} {head} -> {base} ({method}) {sha[:12]}")
+    audit(conn, actor, action, repo["id"],
+          f"#{pull['number']} {head} -> {base} ({method}) {sha[:12]}{note}")
     deploy.after_push(conn, repo, [f"refs/heads/{base}"])
     settle_pull(conn, repo, actor, pull, "merged")
+    # The base moved under every other open pull: each gets one re-check on
+    # its current pair, with no run behind it (checks.after_push).
+    checks.after_push(conn, repo, [f"refs/heads/{base}"])
     return sha
 
 

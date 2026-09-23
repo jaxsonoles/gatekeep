@@ -307,6 +307,8 @@ function CardDetail({ card, repo, data, agents, base, onChange, onClose }: {
   const [error, setError] = useState<string | null>(null)
   const [blocker, setBlocker] = useState(String(card.blocked_by_number ?? ''))
   const blockerDirty = (Number(blocker) || 0) !== (card.blocked_by_number ?? 0)
+  const [budget, setBudget] = useState(String(card.budget_usd || ''))
+  const budgetDirty = (Number(budget) || 0) !== (card.budget_usd ?? 0)
   return (
     <div className="card-detail">
       {card.body && <p className="tiny muted card-body">{card.body}</p>}
@@ -326,6 +328,21 @@ function CardDetail({ card, repo, data, agents, base, onChange, onClose }: {
         {blockerDirty && (
           <button className="btn sm" onClick={() => onChange(() =>
             api.patch(`${base}/cards/${card.number}`, { blocked_by: Number(blocker) || 0 })
+              .catch((e) => { setError(e.message); throw e }))}>
+            Set
+          </button>
+        )}
+      </div>
+
+      <div className="row" style={{ gap: 6, marginBottom: 8 }}
+        title="What this card's runs may cost together. Once spent, no run is dispatched for it until you raise it. 0 is no cap.">
+        <span className="tiny muted">Budget $</span>
+        <input className="input mono tiny" type="number" min={0} step="0.5" value={budget}
+          style={{ width: 70 }} placeholder="none"
+          onChange={(e) => setBudget(e.target.value)} />
+        {budgetDirty && (
+          <button className="btn sm" onClick={() => onChange(() =>
+            api.patch(`${base}/cards/${card.number}`, { budget_usd: Number(budget) || 0 })
               .catch((e) => { setError(e.message); throw e }))}>
             Set
           </button>

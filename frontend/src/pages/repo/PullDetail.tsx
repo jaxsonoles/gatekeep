@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
-import { api, DiffFile, DiffStats, Commit, MergeMethod, MergeStatus, Pull } from '../../lib/api'
+import { api, CheckState, DiffFile, DiffStats, Commit, GateDecision, MergeMethod, MergeStatus, Pull, Readiness, RiskDecision } from '../../lib/api'
 import { useAsync } from '../../lib/useAsync'
 import { useRepo } from '../../components/RepoLayout'
 import { DiffSummary, DiffView } from '../../components/DiffView'
@@ -13,6 +13,170 @@ interface PullPayload {
   diff: { files: DiffFile[]; stats: DiffStats; commits: Commit[] } | null
   /** Null once the pull is no longer open. */
   merge: MergeStatus | null
+  /** What the tip has been checked with; null once the pull is no longer open. */
+  check: CheckState | null
+  risk: RiskDecision | null
+  readiness: Readiness | null
+  /** The gate's newest decision; null when it has never looked. */
+  gate: GateDecision | null
+}
+
+const GATE_WORDS: Record<GateDecision['decision'], string> = {
+  merge: 'The gate would merge this',
+  hold: 'The gate is holding this',
+  human: 'The gate leaves this to you',
+}
+
+const READY_ROWS: { key: keyof Readiness; label: string }[] = [
+  { key: 'check_passed', label: 'checks passed on this tip' },
+  { key: 'approved', label: 'a review approved this tip' },
+  { key: 'no_blocking_findings', label: 'no blocking findings' },
+  { key: 'up_to_date', label: 'up to date with the base' },
+  { key: 'mergeable', label: 'merges cleanly' },
+]
+
+/** Two separate answers, kept apart on purpose: how much this change could
+ *  break, and whether the evidence is in and green. */
+function ReadinessBox({ risk, ready, gate }: {
+  risk: RiskDecision | null; ready: Readiness; gate: GateDecision | null
+}) {
+  const tone = risk?.level === 'low' ? 'green' : risk?.level === 'high' ? 'red'
+    : risk?.level === 'medium' ? 'amber' : 'plain'
+  return (
+    <div className="panel" style={{ marginBottom: 18 }}>
+      <div className="panel-head">
+        <Icon name="shield" size={14} /> <b>{ready.ready ? 'Ready' : 'Not ready'}</b>
+        <span className="grow" />
+        {risk && (
+          <span className={`badge ${tone}`} title={`Decided under policy ${risk.policy_version} for ${risk.head_sha.slice(0, 7)}`}>
+            risk {risk.level}
+          </span>
+        )}
+      </div>
+      <div className="panel-body">
+        <div className="row wrap" style={{ gap: '4px 16px' }}>
+          {READY_ROWS.map((r) => (
+            <span key={r.key} className="tiny" style={{ color: ready[r.key] ? 'var(--success)' : 'var(--attention)' }}>
+              <Icon name={ready[r.key] ? 'check' : 'x'} size={11} /> {r.label}
+            </span>
+          ))}
+        </div>
+        {risk && risk.reasons.length > 0 && (
+          <p className="tiny muted" style={{ margin: '8px 0 0' }}>
+            Risk: {risk.reasons.join('; ')}.
+          </p>
+        )}
+        {ready.findings.length > 0 && (
+          <div className="stack tiny" style={{ gap: 2, marginTop: 8 }}>
+            {ready.findings.map((f) => (
+              <div key={f.id}>
+                <span className={`badge ${f.severity === 'block' ? 'red' : 'plain'}`}>{f.severity}</span>{' '}
+                <span className="badge plain">{f.lens}</span>{' '}
+                <span className="mono">{f.path}{f.line != null ? `:${f.line}` : ''}</span> {f.text}
+              </div>
+            ))}
+          </div>
+        )}
+        {gate && (
+          <div className="tiny" style={{ marginTop: 10, paddingTop: 8, borderTop: '1px solid var(--border)' }}>
+            <b>{GATE_WORDS[gate.decision]}</b>
+            <span className="faint"> · decision #{gate.id} · {gate.mode === 'dry_run' ? 'dry run' : 'live'}
+              {' '}· on {gate.head_sha.slice(0, 7)}</span>
+            {gate.reasons.length > 0 && <div className="muted">{gate.reasons.join('; ')}.</div>}
+            {gate.decision === 'merge' && gate.merge_sha && (
+              <div className="muted">Merged by the gate as <span className="mono">{gate.merge_sha.slice(0, 7)}</span>.</div>
+            )}
+          </div>
+        )}
+        <p className="tiny faint" style={{ margin: '8px 0 0' }}>
+          Readiness is read off the rows and the refs each time; risk is decided once per commit
+          from the paths it touches, under the policy on the base branch. The merge button is yours
+          either way, and merging or closing over the gate's answer is recorded as such.
+        </p>
+      </div>
+    </div>
+  )
+}
+
+const CHECK_WORDS: Record<CheckState['status'], { tone: string; text: string }> = {
+  passed: { tone: 'ok', text: 'The checks passed on this commit' },
+  failed: { tone: 'err', text: 'A check failed on this commit' },
+  timeout: { tone: 'err', text: 'A check timed out on this commit' },
+  error: { tone: 'err', text: 'A check could not run on this commit' },
+  running: { tone: 'warn', text: 'A check is running on this commit' },
+  queued: { tone: 'warn', text: 'A check is queued for this commit' },
+  stale: { tone: 'warn', text: 'The last check is stale' },
+  none: { tone: 'warn', text: 'This commit has not been checked' },
+}
+
+/** The checks on the pull's current tip, read off the rows. Says stale when
+ *  the branch or the base moved after the last check, never "passed once". */
+function ChecksBox({ check, base }: { check: CheckState; base: string }) {
+  const [open, setOpen] = useState<number | null>(null)
+  const word = CHECK_WORDS[check.status]
+  return (
+    <div className="panel" style={{ marginBottom: 18 }}>
+      <div className={`mergebox-status ${word.tone}`}>
+        <span className="mergebox-icon">
+          <Icon name={word.tone === 'ok' ? 'check' : word.tone === 'err' ? 'x' : 'alert'} size={14} />
+        </span>
+        <div className="grow">
+          <b>{word.text}</b>
+          <div className="tiny muted">
+            {check.status === 'stale' && (check.stale_base
+              ? <>The base branch moved after the last check. </>
+              : <>The branch moved after the last check. </>)}
+            {check.status === 'none' && <>Nothing has run against this tip yet. </>}
+            {check.head_sha && <>Tip <span className="mono">{check.head_sha.slice(0, 7)}</span>. </>}
+            {check.run_id && <>From <Link to={`/runs/${check.run_id}`}>run #{check.run_id}</Link>
+              {' '}(<Link to={`/runs/${check.run_id}`}>evidence</Link>). </>}
+          </div>
+        </div>
+      </div>
+      {check.checks.length > 0 && (
+        <div className="itemlist">
+          {check.checks.map((c) => (
+            <div key={c.id} className="itemrow" style={{ padding: '8px 14px', alignItems: 'flex-start' }}>
+              <span className={`badge ${c.status === 'passed' ? 'green' : c.status === 'failed' ? 'red' : 'amber'}`}>
+                {c.status}
+              </span>
+              <div className="grow" style={{ minWidth: 0 }}>
+                <span className="mono tiny">{c.name}</span>
+                {c.exit_code != null && c.status !== 'passed' && (
+                  <span className="faint tiny mono"> exit {c.exit_code}</span>
+                )}
+                {c.output && (
+                  <button className="btn ghost sm" style={{ marginLeft: 8 }}
+                    onClick={() => setOpen(open === c.id ? null : c.id)}>
+                    {open === c.id ? 'Hide output' : 'Output'}
+                  </button>
+                )}
+                {open === c.id && (
+                  <pre className="codeblock tiny" style={{ margin: '6px 0 0' }}>{c.output}</pre>
+                )}
+              </div>
+              <span className="tiny faint">{c.finished_at ? timeAgo(c.finished_at) : ''}</span>
+            </div>
+          ))}
+        </div>
+      )}
+      {check.endpoints !== 'none' && (
+        <div className="itemlist">
+          <div className="itemrow" style={{ padding: '8px 14px' }}>
+            <span className={`badge ${check.endpoints === 'passed' ? 'green' : 'red'}`}>
+              {check.endpoints}
+            </span>
+            <span className="mono tiny grow">endpoints</span>
+            <span className="tiny faint">the branch's app, booted and probed</span>
+          </div>
+        </div>
+      )}
+      <div className="panel-body tiny faint" style={{ paddingTop: 8 }}>
+        A check is bound to the commit it ran on. A new commit on the branch, or on{' '}
+        <span className="mono">{base}</span>, needs a new one.
+      </div>
+    </div>
+  )
 }
 
 const METHODS: { id: MergeMethod; label: string; hint: string }[] = [
@@ -54,7 +218,7 @@ export function PullDetailPage() {
 
   if (data.loading) return <Loading />
   if (data.error || !data.data) return <Alert>{data.error ?? 'Pull request not found'}</Alert>
-  const { pull, diff, merge } = data.data
+  const { pull, diff, merge, check, risk, readiness, gate } = data.data
 
   return (
     <>
@@ -81,6 +245,9 @@ export function PullDetailPage() {
           <div className="panel-body"><Markdown source={pull.body} /></div>
         </div>
       )}
+
+      {pull.state === 'open' && readiness && <ReadinessBox risk={risk} ready={readiness} gate={gate} />}
+      {pull.state === 'open' && check && <ChecksBox check={check} base={pull.base_branch} />}
 
       {pull.state === 'open' && merge && (
         <MergeBox pull={pull} merge={merge} busy={busy}

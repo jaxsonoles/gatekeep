@@ -644,6 +644,17 @@ def run_again(run_id: int, actor: Actor = Depends(require_human),
     return {"run": dict(new)}
 
 
+@router.get("/runs/{run_id}/evidence")
+def get_evidence(run_id: int, actor: Actor = Depends(current_actor),
+                 conn: sqlite3.Connection = Depends(get_db, scope="function")):
+    """What the run left, as one bundle: its summary, the check rows on the
+    head it left, the diff against the base, what the card has spent, and the
+    plan's own list of what proves it. The check's output is the owner's
+    alone, like the command that printed it."""
+    run = _own_run(conn, actor, run_id)
+    return pipeline.evidence(conn, run, owner_view=actor.kind == "user")
+
+
 @router.post("/runs/{run_id}/events", status_code=201)
 def add_event(run_id: int, body: EventBody, actor: Actor = Depends(current_actor),
               conn: sqlite3.Connection = Depends(get_db, scope="function")):

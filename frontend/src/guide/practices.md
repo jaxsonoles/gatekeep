@@ -8,6 +8,10 @@ The agent gets the issue and its comments, and nothing you did not write down. P
 
 The repository's **Agents** tab, **Verify command**. Without it, Review means "the agent stopped here". With it, a card reaches Review only when the tests passed, and the phone tells you when the check rejected a run. This is the single setting that most changes what you can trust while you are away.
 
+### Put context where a run will find it
+
+A run reads four things and nothing else. `CLAUDE.md` in the repository, at the root and in any directory, is the rules a run must follow; Claude Code loads it on its own, so a directory's own file is how you give one part of the code its own rules. Files under `docs/` are what a plan cites and a builder reads when the plan names them. **Notes for agents** on the repository's **Agents** tab is what you want every run told, fenced as data. A role is what a kind of run must do. Skills under `.claude/skills/` never reach a run; a reusable instruction is a role, which you can publish and adopt under Community. Nothing else on the machine is read.
+
 ### Spec first when you cannot describe done
 
 **Plan** costs under a dollar and posts a plan on the issue before any code is written, then the build starts on it. If you want to read the plan before anything is built, leave the board's implement agent unset and press **Build** yourself. For a one-liner, skip the plan and press **Build**.
@@ -44,6 +48,6 @@ A spec that landed, a review that asked for changes, a run that failed: each is 
 
 **Ask** on a repository answers "what is not working right now?" from the board, the runs and their verify results, with card numbers. It is faster than opening the runs one by one and it will tell you when the docs and the code disagree.
 
-### Merge yourself
+### Merge yourself, until the gate has earned it
 
-gatekeep never merges. The pull request is the moment a person looks at the diff, and it is the moment that moves the default branch. Keep it.
+By default gatekeep never merges. The pull request is the moment a person looks at the diff, and it is the moment that moves the default branch. Keep it for anything that is not prose. The merge gate writes down on every pull request what it would have done; when its answers match yours for a while, turn **Auto merge** on for a repository and ask an admin to turn the gate live, and the low-risk, fully checked pull requests land themselves. Everything medium or high still waits for you.

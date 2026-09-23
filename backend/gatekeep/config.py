@@ -164,6 +164,10 @@ RUN_MAX_BUDGET_USD = float(os.environ.get("GATEKEEP_RUN_MAX_BUDGET", "5.0"))
 # is what stops a card that cannot converge from spending all month.
 LOOP_PASSES = max(1, int(os.environ.get("GATEKEEP_LOOP_PASSES", "3")))
 
+# How many pulls the merge gate may land in one sweep, when it is live. It
+# bounds the spend of nothing, so it is an environment variable and no PIN.
+MERGE_GATE_MAX = max(1, int(os.environ.get("GATEKEEP_MERGE_GATE_MAX", "3")))
+
 # How much of an issue's comment thread a run is shown. A card that has been
 # through several stages carries every spec, review and failure report, and
 # replaying all of it forever is a bill that grows with the card's age. The

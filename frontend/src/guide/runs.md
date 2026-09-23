@@ -9,7 +9,7 @@ The worker is the loop inside gatekeep that executes queued runs, oldest first, 
 3. starts Claude Code with that checkout as its working directory, under the role's instructions, model, tool list and budget, running as the agent owner's server account and spending their subscription;
 4. streams every tool call into the run log as it happens;
 5. commits what the role's write scope allows onto the run's branch, and lists what it discarded;
-6. runs the repository's verify command, if there is one;
+6. runs the repository's checks, if there are any: the checks file on the default branch, else the verify command, then an app's boot check;
 7. hands the card on by stage, and deletes the worktree.
 
 The whole thing runs with `acceptEdits`: the agent writes files without prompting but cannot reach the genuinely dangerous tools. Nothing from the host comes along.
@@ -45,7 +45,14 @@ A run's page has:
 - **Details**: agent, branch, the **Commit** it landed, permission mode, timings, whether approval was needed, **Cost** in dollars and tokens as the CLI reported it with the share that came from cache, and **Verify** with the exit code.
 - **Transcript**, the whole stream as Claude Code produced it, reduced to each tool call with what it got back. Press **Show** to load it; it is kept for every run, cut at `GATEKEEP_TRANSCRIPT_MAX_BYTES` (32 MB) for a run that prints a great deal, and only you can read it, since it holds every file the agent opened.
 - **Since run #N**, for a card that has had more than one run: what this run changed on top of the last one that landed a commit, rather than the whole branch again.
+- **Evidence**, for a run from a card: everything gatekeep recorded about it in one place, described below.
 - **Blast radius**, a reminder of what the run could and could not reach.
+
+### Evidence
+
+Every run from a card has an **Evidence** panel, and the pull request it led to links to it. It is built from rows and refs, never from what the agent said: the checks that ran on the commit the run left and what each printed, the size of the change against the default branch, what the card has spent across all its runs and against its budget, how many automatic passes it has used, and the plan's **Done when** and **Checks** lists so you can hold the branch against them.
+
+A check is bound to the commit it ran on, not to the run. That is why the panel reads the newest check on the run's tip rather than the run's own column: if a later run on the same branch was checked, that is what you see. The pull request page reads the same rows off the branch as it is right now, so a push after the check shows **stale**, not passed. See the development loop for what the pull request page says.
 
 ### Statuses
 

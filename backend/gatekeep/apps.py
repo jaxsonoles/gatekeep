@@ -36,6 +36,9 @@ BUILDER = ("App builder", "app")
 # The plan sizes each build (rule 22). Small falls back to App builder, which
 # is already the cheap tier; large gets the strongest model and room to finish.
 BUILDER_LARGE = ("App builder (large)", "implement-large")
+# The last check before a pull opens: boots the head and calls its routes.
+# An app always has a start command, so the hop always applies to one.
+CHECKER = ("App checker", "endpoints")
 
 ENV_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
 # What gatekeep itself sets, or what would change how the process starts
@@ -61,16 +64,21 @@ def template_files(name: str, idea: str) -> dict[str, str]:
     return files
 
 
+# gatekeep's boot check as one shell command. Passed as source like
+# hostside.py, so it runs the same as whichever account runs the check, and
+# never saved in `verify_cmd`: a check the owner can edit away, or the branch
+# can rewrite, is not the check that the page says passed.
+SMOKE_CMD = f"python3 -I -c {shlex.quote(SMOKE_SOURCE)}"
+
+
 def check_command(repo: sqlite3.Row, command: str) -> str:
-    """The check a run is judged by. An app's is the owner's command followed by
-    gatekeep's boot check, which is appended here rather than saved in
-    `verify_cmd`: a check the owner can edit away, or the branch can rewrite,
-    is not the check that the page says passed. Passed as source like
-    hostside.py, so it runs the same as whichever account runs the check."""
+    """The check a run is judged by, as one command: the owner's followed by
+    gatekeep's boot check for an app. `checks.plan` is the same answer as a
+    list, which is what the worker runs now; this stays for the one-command
+    callers."""
     if not repo["is_app"]:
         return command
-    smoke = f"python3 -I -c {shlex.quote(SMOKE_SOURCE)}"
-    return f"{command} && {smoke}" if command else smoke
+    return f"{command} && {SMOKE_CMD}" if command else SMOKE_CMD
 
 
 # --------------------------------------------------------------------------- #
@@ -261,6 +269,7 @@ def create(conn: sqlite3.Connection, actor: Actor, name: str, idea: str,
     planner = ensure_agent(conn, actor, *PLANNER)
     builder = ensure_agent(conn, actor, *BUILDER)
     big = ensure_agent(conn, actor, *BUILDER_LARGE)
+    checker = ensure_agent(conn, actor, *CHECKER)
     git_dir = gitcmd.init_repo(owner["username"], name, "main")
     gitcmd.commit_files(git_dir, "main", template_files(name, idea),
                         owner["display_name"] or owner["username"],
@@ -283,9 +292,11 @@ def create(conn: sqlite3.Connection, actor: Actor, name: str, idea: str,
     board = pipeline.ensure_board(conn, repo_id)
     conn.execute(
         "UPDATE boards SET spec_agent_id=?, implement_agent_id=?, review_agent_id=NULL, "
-        "implement_large_agent_id=? WHERE id=?", (planner, builder, big, board["id"]))
+        "implement_large_agent_id=?, endpoints_agent_id=? WHERE id=?",
+        (planner, builder, big, checker, board["id"]))
     audit(conn, actor, "board.pipeline", repo_id,
-          f"spec #{planner}, implement #{builder}, implement large #{big}, review off")
+          f"spec #{planner}, implement #{builder}, implement large #{big}, review off, "
+          f"endpoints #{checker}")
     board = conn.execute("SELECT * FROM boards WHERE id=?", (board["id"],)).fetchone()
 
     repo = conn.execute(

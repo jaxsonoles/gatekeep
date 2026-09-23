@@ -71,7 +71,7 @@ export function RepoAgentsPage() {
 
   // Its own endpoint, not the repo PATCH: these five flags are what bound an
   // agent token, so a token must not be able to reach them.
-  async function toggle(field: 'agent_write' | 'agent_approval' | 'auto_approve' | 'auto_mode' | 'auto_loop', value: boolean) {
+  async function toggle(field: 'agent_write' | 'agent_approval' | 'auto_approve' | 'auto_mode' | 'auto_loop' | 'auto_merge', value: boolean) {
     await api.put(`/api/repos/${repo.owner}/${repo.name}/agent-policy`, { [field]: value })
     reload()
   }
@@ -158,6 +158,21 @@ export function RepoAgentsPage() {
                 issue, instead of parking it in Backlog for you. Capped at a few
                 automatic passes per card; a card that still has not landed after
                 that waits for you. Only the pull request needs your eyes.
+              </span>
+            </label>
+          </div>
+          <div className="checkline" style={{ marginBottom: 0 }}>
+            <input type="checkbox" id="amg" checked={repo.auto_merge}
+              onChange={(e) => toggle('auto_merge', e.target.checked)} />
+            <label htmlFor="amg" className="body">
+              <b>Auto merge</b>
+              <span>
+                Lets the merge gate land a pull request here by itself, and only
+                one that is low risk with every readiness check true: checks
+                passed on the tip, a review approved that tip, no blocking
+                finding, up to date, mergeable. Nothing merges until the
+                server's gate is live as well; until then the pull request page
+                says what would have happened.
               </span>
             </label>
           </div>

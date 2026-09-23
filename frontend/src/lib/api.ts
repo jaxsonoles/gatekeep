@@ -83,6 +83,8 @@ export interface WorkerState {
    *  is the setting on without a usable bwrap: runs fail rather than go open. */
   sandbox?: 'on' | 'off' | 'refusing'
   queued: number
+  /** Check batches a push queued for open pulls; they take a slot like a run. */
+  queued_checks?: number
 }
 
 export const qs = (params: Record<string, string | number | undefined>) => {
@@ -212,7 +214,7 @@ export interface ServerAgentState {
 
 /* ---------- notify ---------- */
 
-export type NotifyEvent = 'approval' | 'review' | 'failed' | 'prompt'
+export type NotifyEvent = 'approval' | 'review' | 'failed' | 'prompt' | 'merged'
 
 /** Your own phone link. The bot is the instance's (an admin set it); the link
  *  to a phone is yours, and so are the PIN and the choice of events. */
@@ -284,6 +286,9 @@ export interface Repo {
    * changes goes back to the implementer, without a person, a capped number
    * of times per card. */
   auto_loop: boolean
+  /** The merge gate may land a low-risk, fully ready pull here by itself,
+   * once the instance gate is live too. Both are required. */
+  auto_merge: boolean
   /** Listed under Community Tools. Owner-set, never while private. */
   published: boolean; topics: string[]
   /** Owner-only: absent for anyone else, since it can name local paths. */
@@ -372,6 +377,85 @@ export interface Pull extends Issue {
 }
 
 export type MergeMethod = 'merge' | 'squash' | 'rebase'
+
+/** One check gatekeep ran, bound to the commit it judged. `output` is the
+ *  owner's alone and comes back empty for anyone else. */
+export interface Check {
+  id: number; kind: string; name: string; batch: string
+  head_sha: string; base_sha: string
+  status: 'queued' | 'running' | 'passed' | 'failed' | 'timeout' | 'error'
+  exit_code: number | null; run_id: number | null; pull_id: number | null
+  output: string
+  created_at: string; started_at: string | null; finished_at: string | null
+}
+
+/** What a pull's tip has been checked with, read off the refs as they are
+ *  now. 'stale' is a branch or base that moved past the last check; 'none'
+ *  is never checked. Neither counts as passed. */
+export interface CheckState {
+  status: 'passed' | 'failed' | 'timeout' | 'error' | 'running' | 'queued' | 'stale' | 'none'
+  head_sha: string; base_sha: string; stale_base: boolean
+  checks: Check[]
+  checked_at: string | null; run_id: number | null
+  /** The endpoint check's own verdict on this tip: passed, failed or none. */
+  endpoints: 'passed' | 'failed' | 'none'
+}
+
+/** How much a change could break, decided once per (pull, head) from the
+ *  paths it touches under the base branch's policy. Not readiness. */
+export interface RiskDecision {
+  id: number; level: 'low' | 'medium' | 'high' | 'unclassified'
+  head_sha: string; base_sha: string; policy_version: string
+  reasons: string[]; created_at: string
+}
+
+/** One finding a review wrote in its fixed shape. */
+export interface Finding {
+  id: number; run_id: number; lens: string; severity: 'block' | 'note'
+  path: string; line: number | null; text: string; head_sha: string; created_at: string
+}
+
+/** Whether the evidence is in and green, each boolean false for a reason a
+ *  person can read. Risk is deliberately not in here. */
+export interface Readiness {
+  head_sha: string; base_sha: string
+  check_passed: boolean; no_blocking_findings: boolean
+  up_to_date: boolean; mergeable: boolean; approved: boolean
+  ready: boolean; reasons: string[]; findings: Finding[]
+}
+
+/** The merge gate's answer for a pull at one (head, base): merge, hold or
+ *  human, with reasons, under the mode it was decided in. */
+export interface GateDecision {
+  id: number; decision: 'merge' | 'hold' | 'human'; mode: 'dry_run' | 'live'
+  head_sha: string; base_sha: string; risk_level: string; policy_version: string
+  readiness: Record<string, boolean>; reasons: string[]
+  merge_sha: string; created_at: string; pull_id: number; repo_id: number
+  /* Only in the Server listing. */
+  pull_number?: number; pull_title?: string; repo?: string
+}
+
+export interface MergeGateState {
+  mode: 'dry_run' | 'live'
+  max_per_sweep: number
+  decisions: GateDecision[]
+}
+
+/** A run's bundle: what it left, what checked it, what it cost, and what the
+ *  plan said should prove it. Rows and refs, never the agent's impression. */
+export interface Evidence {
+  run_id: number; status: string; stage: Stage; summary: string
+  branch: string; commit_sha: string; head_sha: string; base_sha: string
+  verify_status: VerifyStatus; verify_exit_code: number | null
+  cost_usd: number | null; num_turns: number | null; duration_ms: number | null
+  check: { status: CheckState['status']; checks: Check[]; endpoints: CheckState['endpoints'] }
+  diff: { files: { path: string; additions: number; deletions: number; binary: boolean }[]
+          stats: DiffStats } | null
+  card: { number: number; title: string; auto_runs: number; passes: number
+          spent_usd: number; runs: number; budget_usd: number } | null
+  plan_checks: string[]; plan_done_when: string[]
+  pull_number: number | null
+}
 
 /** What merging would meet, computed by git on every read of an open pull. */
 export interface MergeStatus {
@@ -730,9 +814,13 @@ export interface DeployServerState {
 /* ---------- kanban ---------- */
 
 /** What a card can be sent to. Spec and implement are a person's choice;
- *  review is the one hop gatekeep makes on its own. '' is a run with no stage. */
-export type Stage = '' | 'spec' | 'implement' | 'review'
-export const STAGES: Exclude<Stage, ''>[] = ['spec', 'implement', 'review']
+ *  review is the hop gatekeep makes on its own after an implement, and
+ *  endpoints the one after a review approves on a repository with a start
+ *  command. '' is a run with no stage. */
+export type Stage = '' | 'spec' | 'implement' | 'review' | 'endpoints'
+export const STAGES: Exclude<Stage, ''>[] = ['spec', 'implement', 'review', 'endpoints']
+/** The stages a person may press; endpoints is gatekeep's alone. */
+export const SENDABLE: Exclude<Stage, ''>[] = ['spec', 'implement', 'review']
 
 /** How big the newest plan said a card's build is. Written by gatekeep when a
  *  spec lands; small and large pick the board's sized builders. */
@@ -748,6 +836,8 @@ export interface Board {
   /** The builders a plan's size picks instead of implement; null falls back. */
   implement_small_agent_id: number | null
   implement_large_agent_id: number | null
+  /** Boots the head and calls its routes after a review approves; null skips it. */
+  endpoints_agent_id: number | null
 }
 
 export type ColumnRole = 'backlog' | 'ready' | 'doing' | 'review' | 'done' | 'plain'
@@ -767,6 +857,8 @@ export interface Card {
   size: Size
   /** Why the newest plan was not built on its own: '' | questions | done-when. */
   plan_gap?: string
+  /** What this card's runs may cost together; 0 is no cap. A person's to set. */
+  budget_usd?: number
   author: Author; created_at: string; updated_at: string
   agent_name: string | null
   run_status: string | null

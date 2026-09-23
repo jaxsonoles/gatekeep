@@ -5,10 +5,10 @@ from __future__ import annotations
 
 import sqlite3
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
-from .. import deploy, worker
+from .. import deploy, mergegate, worker
 from ..auth import Actor, require_admin
 from ..db import get_db
 from ..pin import require_pin
@@ -24,6 +24,10 @@ class DeployBody(BaseModel):
     enabled: bool
 
 
+class MergeGateBody(BaseModel):
+    mode: str
+
+
 @router.get("/worker")
 def worker_state(actor: Actor = Depends(require_admin),
                  conn: sqlite3.Connection = Depends(get_db, scope="function")):
@@ -36,6 +40,27 @@ def set_worker(body: WorkerBody, admin: Actor = Depends(require_admin),
                conn: sqlite3.Connection = Depends(get_db, scope="function")):
     worker.set_enabled(conn, actor, body.enabled)
     return worker.state(conn)
+
+
+@router.get("/merge-gate")
+def merge_gate_state(actor: Actor = Depends(require_admin),
+                     conn: sqlite3.Connection = Depends(get_db, scope="function")):
+    """The gate's mode and its newest decisions across every repository."""
+    return mergegate.server_state(conn)
+
+
+@router.put("/merge-gate")
+def set_merge_gate(body: MergeGateBody, admin: Actor = Depends(require_admin),
+                   actor: Actor = Depends(require_pin),
+                   conn: sqlite3.Connection = Depends(get_db, scope="function")):
+    """Dry run or live. Admin plus PIN, like the worker switch: live is the
+    one setting that lets gatekeep move a default branch by itself, and it
+    still needs each repository's own auto merge on (rule 33)."""
+    try:
+        mergegate.set_mode(conn, actor, body.mode)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return mergegate.server_state(conn)
 
 
 @router.get("/deploy")

@@ -1,6 +1,6 @@
 import { FormEvent, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { api, DeployServerState, ServerNotify, WorkerState } from '../lib/api'
+import { api, DeployServerState, MergeGateState, ServerNotify, WorkerState } from '../lib/api'
 import { usePinGate } from '../lib/pin'
 import { useAsync } from '../lib/useAsync'
 import { useSession } from '../lib/session'
@@ -69,6 +69,11 @@ function WorkerPanel() {
             </p>
             <div className="row tiny faint wrap" style={{ gap: 12, marginBottom: 12 }}>
               <span>{data.queued} queued</span>
+              {data.queued_checks != null && data.queued_checks > 0 && (
+                <span title="Checks a push queued for open pull requests, run with no agent">
+                  {data.queued_checks} check{data.queued_checks === 1 ? '' : 's'} queued
+                </span>
+              )}
               <span>
                 {(data.running_run_ids ?? (data.running_run_id ? [data.running_run_id] : [])).length
                   ? <>running {(data.running_run_ids ?? [data.running_run_id!]).map((id, i) => (
@@ -179,6 +184,94 @@ function DeployPanel() {
   )
 }
 
+/** The merge gate: its mode, and the newest decisions across every
+ *  repository, so what the gate would do is readable before it does it. */
+function MergeGatePanel() {
+  const { withPin } = usePinGate()
+  const state = useAsync(() => api.get<MergeGateState>('/api/server/merge-gate'), [])
+  const [error, setError] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const data = state.data
+
+  useEffect(() => {
+    const t = setInterval(() => {
+      api.get<MergeGateState>('/api/server/merge-gate').then(state.setData).catch(() => {})
+    }, 15000)
+    return () => clearInterval(t)
+  }, [state.setData])
+
+  async function flip() {
+    if (!data) return
+    const live = data.mode !== 'live'
+    setBusy(true); setError(null)
+    try {
+      const next = await withPin(
+        live ? 'Turn the merge gate live. On repositories with Auto merge on, a low-risk pull request whose every readiness check is true merges by itself and deploys if the repository is deployed.'
+             : 'Put the merge gate back in dry run. It keeps deciding and writing its answers down, and merges nothing.',
+        (pin) => api.put<MergeGateState>('/api/server/merge-gate', { mode: live ? 'live' : 'dry_run' }, { pin }))
+      if (next) state.setData(next)
+    } catch (e: any) {
+      setError(e.message ?? String(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="panel">
+      <div className="panel-head">
+        <Icon name="merge" /> <b>Merge gate</b>
+        <span className="grow" />
+        {data && (data.mode === 'live'
+          ? <span className="badge green"><span className="dot-ind" /> Live</span>
+          : <span className="badge plain">Dry run</span>)}
+      </div>
+      <div className="panel-body">
+        {error && <Alert>{error}</Alert>}
+        {state.error && <Alert>{state.error}</Alert>}
+        {!data ? <Loading label="Reading the gate" /> : (
+          <>
+            <p style={{ margin: '0 0 12px' }}>
+              {data.mode === 'live'
+                ? `Low-risk pull requests whose every readiness check is true merge by themselves on repositories with Auto merge on, at most ${data.max_per_sweep} per sweep, each under a numbered decision, and the phone hears each one.`
+                : 'The gate decides on every open pull request and writes its answer down, and merges nothing. Each pull request page shows what it would have done.'}
+            </p>
+            <div className="row" style={{ marginBottom: 12 }}>
+              <button className={`btn ${data.mode === 'live' ? 'danger' : 'primary'}`} disabled={busy} onClick={() => void flip()}>
+                {busy ? <Spinner /> : data.mode === 'live' ? 'Back to dry run' : 'Turn the gate live'}
+              </button>
+              <span className="hint" style={{ margin: 0 }}>Asks for your PIN.</span>
+            </div>
+            {data.decisions.length === 0
+              ? <span className="tiny faint">No decisions yet.</span>
+              : (
+                <div className="itemlist">
+                  {data.decisions.map((d) => (
+                    <div className="itemrow" key={d.id} style={{ padding: '6px 0' }}>
+                      <span className={`badge ${d.decision === 'merge' ? 'green' : d.decision === 'human' ? 'amber' : 'plain'}`}>
+                        {d.decision}
+                      </span>
+                      <div className="grow" style={{ minWidth: 0 }}>
+                        <Link className="title truncate" to={`/${d.repo}/pulls/${d.pull_number}`}
+                          style={{ display: 'block', fontSize: 13 }}>
+                          {d.repo} #{d.pull_number} {d.pull_title}
+                        </Link>
+                        <div className="meta">
+                          risk {d.risk_level} · {d.mode === 'dry_run' ? 'dry run' : 'live'} · #{d.id} · {timeAgo(d.created_at)}
+                          {d.reasons.length > 0 && <> · {d.reasons[0]}</>}
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+          </>
+        )}
+      </div>
+    </div>
+  )
+}
+
 /** Instance settings an admin sets in the app: the worker switch, the one bot
  *  every account's phone links to, and the address messages link back to. The
  *  bot token is written here and never read back. */
@@ -232,6 +325,7 @@ export function ServerPage() {
 
       <WorkerPanel />
       <DeployPanel />
+      <MergeGatePanel />
       <div style={{ height: 16 }} />
 
       {error && <Alert>{error}</Alert>}

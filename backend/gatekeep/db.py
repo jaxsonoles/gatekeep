@@ -65,6 +65,10 @@ CREATE TABLE IF NOT EXISTS repos (
     -- (cards.auto_runs). Off, every non-success waits in Backlog for a
     -- person. Human-only to set, the same rail as the three flags above.
     auto_loop      INTEGER NOT NULL DEFAULT 0,
+    -- Whether the merge gate may land a low-risk, fully ready pull here by
+    -- itself, when the instance gate is live too. Both are required. Same
+    -- rail as the flags above: human-only, never by an agent or a role.
+    auto_merge     INTEGER NOT NULL DEFAULT 0,
     -- How this repo checks itself. Empty means no gate: a run lands in review on
     -- the agent's word alone. Human-only to set — it is arbitrary host execution.
     verify_cmd     TEXT NOT NULL DEFAULT '',
@@ -371,6 +375,9 @@ CREATE TABLE IF NOT EXISTS boards (
     -- falls back to it; medium always uses it.
     implement_small_agent_id INTEGER REFERENCES agents(id) ON DELETE SET NULL,
     implement_large_agent_id INTEGER REFERENCES agents(id) ON DELETE SET NULL,
+    -- The last hop before a pull opens, on a repository with a start command:
+    -- boots the head and calls its routes. Empty skips it.
+    endpoints_agent_id INTEGER REFERENCES agents(id) ON DELETE SET NULL,
     UNIQUE (repo_id, name)
 );
 
@@ -415,6 +422,10 @@ CREATE TABLE IF NOT EXISTS cards (
     -- Why the newest plan was not built on its own: '' | questions | done-when.
     -- Written by gatekeep when a spec lands; a person's Build ignores it.
     plan_gap    TEXT NOT NULL DEFAULT '',
+    -- What this card's runs may cost together, 0 = no cap. The repository's
+    -- monthly budget bounds the month; this bounds one card that will not
+    -- converge. Human-only to set, like every budget.
+    budget_usd  REAL NOT NULL DEFAULT 0,
     created_at  TEXT NOT NULL,
     updated_at  TEXT NOT NULL,
     -- Another card on the same board this one waits for. Dispatch is refused
@@ -422,6 +433,100 @@ CREATE TABLE IF NOT EXISTS cards (
     blocked_by  INTEGER REFERENCES cards(id) ON DELETE SET NULL,
     UNIQUE (board_id, number)
 );
+
+-- ---- checks ----------------------------------------------------------------
+-- One row per check gatekeep ran, bound to the commit it judged. "The check
+-- passed on this head" is a query here, never prose copied into a pull body
+-- that goes stale the moment anyone pushes. `batch` groups the checks one
+-- worktree ran together (a run's, or a queued job's); readiness reads the
+-- newest batch on a head and asks whether every row in it passed.
+CREATE TABLE IF NOT EXISTS checks (
+    id          INTEGER PRIMARY KEY,
+    repo_id     INTEGER NOT NULL REFERENCES repos(id) ON DELETE CASCADE,
+    pull_id     INTEGER REFERENCES pulls(id) ON DELETE SET NULL,
+    run_id      INTEGER REFERENCES agent_runs(id) ON DELETE SET NULL,
+    -- verify: the repository's own command. check: a named check from the
+    -- checks file. boot: an app's boot check. endpoints: the endpoint agent.
+    kind        TEXT NOT NULL DEFAULT 'verify',
+    name        TEXT NOT NULL DEFAULT 'verify',
+    batch       TEXT NOT NULL DEFAULT '',
+    head_sha    TEXT NOT NULL DEFAULT '',
+    base_sha    TEXT NOT NULL DEFAULT '',
+    -- queued | running | passed | failed | timeout | error
+    status      TEXT NOT NULL DEFAULT 'queued',
+    exit_code   INTEGER,
+    -- What a queued check runs, copied from the base branch's checks file or
+    -- the saved verify command when it was queued. Never on the way out.
+    command     TEXT NOT NULL DEFAULT '',
+    timeout     INTEGER NOT NULL DEFAULT 0,
+    -- What the command printed, head and tail, capped. Owner-only on the way
+    -- out, like the command that produced it.
+    output      TEXT NOT NULL DEFAULT '',
+    created_at  TEXT NOT NULL,
+    started_at  TEXT,
+    finished_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_checks_head ON checks(repo_id, head_sha, id DESC);
+CREATE INDEX IF NOT EXISTS idx_checks_run  ON checks(run_id);
+
+-- What a change could break, decided once per (pull, head) from the paths it
+-- touches under the base branch's policy (risk.py). Looked up by that pair; a
+-- new commit has no row and reads as unclassified. Not readiness.
+CREATE TABLE IF NOT EXISTS risk_decisions (
+    id             INTEGER PRIMARY KEY,
+    repo_id        INTEGER NOT NULL REFERENCES repos(id) ON DELETE CASCADE,
+    pull_id        INTEGER NOT NULL REFERENCES pulls(id) ON DELETE CASCADE,
+    head_sha       TEXT NOT NULL,
+    base_sha       TEXT NOT NULL DEFAULT '',
+    -- low | medium | high | unclassified
+    level          TEXT NOT NULL,
+    -- The blob SHA of the policy file on the base, or 'builtin-1'.
+    policy_version TEXT NOT NULL DEFAULT '',
+    reasons        TEXT NOT NULL DEFAULT '[]',      -- JSON list of sentences
+    created_at     TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_risk_pull ON risk_decisions(pull_id, head_sha, id DESC);
+
+-- One row per finding a review wrote in its fixed shape
+-- (`- [lens] severity path:line text`), keyed on the review run and the head
+-- it judged. A 'block' on the current head is an unresolved finding for
+-- readiness until a later review of a newer head does not repeat it.
+CREATE TABLE IF NOT EXISTS review_findings (
+    id         INTEGER PRIMARY KEY,
+    run_id     INTEGER NOT NULL REFERENCES agent_runs(id) ON DELETE CASCADE,
+    repo_id    INTEGER NOT NULL REFERENCES repos(id) ON DELETE CASCADE,
+    card_id    INTEGER REFERENCES cards(id) ON DELETE SET NULL,
+    head_sha   TEXT NOT NULL DEFAULT '',
+    lens       TEXT NOT NULL,                       -- pipeline.LENSES
+    severity   TEXT NOT NULL,                       -- block | note
+    path       TEXT NOT NULL DEFAULT '',
+    line       INTEGER,
+    text       TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_findings_head ON review_findings(repo_id, head_sha, id);
+
+-- The merge gate's answer (mergegate.py), one row per evaluation that
+-- changed anything, including dry runs. With the audit row a merge writes,
+-- this is the trail: what was decided, on which head and base, under which
+-- mode and policy, from which readiness. merge_sha is set only by a live
+-- merge the gate made.
+CREATE TABLE IF NOT EXISTS merge_decisions (
+    id             INTEGER PRIMARY KEY,
+    repo_id        INTEGER NOT NULL REFERENCES repos(id) ON DELETE CASCADE,
+    pull_id        INTEGER NOT NULL REFERENCES pulls(id) ON DELETE CASCADE,
+    head_sha       TEXT NOT NULL,
+    base_sha       TEXT NOT NULL,
+    mode           TEXT NOT NULL,                  -- dry_run | live
+    risk_level     TEXT NOT NULL,
+    policy_version TEXT NOT NULL DEFAULT '',
+    readiness      TEXT NOT NULL DEFAULT '{}',     -- JSON of the five booleans
+    decision       TEXT NOT NULL,                  -- merge | hold | human
+    reasons        TEXT NOT NULL DEFAULT '[]',
+    merge_sha      TEXT NOT NULL DEFAULT '',
+    created_at     TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_merge_decisions_pull ON merge_decisions(pull_id, id DESC);
 
 -- ---- preview ---------------------------------------------------------------
 -- One running checkout of a ref, started by a person so they can look at the
@@ -588,7 +693,7 @@ CREATE TABLE IF NOT EXISTS server_settings (
 CREATE TABLE IF NOT EXISTS user_notify (
     user_id          INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
     -- Comma-joined subset of notify.EVENTS this account wants to hear about.
-    events           TEXT NOT NULL DEFAULT 'approval,review,failed',
+    events           TEXT NOT NULL DEFAULT 'approval,review,failed,merged',
     telegram_chat_id INTEGER,
     -- Who may press a button: the Telegram account that pressed Start, and no
     -- other. Checked on every callback, not just at link time.
@@ -883,6 +988,11 @@ MIGRATIONS: tuple[tuple[str, str, str], ...] = (
     ("agent_roles", "no_session_persistence", "INTEGER NOT NULL DEFAULT 0"),
     ("agents", "options", "TEXT NOT NULL DEFAULT ''"),
     ("repos", "is_app", "INTEGER NOT NULL DEFAULT 0"),
+    ("cards", "budget_usd", "REAL NOT NULL DEFAULT 0"),
+    ("checks", "command", "TEXT NOT NULL DEFAULT ''"),
+    ("checks", "timeout", "INTEGER NOT NULL DEFAULT 0"),
+    ("boards", "endpoints_agent_id", "INTEGER REFERENCES agents(id) ON DELETE SET NULL"),
+    ("repos", "auto_merge", "INTEGER NOT NULL DEFAULT 0"),
 )
 
 # Indexes over migrated columns. They cannot live in SCHEMA, which runs before
