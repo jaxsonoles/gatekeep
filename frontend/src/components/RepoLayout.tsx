@@ -1,5 +1,5 @@
-import { NavLink, Outlet, useLocation, useNavigate, useOutletContext, useParams, useSearchParams } from 'react-router-dom'
-import { Fragment, useEffect, useState } from 'react'
+import { Link, NavLink, Outlet, useLocation, useNavigate, useOutletContext, useParams, useSearchParams } from 'react-router-dom'
+import { Fragment, useCallback, useEffect, useState } from 'react'
 import { api, Repo } from '../lib/api'
 import { useAsync } from '../lib/useAsync'
 import { bytes } from '../lib/format'
@@ -7,7 +7,7 @@ import { useSession } from '../lib/session'
 import { TopBar } from './Layout'
 import { DeploySwitch } from './DeploySwitch'
 
-import { Alert, Icon, Loading, Spinner } from './ui'
+import { Alert, Icon, Loading, Sheet, Spinner } from './ui'
 
 export interface RepoContext {
   repo: Repo
@@ -30,6 +30,9 @@ interface Tab {
   to: string
   count?: number
   divider?: boolean
+  end?: boolean
+  /** Only in the phone's picker: the desktop row reaches it from the head. */
+  picker?: boolean
 }
 
 export function RepoLayout() {
@@ -38,6 +41,8 @@ export function RepoLayout() {
   const [params, setParams] = useSearchParams()
   const location = useLocation()
   const navigate = useNavigate()
+  const [picking, setPicking] = useState(false)
+  const closePicker = useCallback(() => setPicking(false), [])
   // What creating the repository could not do, said once: the New page hands
   // it over in the navigation state, and it is cleared so a refresh is quiet.
   const [note, setNote] = useState<string | null>(
@@ -89,6 +94,13 @@ export function RepoLayout() {
   // Branches is not among them: it is reached from the count in the head, which
   // is what lets the whole row fit the grid.
   const tabs: Tab[] = [
+    { slug: 'code', icon: 'code', label: 'Code', to: base, end: true },
+    { slug: 'commits', icon: 'history', label: 'Commits', to: withRef(`${base}/commits`) },
+    { slug: 'branches', icon: 'branch', label: 'Branches', to: `${base}/branches`,
+      count: data.branches?.length ?? 0, picker: true },
+    { slug: 'issues', icon: 'issue-open', label: 'Issues', to: `${base}/issues`, count: data.open_issues },
+    { slug: 'pulls', icon: 'pull', label: 'Pull requests', to: `${base}/pulls`, count: data.open_pulls },
+    { slug: 'board', icon: 'board', label: 'Board', to: `${base}/board`, count: data.card_count ?? 0 },
     ...(mine && data.is_app
       ? [{ slug: 'app', icon: 'globe', label: 'App', to: `${base}/app` }]
       : []),
@@ -111,6 +123,12 @@ export function RepoLayout() {
         ]
       : []),
   ]
+  // The section the picker names. A commit, a file or a branch that matches
+  // no tab is still the repository's code.
+  const rest = location.pathname.slice(base.length).split('/')[1] ?? ''
+  const current = tabs.find((t) => t.slug === rest)
+    ?? (rest === 'commit' ? tabs.find((t) => t.slug === 'commits') : undefined)
+    ?? tabs[0]
 
   return (
     <div className="shell">
@@ -170,30 +188,36 @@ export function RepoLayout() {
         </div>
 
         <nav className="rail">
-          <NavLink to={base} end><Icon name="code" /> Code</NavLink>
-          <NavLink to={withRef(`${base}/commits`)}><Icon name="history" /> Commits</NavLink>
-          <NavLink to={`${base}/issues`}>
-            <Icon name="issue-open" /> Issues
-            <span className="count">{data.open_issues}</span>
-          </NavLink>
-          <NavLink to={`${base}/pulls`}>
-            <Icon name="pull" /> Pull requests
-            <span className="count">{data.open_pulls}</span>
-          </NavLink>
-          <NavLink to={`${base}/board`}>
-            <Icon name="board" /> Board
-            <span className="count">{data.card_count ?? 0}</span>
-          </NavLink>
-          {tabs.map((tab) => (
+          {tabs.filter((t) => !t.picker).map((tab) => (
             <Fragment key={tab.slug}>
               {tab.divider && <span className="rail-divider" />}
-              <NavLink to={tab.to}>
+              <NavLink to={tab.to} end={tab.end}>
                 <Icon name={tab.icon} /> {tab.label}
                 {tab.count !== undefined && <span className="count">{tab.count}</span>}
               </NavLink>
             </Fragment>
           ))}
         </nav>
+
+        <button className="repo-picker" onClick={() => setPicking(true)}
+          aria-haspopup="dialog" aria-expanded={picking}>
+          <Icon name={current.icon} size={18} />
+          <span className="grow">{current.label}</span>
+          {current.count !== undefined && <span className="count">{current.count}</span>}
+          <Icon name="caret" />
+        </button>
+        <Sheet open={picking} onClose={closePicker} title={data.name}>
+          <div className="sheet-grid">
+            {tabs.map((tab) => (
+              <Link key={tab.slug} to={tab.to}
+                className={`sheet-tile${tab === current ? ' active' : ''}`}>
+                <Icon name={tab.icon} size={20} />
+                <span>{tab.label}</span>
+                {tab.count !== undefined && <span className="count">{tab.count}</span>}
+              </Link>
+            ))}
+          </div>
+        </Sheet>
       </div>
 
       <div className="repo-layout">

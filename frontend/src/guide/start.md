@@ -22,6 +22,12 @@ The round initials button at the top right opens your menu. **Your account** hol
 
 The lamp in the top bar, **worker on** or **worker off**, tells you whether dispatched work executes right now or queues. A fresh install ships with it off.
 
+### On a phone
+
+The sections move to a bar along the bottom of the screen: **Repos**, **Runs**, **Agents** and **Automate**. **More** opens a panel with the rest of the sections, a repository search, the worker lamp, your account, the theme and **Sign out**.
+
+Inside a repository, the row of tabs becomes one button under the repository's name. It shows the tab you are on. Press it to see every tab at once, with **Branches** among them, and press one to go there.
+
 ### What you need before the first run
 
 1. An account on the server that can sign in to gatekeep.
