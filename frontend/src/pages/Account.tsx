@@ -6,6 +6,7 @@ import { safeNext } from '../lib/next'
 import { Alert, Avatar, Icon, Spinner } from '../components/ui'
 import { ClaudeConnect } from '../components/ClaudeConnect'
 import { PhoneNotify } from '../components/PhoneNotify'
+import { Connectors } from '../components/Connectors'
 
 /** The PIN's standing, and the way to the page that manages it. The page is
  *  its own route because an action that finds no PIN sends you there and back. */
@@ -133,6 +134,8 @@ export function AccountPage() {
       <ClaudeConnect />
       <div style={{ height: 16 }} />
       <PhoneNotify />
+      <div style={{ height: 16 }} />
+      <Connectors />
     </div>
   )
 }

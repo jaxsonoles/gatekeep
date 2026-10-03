@@ -8,6 +8,7 @@ from pathlib import Path
 
 from gatekeep import config
 from gatekeep.auth import ALL_SCOPES
+from gatekeep.connectors import KIND_LABELS as CONNECTOR_KINDS
 from gatekeep.pipeline import STAGES
 from gatekeep.routers.boards import ROLES as COLUMN_ROLES
 
@@ -64,6 +65,12 @@ def test_every_shipped_role_is_explained():
         # word boundary after it.
         assert re.search(rf"(?<!\w){re.escape(name)}(?!\w)", text), \
             f"shipped role {name} is not in the Guide"
+
+
+def test_every_connector_kind_is_explained():
+    text = _text()
+    for kind, label in CONNECTOR_KINDS.items():
+        assert f"**{label}**" in text, f"connector kind {kind} ({label}) is not in the Guide"
 
 
 def test_old_name_stays_out():

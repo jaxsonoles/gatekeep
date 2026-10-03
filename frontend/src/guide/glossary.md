@@ -43,4 +43,5 @@
 | **Internal** | A repository that is not private. Readable by every account on this gatekeep, and by nobody without one. |
 | **Published** | An internal repository, role or agent its owner listed in Community. |
 | **Server account** | Your login on the machine gatekeep runs on. It is your gatekeep account, and your runs run as it. |
+| **Connector** | A credential you lend gatekeep: a mailbox, a URL with a token, or one of your repositories. Sealed on the server, read only at the moment gatekeep makes a call for you. |
 | **Server agent** | The page that reads out your account's Claude Code: plan usage, sessions, connectors, settings. |

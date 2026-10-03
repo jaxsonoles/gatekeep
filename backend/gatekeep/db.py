@@ -619,6 +619,39 @@ CREATE TABLE IF NOT EXISTS app_env (
     PRIMARY KEY (repo_id, name)
 );
 
+-- ---- connectors -----------------------------------------------------------
+-- A person's credential for something outside gatekeep: a mailbox, a URL
+-- with a token, one of their own repositories. `config` holds nothing
+-- secret; `secret` is sealed by vault.py under the server key, and its one
+-- reader is connectors.secret_of, at the moment gatekeep makes the call.
+-- Never handed to a run, an app or the phone (rule 34).
+CREATE TABLE IF NOT EXISTS connectors (
+    id            INTEGER PRIMARY KEY,
+    owner_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    kind          TEXT NOT NULL,
+    name          TEXT NOT NULL,
+    config        TEXT NOT NULL DEFAULT '{}',
+    secret        BLOB,
+    tools         TEXT NOT NULL DEFAULT '[]',
+    allowed_tools TEXT NOT NULL DEFAULT '[]',
+    last_error    TEXT NOT NULL DEFAULT '',
+    tested_at     TEXT,
+    created_at    TEXT NOT NULL,
+    updated_at    TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_connectors_owner ON connectors(owner_id);
+
+-- One Microsoft device-code sign-in in flight per connector. The device code
+-- is sealed like a secret: with the client id it polls for the token.
+CREATE TABLE IF NOT EXISTS connector_oauth (
+    connector_id INTEGER PRIMARY KEY REFERENCES connectors(id) ON DELETE CASCADE,
+    device_code  BLOB NOT NULL,
+    interval_s   INTEGER NOT NULL DEFAULT 5,
+    expires_at   TEXT NOT NULL,
+    polled_at    TEXT,
+    created_at   TEXT NOT NULL
+);
+
 -- ---- conversations ---------------------------------------------------------
 -- Asking about a repository rather than handing it work. A run is one shot with
 -- a branch to show for it; a conversation is a back-and-forth that produces
@@ -1058,7 +1091,12 @@ def adopt_legacy_db() -> bool:
 
 
 def init_db() -> None:
+    from . import vault
+
     config.ensure_dirs()
+    # The connector key exists before the first row could need it, and a key
+    # another account can read stops the boot rather than the first connector.
+    vault.load_key()
     if adopt_legacy_db():
         log.info("adopted %s as %s", LEGACY_DB_NAME, config.DB_PATH.name)
     with cursor() as conn:
