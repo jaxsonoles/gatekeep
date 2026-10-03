@@ -1,4 +1,5 @@
 import { ReactNode, useEffect, useId, useRef, useState } from 'react'
+import { useLocation } from 'react-router-dom'
 import { initials } from '../lib/format'
 
 export function Avatar({ name, size = 'md', agent = false }:
@@ -199,6 +200,54 @@ export function Dropdown({ trigger, align = 'left', scroll = false, width, child
   )
 }
 
+/** A menu that rises from the bottom of a phone screen: where a dropdown would
+ *  hang off a control too small to aim at, and a sideways strip would hide
+ *  most of its entries off the edge. It closes on the backdrop, on Escape, and
+ *  whenever the route changes, so a link inside it needs no handler. */
+export function Sheet({ open, onClose, title, children }: {
+  open: boolean
+  onClose: () => void
+  title?: ReactNode
+  children: ReactNode
+}) {
+  const location = useLocation()
+  const shown = useRef(location.key)
+  useEffect(() => {
+    if (open && shown.current !== location.key) onClose()
+    shown.current = location.key
+  }, [location.key, open, onClose])
+
+  useEffect(() => {
+    if (!open) return
+    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose() }
+    document.addEventListener('keydown', esc)
+    // The page under a sheet must not scroll with the finger that is
+    // scrolling the sheet.
+    const prev = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    return () => {
+      document.removeEventListener('keydown', esc)
+      document.body.style.overflow = prev
+    }
+  }, [open, onClose])
+
+  if (!open) return null
+  return (
+    <div className="sheet-backdrop" onClick={onClose}>
+      <div className="sheet" role="dialog" aria-modal="true" onClick={(e) => e.stopPropagation()}>
+        <div className="sheet-grip" aria-hidden="true" />
+        {title && (
+          <div className="sheet-head">
+            <b>{title}</b>
+            <button className="icon-btn" onClick={onClose} aria-label="Close"><Icon name="x" /></button>
+          </div>
+        )}
+        <div className="sheet-body">{children}</div>
+      </div>
+    </div>
+  )
+}
+
 /* Inline icon set — no icon dependency, and they inherit currentColor. */
 const PATHS: Record<string, ReactNode> = {
   dir: <path d="M1.5 3.5h4l1.5 2h7.5v8h-13z" />,
@@ -245,6 +294,8 @@ const PATHS: Record<string, ReactNode> = {
   monitor: <><rect x="1.8" y="3" width="12.4" height="8.5" rx="1.5" /><path d="M5.5 14h5M8 11.5V14" /></>,
   history: <><path d="M2.5 8a5.5 5.5 0 1 0 1.6-3.9" /><path d="M2.2 2.5v2.4h2.4M8 5v3.2l2.2 1.4" /></>,
   ask: <><path d="M2.5 3.5h11v8h-6l-3 2.5V11.5h-2z" /><path d="M6 7h4M6 9h2.5" /></>,
+  menu: <path d="M2.5 4h11M2.5 8h11M2.5 12h11" />,
+  grid: <><rect x="2" y="2" width="5" height="5" rx="1" /><rect x="9" y="2" width="5" height="5" rx="1" /><rect x="2" y="9" width="5" height="5" rx="1" /><rect x="9" y="9" width="5" height="5" rx="1" /></>,
   kebab: <><circle cx="8" cy="3" r="1.2" fill="currentColor" stroke="none" /><circle cx="8" cy="8" r="1.2" fill="currentColor" stroke="none" /><circle cx="8" cy="13" r="1.2" fill="currentColor" stroke="none" /></>,
 }
 
