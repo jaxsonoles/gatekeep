@@ -57,7 +57,7 @@ case "${1:-dev}" in
       echo "restarted the gatekeep service — migrations run on this boot"
     else
       echo "updated. gatekeep is not installed as a service; restart it yourself"
-      echo "(or install it: see 'Running as a service' in the README)"
+      echo "(or install it: see 'Running as a service' in docs/reference.md)"
     fi
     ;;
 

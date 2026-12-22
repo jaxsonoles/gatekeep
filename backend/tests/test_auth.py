@@ -509,7 +509,7 @@ class TestExposureGuard:
     def test_every_interface_is_not_loopback(self):
         """0.0.0.0 is the bind that quietly reaches the LAN and the tailnet, so
         it is precisely the one the guard has to catch."""
-        for host in ("0.0.0.0", "100.64.0.21", "192.168.1.10", "::", "homeserver"):
+        for host in ("0.0.0.0", "100.64.0.21", "192.168.1.10", "::", "devbox"):
             assert not config.host_is_loopback(host), host
 
     def test_guard_refuses_the_default_password_off_loopback(self, client, monkeypatch):
