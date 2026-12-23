@@ -18,6 +18,22 @@ It runs on your own machine or home server. There are no API keys and no
 cloud service: you sign in with your account on that server (or a gatekeep
 password), and runs use that account's own Claude Code login.
 
+## Screenshots
+
+The screenshots below show a local instance with made-up demo data.
+
+**The board.** Each card shows its stage, which agent has it, and how its last run went.
+
+![Board with cards in Backlog, Ready, In progress, Review and Done](docs/screenshots/board.png)
+
+**A pull request opened by an agent.** The readiness panel shows the checks, the review verdict and findings, and the risk level. You still press merge.
+
+![Pull request with readiness checks, review findings and the merge gate](docs/screenshots/pull-request.png)
+
+**An agent run.** It shows the agent's summary, the evidence gatekeep checked on its own, and the live run log.
+
+![Run detail with summary, files touched, evidence and the run log](docs/screenshots/agent-run.png)
+
 ## Features
 
 - **A real git forge.** Bare repositories on disk, clone and push over git
