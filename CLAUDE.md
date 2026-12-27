@@ -502,7 +502,7 @@ month's (`pipeline.check_card_budget`).
     `.gatekeep/risk.toml` read from the base branch (rule 31's reasoning),
     and a repository's file can add globs to `high` and `low` and set the
     size cap but never remove a default `high`; the defaults are the
-    brief's list and executables. What the classifier cannot see through,
+    built-in list and executables. What the classifier cannot see through,
     an empty diff, a binary, a policy that could not be read, is
     `unclassified`, never `low`. A decision is a `risk_decisions` row keyed
     on `(pull_id, head_sha)`; a new commit has no row, and nothing
@@ -680,7 +680,9 @@ and kills your own session. `./dev.sh stop` finds the process by port.
   Never merge one yourself.
 - `data/` is gitignored and holds real repos and the database. Never commit it,
   never delete it to "reset" without asking.
+
 ## Skill routing
+
 When the user's request matches an available skill, invoke it via the Skill tool. When in doubt, invoke the skill.
 Key routing rules:
 - Product ideas/brainstorming → invoke /office-hours

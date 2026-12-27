@@ -73,15 +73,16 @@ To keep it running on a server rather than in a terminal, see
    It lands in Backlog on the board as a card. The planner does the same when
    you approve its first tasks. Everything the issue says reaches the agent
    fenced and labelled as data, not as instructions.
-2. **Send it.** On the issue's page, press **Write a spec** for anything
-   bigger than a one-liner, or **Implement** to go straight to code. The card
+2. **Send it.** On the issue's page, press **Plan** for anything
+   bigger than a one-liner, or **Build** to go straight to code. The card
    moves to Ready (queued) and then In progress when the worker claims it.
-3. **A spec comes back on the issue** as a comment, and the card returns to
-   Backlog. Read it, edit the issue if it is wrong, press Implement.
+3. **A plan comes back on the issue** as a comment, and gatekeep hands it to
+   the implement agent once. A plan with open questions or no Done-when list,
+   or a board with no implement agent, waits in Backlog for you to press Build.
 4. **An implement run is reviewed.** When it lands, gatekeep hands the branch to
    your review agent. The review is posted on the issue. An explicit approve
    opens a **pull request**; anything else sends the card back to Backlog with
-   the findings, which the next Implement run reads.
+   the findings, which the next Build reads.
 5. **Merge the pull request.** The card moves to Done and the issue closes.
 
 Anything that does not succeed — a failed run, a failed check, a denied run, a
@@ -100,8 +101,8 @@ optional model, its own avatar, and credentials that are *narrower than yours*.
 
 ### Roles
 
-A role is what an agent is *for*. gatekeep ships eight — `triage`, `research`,
-`spec`, `plan`, `implement`, `test`, `review`, `docs` — and you can edit any of
+A role is what an agent is *for*. gatekeep ships fourteen, among them `triage`, `research`,
+`spec`, `plan`, `implement`, `test`, `review` and `docs`, and you can edit any of
 them or write your own. A role carries three things:
 
 - **Instructions**, appended to the agent's system prompt. Always written by a
@@ -156,7 +157,8 @@ SHA-256 hash. Each token carries:
 | `issues:write` | open and comment on issues and PRs |
 | `board:write` | create, move, and edit cards |
 | `runs:write` | open runs, claim cards, post run events |
-| `pulls:write` | open, close and merge pull requests |
+| `pulls:write` | open pull requests |
+| `pulls:merge` | merge pull requests; no other scope implies it |
 
 A token can also be **pinned to a single repo**, in which case it is refused
 everywhere else.
@@ -217,11 +219,12 @@ each — **Pipeline**, top right of the board, owner-only.
 ```
 issue → spec* → implement → review → pull request → you
         ^^^^                ^^^^^^
-        optional            gatekeep's one hop on its own
+        optional            gatekeep hands on by itself, once per run
 ```
 
 - **spec** reads the code and posts a specification on the issue. It writes no
-  files and opens nothing. The card comes back to Backlog for you.
+  files and opens nothing. gatekeep then starts the build once, unless the plan
+  has open questions or no Done-when list; then the card waits in Backlog.
 - **implement** writes the change and its tests on the card's branch. When it
   lands — and the repo's verify command passed — gatekeep hands the branch to
   the review agent. With no review agent named, the pull request opens now.
@@ -237,9 +240,10 @@ has one branch, so it has one pull: a second pass updates it rather than
 opening another. Merging it moves the card to Done and closes the issue;
 closing it returns the card to Backlog.
 
-**What bounds it.** The review handoff is the only run gatekeep opens without a
-person pressing something, it happens once per implement run, and the reviewer
-cannot write. Nothing loops by default: a rejected review waits for you. The
+**What bounds it.** By default gatekeep opens a run without a person pressing
+something in these places only: the build after a plan, the review after a
+build, and the endpoint check after an approval where one is set up. Each
+happens once per run it follows, and the reviewer cannot write. Nothing loops by default: a rejected review waits for you. The
 owner can turn on **Loop until it lands** per repository, and then a failed
 implement or review runs again and a rejected review goes back to the
 implementer, capped at `GATEKEEP_LOOP_PASSES` (three) automatic passes per
@@ -934,8 +938,6 @@ a systemd unit, or a container.
 | `GATEKEEP_USER` / `GATEKEEP_PASSWORD` | `local` / `gatekeep` | first-boot account, password mode only |
 | `GATEKEEP_SESSION_TTL_DAYS` | `30` | session cookie lifetime |
 | `GATEKEEP_REQUIRE_LOGIN` | `1` | `0` allows anonymous reads of non-private repos (loopback only) |
-
-
 | `GATEKEEP_WORKER` | off | `1` executes runs *by default*; the switch under Server settings wins once an admin has flipped it |
 | `GATEKEEP_PIN_MAX_FAILURES` | `5` | wrong PIN guesses, web and phone together, before it locks (the old `GATEKEEP_NOTIFY_PIN_FAILURES` is still read) |
 | `GATEKEEP_WORKER_POLL` | `3` | seconds between queue checks |
@@ -960,7 +962,6 @@ a systemd unit, or a container.
 | `GATEKEEP_PREVIEW_SANDBOX` | `auto` | `always` sandboxes your own too; `off` disables cross-account previews |
 | `GATEKEEP_BWRAP` | `bwrap` | the bubblewrap binary |
 | `GATEKEEP_PREVIEW_SANDBOX_RO_BINDS` | — | extra `src:dst` read-only paths inside the sandbox, comma-separated |
-
 | `GATEKEEP_PREVIEW_BOOT` | `90` | seconds to wait for one to start listening |
 | `GATEKEEP_PREVIEW_IDLE` | `1800` | seconds of no traffic before it is stopped |
 | `GATEKEEP_PREVIEW_MAX_SECONDS` | `14400` | hard lifetime cap |

@@ -673,7 +673,7 @@ needs_bwrap = pytest.mark.skipif(not preview.sandbox_available(),
 
 # The system interpreter, not sys.executable: the test venv lives under $HOME,
 # which is exactly what the sandbox cannot see. A repo whose command names a
-# binary under the owner's home hits the same wall, and the README says so.
+# binary under the owner's home hits the same wall, and docs/reference.md says so.
 SERVE_SANDBOXED = "python3 -m http.server $PORT --bind 127.0.0.1"
 
 

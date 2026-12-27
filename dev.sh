@@ -22,7 +22,7 @@ stop_backend() {
 case "${1:-dev}" in
   setup)
     "$UV" venv --python 3.13 "$ROOT/backend/.venv"
-    (cd "$ROOT/backend" && "$UV" pip install -e .)
+    (cd "$ROOT/backend" && "$UV" pip install -e '.[dev]')
     (cd "$ROOT/frontend" && npm install)
     echo "ready — run ./dev.sh dev"
     ;;

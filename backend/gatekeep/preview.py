@@ -249,7 +249,7 @@ def preview_env(port: int, sandboxed: bool = False) -> dict[str, str]:
 # system's toolchains and exactly one writable directory — the worktree — and
 # nothing else: not the repo store, not this account's home, not another
 # preview. It shares the host's network namespace on purpose, because the proxy
-# reaches the app over loopback; the README says what that leaves open.
+# reaches the app over loopback; docs/reference.md says what that leaves open.
 
 _sandbox_cache: dict[str, bool] = {}
 
