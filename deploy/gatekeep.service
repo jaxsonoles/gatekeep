@@ -37,7 +37,7 @@ Environment=GATEKEEP_WORKER=0
 # Deploy to tailnet keeps a repository's default branch running and reachable
 # by every device on the tailnet. OFF here on purpose, like the worker: an
 # admin turns it on under Server settings (PIN), and that choice wins. It also
-# needs `sudo tailscale set --operator=<this user>` once — see the README.
+# needs `sudo tailscale set --operator=<this user>` once — see docs/reference.md.
 # Environment=GATEKEEP_DEPLOY=1
 
 # The CLI authenticates with your subscription. It needs HOME to find that
@@ -47,7 +47,7 @@ Environment=HOME=%h
 
 # You sign in with your account on this server, and runs use that account's own
 # Claude Code. This unit runs as you, so you need nothing more; for anyone else
-# see deploy/sudoers.gatekeep and "Server accounts" in the README.
+# see deploy/sudoers.gatekeep and "Server accounts" in docs/reference.md.
 Environment=GATEKEEP_AUTH=system
 # Environment=GATEKEEP_ALLOWED_GROUP=gatekeep
 

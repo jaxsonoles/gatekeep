@@ -38,7 +38,7 @@ git clone http://agent:<token>@127.0.0.1:8811/git/<owner>/<repo>.git
 
 When you dispatch a card yourself, the request may carry a `model` and a `max_budget_usd` for that one run. The budget can only be lowered below what the role allows, never raised, and a token sending either is refused: narrowing a run is a person's call.
 
-An external loop pulls its own work with `board:write` and `runs:write`: POST to the board's `claim` endpoint takes the top card off Ready and opens a run; POST events to `/api/runs/<id>/events` as it goes; POST its status when done. The README has the exact calls. `claim` returns an empty card when Ready is empty and never hands the same card to two callers.
+An external loop pulls its own work with `board:write` and `runs:write`: POST to the board's `claim` endpoint takes the top card off Ready and opens a run; POST events to `/api/runs/<id>/events` as it goes; POST its status when done. The exact calls are in `docs/reference.md` in the gatekeep source. `claim` returns an empty card when Ready is empty and never hands the same card to two callers.
 
 ### Three things no agent can do
 

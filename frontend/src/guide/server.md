@@ -32,4 +32,4 @@ Where a message's **Open in gatekeep** button points. Enter the address phones c
 
 ### Everything else
 
-Every other setting is an environment variable read when gatekeep starts: bind address and port, the data directory, run timeout and budget defaults, preview limits and lifetimes, chat limits, and the notification switch. The README's Configuration table lists them all with their defaults. gatekeep binds loopback only and refuses to start on any other address under server accounts, so reach it over Tailscale or an SSH tunnel.
+Every other setting is an environment variable read when gatekeep starts: bind address and port, the data directory, run timeout and budget defaults, preview limits and lifetimes, chat limits, and the notification switch. The Configuration table in `docs/reference.md` lists them all with their defaults. gatekeep binds loopback only and refuses to start on any other address under server accounts, so reach it over Tailscale or an SSH tunnel.
