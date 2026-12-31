@@ -100,14 +100,21 @@ def check(conn: sqlite3.Connection, actor: Actor, pin: str, via: str = "web") ->
     if r["locked"]:
         raise Locked()
     if verify_password(pin, r["pin_hash"]):
+        # Checking a guess is slow on purpose, so the lock may have come down
+        # while this one was being checked.
+        if row(conn, actor.user_id)["locked"]:
+            raise Locked()
         if r["failures"]:
             conn.execute("UPDATE user_pin SET failures=0, updated_at=? WHERE user_id=?",
                          (now(), actor.user_id))
         return
-    failures = r["failures"] + 1
+    # Counted in the UPDATE, not from the row read above: guesses sent at once
+    # would all have read the same count.
+    conn.execute(
+        "UPDATE user_pin SET failures=failures+1, locked=(failures+1 >= ?), updated_at=? "
+        "WHERE user_id=?", (config.PIN_MAX_FAILURES, now(), actor.user_id))
+    failures = row(conn, actor.user_id)["failures"]
     locked = failures >= config.PIN_MAX_FAILURES
-    conn.execute("UPDATE user_pin SET failures=?, locked=?, updated_at=? WHERE user_id=?",
-                 (failures, int(locked), now(), actor.user_id))
     if locked:
         from . import notify
         notify.retire_approvals(conn, actor.user_id)

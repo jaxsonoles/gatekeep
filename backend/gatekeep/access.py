@@ -84,6 +84,8 @@ def check_participate(repo: sqlite3.Row, actor: Actor) -> bool:
 
 def check_write(repo: sqlite3.Row, actor: Actor, scope: str = "repo:write") -> None:
     if actor.user_id != repo["owner_id"]:
+        if repo["is_private"]:       # a 403 would say it exists (rule 4)
+            raise HTTPException(status_code=404, detail="repository not found")
         raise HTTPException(status_code=403, detail="not your repository")
     if actor.kind == "agent":
         if not actor.may_touch_repo(repo["id"]):

@@ -142,6 +142,14 @@ def _own_column(conn: sqlite3.Connection, board_id: int, column_id: int) -> sqli
 # read
 # --------------------------------------------------------------------------- #
 
+def _own_issue(conn: sqlite3.Connection, repo_id: int, issue_id: int) -> None:
+    """A linked issue's text goes into the card's runs and their reports go
+    back onto it, so it has to be this repository's."""
+    if not conn.execute("SELECT 1 FROM issues WHERE id=? AND repo_id=?",
+                        (issue_id, repo_id)).fetchone():
+        raise HTTPException(status_code=400, detail="unknown issue")
+
+
 @router.get("")
 def get_board(owner: str, name: str, actor: Actor | None = Depends(optional_actor),
               conn: sqlite3.Connection = Depends(get_db, scope="function")):
@@ -198,6 +206,8 @@ def create_card(owner: str, name: str, body: CardBody,
                             (body.agent_id, repo["owner_id"])).fetchone()
         if not owns:
             raise HTTPException(status_code=400, detail="unknown agent")
+    if body.issue_id is not None:
+        _own_issue(conn, repo["id"], body.issue_id)
 
     card = insert_card(conn, repo_id=repo["id"], board_id=board["id"],
                        column_id=col["id"], title=body.title, body=body.body,
@@ -232,6 +242,8 @@ def patch_card(owner: str, name: str, number: int, body: CardPatch,
             raise HTTPException(status_code=400, detail="unknown agent")
         fields.append("agent_id = ?"); values.append(body.agent_id or None)
     if body.issue_id is not None:
+        if body.issue_id:
+            _own_issue(conn, repo["id"], body.issue_id)
         fields.append("issue_id = ?"); values.append(body.issue_id or None)
     if body.blocked_by is not None:
         blocker_id = None

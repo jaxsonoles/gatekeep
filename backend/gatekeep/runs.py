@@ -29,7 +29,8 @@ def own_run(conn: sqlite3.Connection, actor: Actor, run_id: int) -> sqlite3.Row:
            LEFT JOIN repos rp ON rp.id = r.repo_id
            LEFT JOIN users u ON u.id = rp.owner_id
            WHERE r.id = ?""", (run_id,)).fetchone()
-    if row is None or row["owner_id"] != actor.user_id:
+    if (row is None or row["owner_id"] != actor.user_id
+            or not actor.may_touch_repo(row["repo_id"])):
         raise RunNotFound("run not found")
     return row
 

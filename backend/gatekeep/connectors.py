@@ -269,6 +269,16 @@ def secret_fields(kind: str, config_: dict[str, Any]) -> list[str]:
     return []
 
 
+def _destination(kind: str, config_: dict[str, Any]) -> tuple[Any, ...]:
+    """Where a secret is sent. One is only ever good for the place it was
+    given for: nobody can read it back, so nobody may redirect it either."""
+    if kind == "mail":
+        return (config_.get("host"), config_.get("port"), config_.get("tls", True))
+    if kind == "http":
+        return tuple(urllib.parse.urlsplit(config_.get("url") or "")[:2])
+    return ()
+
+
 def validate_secret(kind: str, config_: dict[str, Any],
                     secret: dict[str, Any] | None) -> dict[str, str]:
     """The secret as it will be sealed: only the field the kind wants, and
@@ -363,8 +373,9 @@ def create(conn: sqlite3.Connection, actor: Actor, kind: str, name: str,
 def update(conn: sqlite3.Connection, actor: Actor, row: sqlite3.Row, *,
            name: str | None = None, config_: dict[str, Any] | None = None,
            secret: dict[str, Any] | None = None) -> sqlite3.Row:
-    """Edit what was given. A secret left out is kept; one given replaces
-    the whole secret, so a page never has to read the old one back."""
+    """Edit what was given. A secret left out is kept, unless the edit sends
+    it somewhere else; one given replaces the whole secret, so a page never
+    has to read the old one back."""
     kind = row["kind"]
     new_name = row["name"] if name is None else (name or "").strip()
     if not new_name or len(new_name) > NAME_MAX:
@@ -372,15 +383,27 @@ def update(conn: sqlite3.Connection, actor: Actor, row: sqlite3.Row, *,
     cfg = validate_config(conn, actor, kind, config_) if config_ is not None else config_of(row)
     conn.execute("UPDATE connectors SET name=?, config=?, updated_at=?, last_error='' WHERE id=?",
                  (new_name, json.dumps(cfg), now(), row["id"]))
+    dropped = False
     if secret is not None:
         sealed = validate_secret(kind, cfg, secret)
         _store_secret(conn, row["id"], sealed)
-    elif config_ is not None and secret_fields(kind, cfg) != secret_fields(kind, config_of(row)):
-        # The configuration now wants a different secret than the one kept;
-        # keeping the old one would hand the wrong credential to the wrong host.
+    elif config_ is not None and (
+            secret_fields(kind, cfg) != secret_fields(kind, config_of(row))
+            or _destination(kind, cfg) != _destination(kind, config_of(row))):
+        # The configuration now wants a different secret than the one kept, or
+        # sends it somewhere else; keeping the old one would hand the wrong
+        # credential to the wrong host.
         _store_secret(conn, row["id"], None)
+        wanted = secret_fields(kind, cfg) or cfg.get("auth") == "xoauth2"
+        dropped = bool(row["secret"] and wanted)
+    if dropped:
+        # Said on the row, where the last good test would otherwise still show.
+        conn.execute("UPDATE connectors SET tested_at=NULL, last_error=? WHERE id=?",
+                     ("this edit changed where the secret goes, so the saved one was removed; "
+                      + ("sign in again" if cfg.get("auth") == "xoauth2"
+                         else "edit the connector and set it again"), row["id"]))
     audit(conn, actor, "connector.edit", None, f"{new_name} ({kind})"
-          + (", secret replaced" if secret else ""))
+          + (", secret replaced" if secret else ", secret removed" if dropped else ""))
     return _load(conn, row["id"])
 
 

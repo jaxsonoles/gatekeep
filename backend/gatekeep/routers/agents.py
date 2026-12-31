@@ -257,7 +257,9 @@ def get_agent(agent_id: int, actor: Actor = Depends(current_actor),
     runs = conn.execute(
         """SELECT r.*, rp.name AS repo_name FROM agent_runs r
            LEFT JOIN repos rp ON rp.id = r.repo_id
-           WHERE r.agent_id = ? ORDER BY r.id DESC LIMIT 50""", (agent_id,)).fetchall()
+           WHERE r.agent_id = ? AND (? IS NULL OR r.repo_id = ?)
+           ORDER BY r.id DESC LIMIT 50""",
+        (agent_id, actor.repo_id, actor.repo_id)).fetchall()
     return {"agent": _agent_json(agent), "tokens": [dict(t) for t in tokens],
             "runs": [dict(r) for r in runs]}
 
@@ -440,6 +442,8 @@ def list_runs(actor: Actor = Depends(current_actor),
              LEFT JOIN users u ON u.id = rp.owner_id
              WHERE a.owner_id = ?"""
     args: list = [actor.user_id]
+    if actor.repo_id is not None:
+        sql += " AND r.repo_id = ?"; args.append(actor.repo_id)
     if status:
         sql += " AND r.status = ?"; args.append(status)
     if repo_id:
@@ -480,6 +484,9 @@ def create_run(body: RunBody, actor: Actor = Depends(current_actor),
         if not actor.may_touch_repo(repo["id"]):
             raise HTTPException(status_code=403,
                                 detail="token is pinned to a different repository")
+        if body.branch == repo["default_branch"]:
+            raise HTTPException(status_code=400,
+                                detail="a run never works on the default branch")
 
     # The gate: an agent-initiated run against a guarded repo waits for a human.
     gated = actor.kind == "agent" and repo is not None and repo["agent_approval"]
@@ -507,6 +514,17 @@ def _own_run(conn: sqlite3.Connection, actor: Actor, run_id: int) -> sqlite3.Row
         return runs.own_run(conn, actor, run_id)
     except runs.RunNotFound:
         raise HTTPException(status_code=404, detail="run not found")
+
+
+def _check_reports(actor: Actor, run: sqlite3.Row) -> None:
+    """Who may say how a run is going: its owner, or its own agent holding
+    the scope for it."""
+    if actor.kind != "agent":
+        return
+    if actor.id != run["agent_id"]:
+        raise HTTPException(status_code=403, detail="not your run")
+    if not actor.can("runs:write"):
+        raise HTTPException(status_code=403, detail="token is missing 'runs:write'")
 
 
 @router.get("/runs/{run_id}")
@@ -659,8 +677,7 @@ def get_evidence(run_id: int, actor: Actor = Depends(current_actor),
 def add_event(run_id: int, body: EventBody, actor: Actor = Depends(current_actor),
               conn: sqlite3.Connection = Depends(get_db, scope="function")):
     run = _own_run(conn, actor, run_id)
-    if actor.kind == "agent" and actor.id != run["agent_id"]:
-        raise HTTPException(status_code=403, detail="not your run")
+    _check_reports(actor, run)
     conn.execute("INSERT INTO run_events (run_id, ts, kind, message) VALUES (?,?,?,?)",
                  (run_id, now(), body.kind, body.message))
     return {"ok": True}
@@ -671,9 +688,8 @@ def set_status(run_id: int, body: RunStatusBody,
                actor: Actor = Depends(current_actor),
                conn: sqlite3.Connection = Depends(get_db, scope="function")):
     run = _own_run(conn, actor, run_id)
+    _check_reports(actor, run)
     if actor.kind == "agent":
-        if actor.id != run["agent_id"]:
-            raise HTTPException(status_code=403, detail="not your run")
         if body.status in ("awaiting_approval", "denied"):
             raise HTTPException(status_code=403,
                                 detail="only a human can move a run into that state")
@@ -738,6 +754,7 @@ def audit_feed(actor: Actor = Depends(current_actor),
     rows = conn.execute(
         """SELECT l.*, r.name AS repo_name FROM audit_log l
            LEFT JOIN repos r ON r.id = l.repo_id
-           WHERE l.owner_id = ?
-           ORDER BY l.id DESC LIMIT ?""", (actor.user_id, limit)).fetchall()
+           WHERE l.owner_id = ? AND (? IS NULL OR l.repo_id = ?)
+           ORDER BY l.id DESC LIMIT ?""",
+        (actor.user_id, actor.repo_id, actor.repo_id, limit)).fetchall()
     return {"events": [dict(r) for r in rows]}

@@ -332,7 +332,7 @@ function ConnectorForm({ initial, connectorId, onDone, onCancel }: {
           <input className="input mono" type="password" value={d.secret} autoComplete="off"
             placeholder={editing ? 'Unchanged unless you type a new one' : field === 'password' ? '' : 'Bearer …'}
             onChange={(e) => set({ secret: e.target.value })} />
-          <span className="hint">Sealed on the server and never shown again. Set a new one here to replace it.</span>
+          <span className="hint">Sealed on the server and never shown again. Set a new one here to replace it.{editing && ' Changing the host removes the saved one, so type it again.'}</span>
         </div>
       )}
 

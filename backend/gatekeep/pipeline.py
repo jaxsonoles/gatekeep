@@ -505,6 +505,9 @@ def dispatch_stage(conn: sqlite3.Connection, repo: sqlite3.Row, board: sqlite3.R
 
     branch = branch or card["branch"] or \
         f"agent/card-{card['number']}-{_slug(card['title'])}"
+    if branch == repo["default_branch"]:
+        raise ValueError(f"a run never works on the default branch ({branch}) — "
+                         "give the card a branch of its own")
     if actor.kind == "system":
         conn.execute("UPDATE cards SET stage=?, updated_at=? WHERE id=?",
                      (stage, now(), card["id"]))

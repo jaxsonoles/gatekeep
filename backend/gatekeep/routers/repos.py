@@ -43,9 +43,16 @@ class CreateRepoBody(BaseModel):
 class UpdateRepoBody(BaseModel):
     description: str | None = Field(default=None, max_length=500)
     is_private: bool | None = None
-    default_branch: str | None = None
+    default_branch: str | None = Field(default=None, max_length=256)
     # verify_cmd, agent_write and agent_approval are deliberately absent — see
     # set_verify_cmd() and set_agent_policy().
+
+    @field_validator("default_branch")
+    @classmethod
+    def _valid(cls, v: str | None) -> str | None:
+        if v is not None and not gitcmd.REF_RE.match(v):
+            raise ValueError("not a branch name")
+        return v
 
 
 class VerifyCmdBody(BaseModel):
@@ -89,6 +96,8 @@ def _visible(conn: sqlite3.Connection, actor: Actor | None,
         where.append("r.is_private = 0")
     elif actor.kind == "agent":
         where.append("r.owner_id = ?"); args.append(actor.user_id)
+        if actor.repo_id is not None:
+            where.append("r.id = ?"); args.append(actor.repo_id)
     else:
         where.append("(r.is_private = 0 OR r.owner_id = ?)"); args.append(actor.user_id)
     if scope == "mine":
@@ -568,7 +577,14 @@ def raw(owner: str, name: str, path: str, ref: str = "",
     mime = mimetypes.guess_type(path)[0] or "application/octet-stream"
     if mime.startswith("text/"):
         mime = "text/plain; charset=utf-8"
-    return Response(content=content, media_type=mime)
+    headers = {"X-Content-Type-Options": "nosniff"}
+    if mime != "application/pdf":
+        # An SVG or XHTML file is a document that can carry script, and this
+        # is gatekeep's own origin: opened, it would act as whoever is
+        # looking. A PDF cannot, and the browser's viewer refuses a sandbox.
+        headers["Content-Security-Policy"] = (
+            "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox")
+    return Response(content=content, media_type=mime, headers=headers)
 
 
 @router.get("/{owner}/{name}/readme")

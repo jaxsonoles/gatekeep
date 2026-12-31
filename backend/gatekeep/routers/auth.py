@@ -42,13 +42,18 @@ def _invalid() -> HTTPException:
 
 
 def _password_login(conn: sqlite3.Connection, body: LoginBody) -> sqlite3.Row:
+    if hostaccount.throttled(body.username):
+        raise HTTPException(status_code=429,
+                            detail="too many failed attempts — wait a few minutes")
     row = conn.execute("SELECT * FROM users WHERE username = ?",
                        (body.username,)).fetchone()
     # A disabled account gets the same answer as a wrong password: whether a
     # username exists is not something the login form should confirm.
     if (row is None or row["disabled"]
             or not verify_password(body.password, row["password_hash"])):
+        hostaccount.record_failure(body.username)
         raise _invalid()
+    hostaccount.forget(body.username)
     return row
 
 

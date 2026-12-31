@@ -74,8 +74,11 @@ def _basic_actor(request: Request, conn: sqlite3.Connection) -> Actor | None:
                 or not hostaccount.verify(account, password)):
             return None
         return Actor("user", user["id"], user["username"], user["id"])
+    if hostaccount.throttled(username):
+        return None
     if verify_password(password, user["password_hash"]):
         return Actor("user", user["id"], user["username"], user["id"])
+    hostaccount.record_failure(username)
     return None
 
 
@@ -98,6 +101,8 @@ def _authorize(repo: sqlite3.Row, actor: Actor | None, need: str) -> None:
     if actor is None:
         raise HTTPException(status_code=401, detail="authentication required")
     if actor.user_id != repo["owner_id"]:
+        if repo["is_private"]:           # a 403 would say it exists (rule 4)
+            raise HTTPException(status_code=404, detail="repository not found")
         raise HTTPException(status_code=403, detail="not your repository")
     if actor.kind == "agent":
         if not actor.may_touch_repo(repo["id"]):
