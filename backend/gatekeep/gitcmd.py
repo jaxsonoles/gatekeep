@@ -207,8 +207,17 @@ def resolve(git_dir: Path, ref: str) -> str:
     return run(git_dir, "rev-parse", "--verify", f"{ref}^{{commit}}").strip()
 
 
+def _rev(ref: str) -> str:
+    """A revision somebody else named, safe to hand to git as an argument.
+    One that starts with a dash is an option: `--output=<path>` makes a read
+    write a file."""
+    if ref.startswith("-"):
+        raise GitError("invalid ref")
+    return ref
+
+
 def _treeish(ref: str, path: str) -> str:
-    path = path.strip("/")
+    ref, path = _rev(ref), path.strip("/")
     return f"{ref}:{path}" if path else f"{ref}:"
 
 
@@ -293,7 +302,7 @@ def log(
 ) -> list[dict[str, Any]]:
     if is_empty(git_dir):
         return []
-    args = ["log", f"--format={_LOG_FMT}", f"-n{limit}", f"--skip={skip}", ref]
+    args = ["log", f"--format={_LOG_FMT}", f"-n{limit}", f"--skip={skip}", _rev(ref)]
     if path:
         args += ["--", path]
     return _parse_log(run(git_dir, *args))
@@ -303,7 +312,7 @@ def commit_count(git_dir: Path, ref: str) -> int:
     if is_empty(git_dir):
         return 0
     try:
-        return int(run(git_dir, "rev-list", "--count", ref).strip())
+        return int(run(git_dir, "rev-list", "--count", _rev(ref)).strip())
     except (GitError, ValueError):
         return 0
 
@@ -333,13 +342,14 @@ def commits_ahead(git_dir: Path, base: str, head: str) -> int:
     branch worth opening a pull for and one the agent never wrote to.
     """
     try:
-        out = run(git_dir, "rev-list", "--count", f"{base}..{head}")
+        out = run(git_dir, "rev-list", "--count", f"{_rev(base)}..{head}")
     except GitError:
         return 0
     return int(out.strip() or 0)
 
 
 def commit(git_dir: Path, sha: str) -> dict[str, Any]:
+    sha = _rev(sha)
     commits = _parse_log(run(git_dir, "log", "-1", f"--format={_LOG_FMT}", sha))
     if not commits:
         raise GitError("commit not found")
@@ -354,6 +364,7 @@ def commit(git_dir: Path, sha: str) -> dict[str, Any]:
 
 
 def diff_refs(git_dir: Path, base: str, head: str) -> dict[str, Any]:
+    base = _rev(base)
     patch = run(git_dir, "diff", "--no-color", "--find-renames",
                 f"{base}...{head}")
     files = parse_diff(patch)
@@ -367,7 +378,7 @@ def diff_stat(git_dir: Path, base: str, head: str) -> dict[str, Any]:
     """Files, additions and deletions between two refs, without the patch.
     `--numstat` is one line per file, which is what an evidence view needs
     and a fraction of what `diff_refs` parses."""
-    out = run(git_dir, "diff", "--numstat", "--find-renames", f"{base}...{head}")
+    out = run(git_dir, "diff", "--numstat", "--find-renames", f"{_rev(base)}...{head}")
     files, adds, dels = [], 0, 0
     for line in out.splitlines():
         parts = line.split("\t", 2)
@@ -389,6 +400,7 @@ def changes(git_dir: Path, base: str, head: str) -> list[dict[str, Any]]:
     git could count the lines at all. `--raw` for modes and renames,
     `--numstat` for sizes; both follow renames, so a rename shows once with
     both names."""
+    base = _rev(base)
     raw = run(git_dir, "diff", "--raw", "--find-renames", "-z", f"{base}...{head}",
               text=False)
     out: dict[str, dict[str, Any]] = {}
@@ -435,7 +447,7 @@ def changes(git_dir: Path, base: str, head: str) -> list[dict[str, Any]]:
 
 def merge_base(git_dir: Path, a: str, b: str) -> str | None:
     try:
-        return run(git_dir, "merge-base", a, b).strip() or None
+        return run(git_dir, "merge-base", _rev(a), _rev(b)).strip() or None
     except GitError:
         return None
 

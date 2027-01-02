@@ -1826,6 +1826,14 @@ def _execute(run: sqlite3.Row) -> None:
                 fix="Open the run from a card on a repository's board.")
         land_card(run_id, run["card_id"], branch, "backlog")
         return
+    # Rule 6, checked where the branch is about to be written: whoever opened
+    # the run named it, and the default branch may have changed since.
+    if branch == repo["default_branch"]:
+        _finish(run_id, "failed", f"a run never writes the default branch ({branch})", None,
+                cause="This run was pointed at the default branch.",
+                fix="Give the card a branch of its own, then run again.")
+        land_card(run_id, run["card_id"], branch, "backlog")
+        return
 
     # Whose Claude Code this spends, settled before anything is built: a run
     # that cannot start should say why on the card, not leave a worktree behind.

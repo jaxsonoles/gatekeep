@@ -207,6 +207,38 @@ class TestSecrets:
         assert res.json()["has_secret"] is False
         assert row_of(made["id"])["secret"] is None
 
+    @pytest.mark.parametrize("url,kept", [
+        ("https://api.example.com/v2", True),
+        ("https://elsewhere.example.net/v1", False),
+        ("https://api.example.com:8443/v1", False)])
+    def test_a_secret_is_not_carried_to_another_host(self, user, public_dns, url, kept):
+        """Point the connector at your own server, press Test, read the token."""
+        made = make(user, "http", {"url": "https://api.example.com/v1",
+                                   "header_name": "Authorization"},
+                    {"header_value": "Bearer tok"})
+        res = user.patch(f"/api/connectors/{made['id']}",
+                         json={"config": {"url": url, "header_name": "Authorization"}})
+        assert res.status_code == 200, res.text
+        assert res.json()["has_secret"] is kept
+        assert ("saved one was removed" in res.json()["last_error"]) is not kept
+
+    def test_a_mail_password_is_not_carried_to_another_server(self, user, mailbox):
+        made = make(user, "mail", mail_config(mailbox), {"password": PASSWORD})
+        cid = made["id"]
+        user.patch(f"/api/connectors/{cid}", json={"config": mail_config(mailbox, folder="Work")})
+        assert row_of(cid)["secret"] is not None
+        assert user.post(f"/api/connectors/{cid}/test").json()["connector"]["tested_at"]
+        moved = {**mail_config(mailbox), "port": mailbox.port + 1}
+        res = user.patch(f"/api/connectors/{cid}", json={"config": moved})
+        assert row_of(cid)["secret"] is None
+        # The person is told, and the old green tick does not outlive the secret.
+        assert "saved one was removed" in res.json()["last_error"]
+        assert res.json()["tested_at"] is None
+        # Moving it with the new secret in hand is one step and needs no notice.
+        res = user.patch(f"/api/connectors/{cid}", json={
+            "config": mail_config(mailbox), "secret": {"password": PASSWORD}})
+        assert res.json()["has_secret"] and not res.json()["last_error"]
+
 
 # --------------------------------------------------------------------------- #
 # what a configuration may say

@@ -73,7 +73,8 @@ def _readable(conn: sqlite3.Connection, automation_id: int, actor: Actor) -> sql
         """SELECT a.*, u.username AS owner_name, u.accent AS owner_accent
            FROM automations a JOIN users u ON u.id = a.owner_id
            WHERE a.id = ?""", (automation_id,)).fetchone()
-    if row is None or (row["owner_id"] != actor.user_id and not row["published"]):
+    if (row is None or (row["owner_id"] != actor.user_id and not row["published"])
+            or not actor.may_touch_repo(row["repo_id"])):
         raise HTTPException(status_code=404, detail="automation not found")
     return row
 
@@ -167,8 +168,9 @@ def list_automations(actor: Actor = Depends(current_actor),
            LEFT JOIN repos r ON r.id = a.repo_id
            LEFT JOIN users u ON u.id = r.owner_id
            LEFT JOIN agents ag ON ag.id = a.agent_id
-           WHERE a.owner_id=? ORDER BY a.created_at DESC""",
-        (actor.user_id,)).fetchall()
+           WHERE a.owner_id=? AND (? IS NULL OR a.repo_id=?)
+           ORDER BY a.created_at DESC""",
+        (actor.user_id, actor.repo_id, actor.repo_id)).fetchall()
     return {"automations": [
         autolib.automation_json(r, problem=autolib.blocker(conn, r)) for r in rows]}
 

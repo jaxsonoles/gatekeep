@@ -253,6 +253,17 @@ def health():
     return {"ok": True, "service": "gatekeep", "version": "0.1.0"}
 
 
+def dist_file(full_path: str) -> Path | None:
+    """The built file a URL names, or None. Checked once resolved: `..` leaves
+    the build and `//etc/passwd` arrives absolute, which replaces it — and
+    this route answers before anybody has signed in."""
+    candidate = FRONTEND_DIST / full_path
+    if not full_path or not candidate.is_file():
+        return None
+    candidate = candidate.resolve()
+    return candidate if candidate.is_relative_to(FRONTEND_DIST.resolve()) else None
+
+
 # In production the built SPA is served from the same origin; in dev Vite does it.
 if FRONTEND_DIST.is_dir():
     app.mount("/assets", StaticFiles(directory=FRONTEND_DIST / "assets"),
@@ -260,7 +271,4 @@ if FRONTEND_DIST.is_dir():
 
     @app.get("/{full_path:path}", include_in_schema=False)
     def spa(full_path: str):
-        candidate = FRONTEND_DIST / full_path
-        if full_path and candidate.is_file():
-            return FileResponse(candidate)
-        return FileResponse(FRONTEND_DIST / "index.html")
+        return FileResponse(dist_file(full_path) or FRONTEND_DIST / "index.html")

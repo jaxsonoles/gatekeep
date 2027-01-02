@@ -14,7 +14,7 @@ A URL cannot point at this machine or at a private network, and a page that redi
 
 ### Secrets
 
-An app password or a header value goes in once. gatekeep seals it on the server and never shows it again; the list says only that one is set. To change it, edit the connector and type a new one; leaving the box empty keeps the old one. Deleting the connector deletes the secret with it.
+An app password or a header value goes in once. gatekeep seals it on the server and never shows it again; the list says only that one is set. To change it, edit the connector and type a new one; leaving the box empty keeps the old one, unless you also change the host it is sent to. Then the saved one is removed, the row says so, and you type it again. Deleting the connector deletes the secret with it.
 
 An agent token cannot list, read, add or change a connector. The page is signed-in people only.
 
