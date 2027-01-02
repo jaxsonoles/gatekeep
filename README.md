@@ -98,7 +98,7 @@ the next stage is.
 
 ## Running it
 
-Requirements: Linux, Python 3.11+, Node 18+, git,
+Requirements: Linux, Python 3.13+, Node 18+, git,
 [uv](https://docs.astral.sh/uv/), and the Claude Code CLI on the account that
 will run agents (only needed for runs, not for browsing the forge).
 
